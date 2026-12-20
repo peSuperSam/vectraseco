@@ -18,19 +18,20 @@ use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter};
 
 /// Public repository page (browser URL, no `.git`).
-pub const GITHUB_REPO_URL: Option<&str> = Some("https://github.com/VectraSeco/vectraseco");
-/// Organization page.
-pub const GITHUB_ORG_URL: Option<&str> = Some("https://github.com/VectraSeco");
+pub const GITHUB_REPO_URL: Option<&str> = Some("https://github.com/peSuperSam/vectraseco");
+/// Owner page.
+pub const GITHUB_ORG_URL: Option<&str> = Some("https://github.com/peSuperSam");
 /// GitHub Releases of the distribution repository.
 pub const GITHUB_RELEASES_API: Option<&str> =
-    Some("https://api.github.com/repos/VectraSeco/vectraseco/releases");
+    Some("https://api.github.com/repos/peSuperSam/vectraseco/releases");
 /// Ed25519 public key of the release signer, as 64 hex digits. Printed by
 /// `cargo run -p vectraseco-launcher --example sign_release -- keygen <file>`.
-pub const UPDATE_PUBLIC_KEY: Option<&str> = None;
+pub const UPDATE_PUBLIC_KEY: Option<&str> =
+    Some("9825050daa60645a80f02f380248f013b59f3f2808d0cecc66a1bbde605908ce");
 /// Ko-fi tip jar.
 pub const KOFI_URL: Option<&str> = Some("https://ko-fi.com/pesupersam");
 /// Documentation folder in the repository.
-pub const DOCS_URL: Option<&str> = Some("https://github.com/VectraSeco/vectraseco/tree/main/docs");
+pub const DOCS_URL: Option<&str> = Some("https://github.com/peSuperSam/vectraseco/tree/main/docs");
 /// Fluxer community invite. `None` keeps the buttons in the "coming soon" state.
 pub const FLUXER_URL: Option<&str> = Some("https://fluxer.gg/f8v0pvRO");
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -551,6 +552,14 @@ mod tests {
         assert_eq!(releases.len(), 2);
         assert!(releases[0].installable && releases[0].is_newer);
         assert!(!releases[1].installable && releases[1].is_current);
+    }
+
+    #[test]
+    fn the_built_in_key_is_usable_and_refuses_other_signers() {
+        let manifest = b"version v9.9.9\n";
+        let other = SigningKey::from_bytes(&[7; 32]).sign(manifest);
+        let error = verify_signature(UPDATE_PUBLIC_KEY.unwrap(), manifest, hex(&other.to_bytes()).as_bytes());
+        assert_eq!(error.unwrap_err().to_string(), "update_bad_signature");
     }
 
     #[test]
