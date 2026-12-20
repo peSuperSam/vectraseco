@@ -1545,7 +1545,15 @@ fn into_destination(
             // bytes, at least `len`, and the request's hold keeps them until
             // it has run.
             let out = unsafe { std::slice::from_raw_parts_mut(request.destination.cast::<u8>(), len) };
-            return fill(out).map(drop);
+            let filled = fill(out)?;
+            let rest = (request.destination_size as usize).saturating_sub(filled);
+            if rest > 0 {
+                // The buffer's memory is used again as it was left: what the
+                // request does not bring reads as zeros.
+                // SAFETY: inside the request's `destination_size` bytes, as above.
+                unsafe { request.destination.cast::<u8>().add(filled).write_bytes(0, rest) };
+            }
+            return Ok(());
         }
         // (None: a page destination, which `execute` fails before.)
         Some(Destination::Refused) | None => return Err(E_INVALIDARG),
@@ -2181,6 +2189,40 @@ mod queue_tests {
             Destination::Buffer(_)
         ));
         (handle, ptr)
+    }
+
+    /// A buffer's memory is used again as it was left, so what a request
+    /// does not bring must be cleared by it.
+    #[test]
+    fn a_request_shorter_than_its_buffer_leaves_zeros_after_it() {
+        let _one = mip_buffers();
+        let (handle, ptr) = mip_handle_with_buffer(64);
+        // SAFETY: the buffer just handed out, of 64 bytes.
+        unsafe { ptr.write_bytes(0xAA, 64) };
+        let request = Request {
+            options: MEMORY_SOURCE,
+            destination: ptr.cast(),
+            _page_offset: 0,
+            destination_size: 64,
+            source: std::ptr::null(),
+            offset: 0,
+            source_size: 0,
+            intermediate_size: 0,
+            tag: 0,
+            name: std::ptr::null(),
+        };
+        let into = vectraseco_gpu::mips::destination(ptr as usize, 64);
+        let done = into_destination(&request, Some(&into), 64, |out| {
+            out[..10].fill(0x55);
+            Ok(10)
+        });
+        assert_eq!(done, Ok(()));
+        // SAFETY: as above; the hold in `into` keeps the buffer.
+        let bytes = unsafe { std::slice::from_raw_parts(ptr, 64) };
+        assert!(bytes[..10].iter().all(|&b| b == 0x55) && bytes[10..].iter().all(|&b| b == 0));
+        vectraseco_gpu::mips::landed(into, false);
+        assert!(!vectraseco_gpu::mips::reads_pending(handle));
+        vectraseco_gpu::mips::release(handle);
     }
 
     #[test]

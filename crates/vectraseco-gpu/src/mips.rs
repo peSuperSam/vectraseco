@@ -234,6 +234,8 @@ use windows::Win32::Graphics::Direct3D12::*;
 
 use crate::texevents::{Hosted, Shape};
 
+mod spare;
+
 /// The bit every handle has set and no address has.
 pub const HANDLE: u64 = 1 << 62;
 
@@ -429,7 +431,7 @@ struct Buffer {
     check: Option<Box<Check>>,
 }
 
-/// A transient buffer's bytes, freed with the last reference to them: the
+/// A transient buffer's bytes, given back with the last reference to them: the
 /// map's, and one per storage request that names memory in them, from the
 /// request's enqueue to its end ([`Hold`]).
 struct Memory {
@@ -444,10 +446,9 @@ unsafe impl Send for Memory {}
 unsafe impl Sync for Memory {}
 
 impl Memory {
-    /// `len` zeroed bytes.
-    fn zeroed(len: usize) -> Arc<Memory> {
-        let at = Box::into_raw(vec![0u8; len].into_boxed_slice()).cast::<u8>();
-        Arc::new(Memory { at, len })
+    /// Room for `len` bytes, with what an earlier buffer left in it.
+    fn room(len: usize) -> Arc<Memory> {
+        Arc::new(Memory { at: spare::take(len), len })
     }
 
     /// The bytes, to read.
@@ -456,15 +457,15 @@ impl Memory {
     /// Every byte has landed: no request writes them but one that brings
     /// bytes already landed again (said, [`OUTSIDE`]).
     unsafe fn bytes(&self) -> &[u8] {
-        // SAFETY: `zeroed`'s allocation, live while `self` is; the caller's.
+        // SAFETY: `room`'s block, live while `self` is; the caller's.
         unsafe { std::slice::from_raw_parts(self.at, self.len) }
     }
 }
 
 impl Drop for Memory {
     fn drop(&mut self) {
-        // SAFETY: the box `zeroed` made, freed only here.
-        drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(self.at, self.len)) });
+        // SAFETY: the block `room` took, given back only here.
+        unsafe { spare::give(self.at, self.len) };
     }
 }
 
@@ -803,9 +804,9 @@ pub fn read_into(handle: u64, offset: u64, len: u64) -> *mut u8 {
     }
     add(READS, 1);
     add(READ_BYTES, len);
-    // Made (and zeroed) before the lock: every way through below keeps it,
-    // and zeroing megabytes under `MIPS` held up the other threads.
-    let memory = Memory::zeroed(len as usize);
+    // Taken before the lock: every way through below keeps it, and a new
+    // block's clearing under `MIPS` would hold up the other threads.
+    let memory = Memory::room(len as usize);
     with_mips(move |m| {
         let mut check = None;
         let change = match mip_record(m, handle) {
