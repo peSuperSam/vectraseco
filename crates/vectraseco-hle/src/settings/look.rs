@@ -1108,17 +1108,17 @@ pub(super) fn show(s: &mut State) -> bool {
 
 type Rgb = (u8, u8, u8);
 
-// "Obsidian & Amber", the launcher's palette.
-const GROUND_TL: Rgb = (0x16, 0x1B, 0x26);
-const GROUND_BL: Rgb = (0x09, 0x0B, 0x10);
-const GROUND_TR: Rgb = (0x21, 0x27, 0x36);
-const GROUND_BR: Rgb = (0x10, 0x13, 0x1B);
-const WHITE: Rgb = (0xFF, 0xFF, 0xFF);
-const IVORY: Rgb = (0xF4, 0xF6, 0xFA);
-const INK: Rgb = (0x0B, 0x0D, 0x12);
-const AMBER: Rgb = (0xF5, 0xA6, 0x23);
-const AMBER_BRIGHT: Rgb = (0xFF, 0xC8, 0x57);
-const DIM: Rgb = (0x80, 0x8A, 0xA0);
+// "Vice Dusk", a sunset palette: the launcher's.
+const GROUND_TL: Rgb = (0x22, 0x14, 0x3A);
+const GROUND_BL: Rgb = (0x0B, 0x07, 0x14);
+const GROUND_TR: Rgb = (0x36, 0x1A, 0x3E);
+const GROUND_BR: Rgb = (0x14, 0x0B, 0x22);
+const WHITE: Rgb = (0xFA, 0xF4, 0xF8);
+const IVORY: Rgb = (0xFF, 0xF7, 0xFA);
+const INK: Rgb = (0x10, 0x08, 0x1A);
+const AMBER: Rgb = (0xFF, 0x5E, 0x9C);
+const AMBER_BRIGHT: Rgb = (0xFF, 0xB8, 0x6C);
+const DIM: Rgb = (0x8A, 0x78, 0xA0);
 /// The side menu's width in the 1920 × 1080 layout; the list begins past it.
 const SIDE: f32 = 250.0;
 
@@ -1515,8 +1515,8 @@ fn draw_control(
             let track = match (on, picked) {
                 (true, true) => INK,
                 (true, false) => AMBER,
-                (false, true) => (0x8A, 0x6A, 0x2A),
-                (false, false) => (0x34, 0x3D, 0x54),
+                (false, true) => (0x7A, 0x32, 0x5A),
+                (false, false) => (0x2E, 0x22, 0x4A),
             };
             c.capsule(x, mid - ht / 2.0, wd, ht, track);
             let r = ht / 2.0 - geo.s(3.0);
@@ -1617,22 +1617,42 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     let help_font = (BODY_FACE, geo.px(25.0), 400);
     let help_strong = (BODY_FACE, geo.px(25.0), 600);
 
-    // The side menu: the title, the tabs one under another, the keys that turn them.
-    c.rect(0.0, 0.0, geo.x(SIDE + 12.0), h as f32, INK, 0.55, false);
-    c.rect(geo.x(SIDE + 12.0), 0.0, geo.x(SIDE + 12.0) + line_t, h as f32, WHITE, 0.12, false);
+    // Top sunset accent hairline across the entire menu.
+    c.gradient(0.0, 0.0, w as f32, geo.s(3.0).max(2.0), AMBER, AMBER_BRIGHT);
+
+    // The side menu: deep twilight rail, sunset accent divider, title, vertical tabs, Q/E or LB/RB chips.
+    c.rect(0.0, 0.0, geo.x(SIDE + 12.0), h as f32, INK, 0.68, false);
+    c.gradient(
+        geo.x(SIDE + 12.0),
+        0.0,
+        geo.x(SIDE + 12.0) + line_t,
+        h as f32,
+        AMBER,
+        mix_rgb(AMBER_BRIGHT, GROUND_BR, 0.72),
+    );
     // A long title takes more lines and pushes the tabs down.
-    let title_font = (TITLE_FACE, geo.px(34.0), 400);
+    let title_font = (TITLE_FACE, geo.px(34.0), 700);
     let mut tab_y = 48.0;
     for line in c.wrap(&v.title, title_font, geo.s(SIDE - 40.0)) {
-        c.text(geo.x(28.0), geo.y(tab_y), &line, title_font, AMBER);
+        c.text(geo.x(28.0), geo.y(tab_y), &line, title_font, AMBER_BRIGHT);
         tab_y += 40.0;
     }
-    tab_y += 12.0;
+    c.gradient(
+        geo.x(28.0),
+        geo.y(tab_y - 10.0),
+        geo.x(SIDE - 16.0),
+        geo.y(tab_y - 10.0) + geo.s(2.0).max(1.0),
+        AMBER,
+        mix_rgb(AMBER_BRIGHT, GROUND_BL, 0.65),
+    );
+    tab_y += 14.0;
     for (i, name) in v.tabs.iter().enumerate() {
         let mid = geo.y(tab_y + 26.0);
         let active = i == v.tab;
         if active {
-            c.rect(geo.x(16.0), geo.y(tab_y), geo.x(SIDE), geo.y(tab_y + 52.0), AMBER, 1.0, true);
+            c.gradient(geo.x(16.0), geo.y(tab_y), geo.x(SIDE), geo.y(tab_y + 52.0), AMBER, AMBER_BRIGHT);
+            // Solid coral anchor along the left edge so the active tab reads instantly.
+            c.rect(geo.x(16.0), geo.y(tab_y), geo.x(24.0), geo.y(tab_y + 52.0), AMBER, 1.0, false);
         }
         let name = c.fitted(name, tab_font, geo.s(SIDE - 56.0));
         c.text(geo.x(36.0), mid, &name, tab_font, if active { INK } else { WHITE });
@@ -1681,9 +1701,9 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
                 let picked = i == v.picked;
                 let ink = if picked { INK } else if *dim { DIM } else { WHITE };
                 if picked {
-                    c.gradient(geo.x(lx0), geo.y(y0 + 2.0), geo.x(lx1), geo.y(y1 - 2.0), AMBER_BRIGHT, AMBER);
+                    c.gradient(geo.x(lx0), geo.y(y0 + 2.0), geo.x(lx1), geo.y(y1 - 2.0), AMBER, AMBER_BRIGHT);
                 } else {
-                    c.rect(geo.x(lx0), geo.y(y1) - line_t, geo.x(950.0), geo.y(y1), WHITE, 0.18, false);
+                    c.rect(geo.x(lx0), geo.y(y1) - line_t, geo.x(950.0), geo.y(y1), WHITE, 0.12, false);
                 }
                 if *pending {
                     c.disc(geo.x(lx0 + 7.0), mid, geo.s(3.5), if picked { INK } else { AMBER });
@@ -1720,7 +1740,7 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     let (hx0, hx1): (f32, f32) = (1262.0, 1869.0);
     let mut hy = top;
     c.text(geo.x(hx0), geo.y(hy + 35.0), &v.help_title, heading_font, WHITE);
-    c.rect(geo.x(hx0), geo.y(hy + 63.0), geo.x(hx1), geo.y(hy + 63.0) + line_t, AMBER, 0.9, true);
+    c.gradient(geo.x(hx0), geo.y(hy + 63.0), geo.x(hx1), geo.y(hy + 63.0) + geo.s(2.0).max(1.0), AMBER, AMBER_BRIGHT);
     hy += 109.0;
     let step = 39.0;
     for l in c.wrap(&v.help_text, help_font, geo.s(hx1 - hx0)) {

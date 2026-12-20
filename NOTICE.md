@@ -1,6 +1,6 @@
 # Notice: origins, contributors and licensing
 
-VectraSeco (formerly OlyPort) is licensed under **GPL-3.0-or-later** (see [LICENSE](LICENSE)). It is derived from the following projects, and from the community contributions listed below. This file is the single place where those origins are credited; keep it up to date when contributed work is added or moved.
+VectraSeco is licensed under **GPL-3.0-or-later** (see [LICENSE](LICENSE)). It is derived from the following projects, and from the community contributions listed below. This file is the single place where those origins are credited; keep it up to date when contributed work is added or moved.
 
 ## Derived from
 
@@ -23,6 +23,10 @@ These credits were previously kept as comments next to the code. They live here 
 | maraciuca, ProcyonVan | OptiScaler + MFG Unlocker method (pack: [chelugrasu/larpcity_mfg](https://github.com/chelugrasu/larpcity_mfg)) | `docs/guides/frame-generation.md` |
 
 Other upstream references once recorded in source comments: larpcity/larp#2837 (deferral A/Bs, `list/thin/adapt.rs`) and larpcity/larp#1008 (sampler Wine behaviour, `pipeline/samplers.rs`).
+
+## Fonts in the launcher
+
+Barlow Condensed and Plus Jakarta Sans, under the SIL Open Font License 1.1, through the `@fontsource` packages.
 
 ## Not affiliated
 
@@ -102,5 +106,5 @@ These notes sat in code comments (project, commit or author the code was adapted
 - `crates/vectraseco-shader/src/ir/tests.rs`: "The tiled cascade shadow programs' three cases (our VIctory commit 077f9da, Bruno Magalhães),"
 - `crates/vectraseco-shader/src/lib.rs`: "rebuild that changed no file here keeps them (the fork larp-amd,"
 - `tools/descriptor_locks.rs`: "Compare the actual Larp 64-stripe map with Darner-derived 1024/16384 caps." / "Adapted from Darner scripts/rtx3070/descriptor_locks.rs."
-- `docs/architecture/amd-rdna.md`: a finding on `OLYPORT_HEAP_DIRECT` (vodka: `written_sharded` faster on CPU-bound).
-- `docs/guides/environment-variables.md`: `OLYPORT_SEND_AS_PREPARED_MIN_WEIGHT` note on vodka 16T (`512` regressed avg / 1% low).
+- `docs/architecture/amd-rdna.md`: a finding on `VSECO_HEAP_DIRECT` (vodka: `written_sharded` faster on CPU-bound).
+- `docs/guides/environment-variables.md`: `VSECO_SEND_AS_PREPARED_MIN_WEIGHT` note on vodka 16T (`512` regressed avg / 1% low).

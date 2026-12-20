@@ -95,9 +95,9 @@ function tags(row: BenchmarkRow) {
           {{ t("performance.curve") }} · <span>A ┄</span> <span class="text-gold">B ─</span>
         </p>
         <svg viewBox="0 0 600 140" preserveAspectRatio="none" class="mt-2 h-36 w-full" role="img" :aria-label="t('performance.curve')">
-          <line v-for="n in 3" :key="n" x1="0" x2="600" :y1="n * 35" :y2="n * 35" stroke="#23293a" />
-          <polyline :points="points(a)" fill="none" stroke="#9ca5ba" stroke-width="1" stroke-dasharray="3 3" vector-effect="non-scaling-stroke" />
-          <polyline :points="points(b)" fill="none" stroke="#f5a623" stroke-width="1.5" vector-effect="non-scaling-stroke" />
+          <line v-for="n in 3" :key="n" x1="0" x2="600" :y1="n * 35" :y2="n * 35" stroke="#2e224a" />
+          <polyline :points="points(a)" fill="none" stroke="#c3b4d1" stroke-width="1" stroke-dasharray="3 3" vector-effect="non-scaling-stroke" />
+          <polyline :points="points(b)" fill="none" stroke="#ff6b9d" stroke-width="1.5" vector-effect="non-scaling-stroke" />
         </svg>
       </div>
 

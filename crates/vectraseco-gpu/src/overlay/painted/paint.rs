@@ -16,7 +16,7 @@ pub(super) struct Snapshot {
     pub(super) height: u32,
 }
 
-// Palette (sRGB 0..255), the settings menu's.
-pub(super) const O_WHITE: [u8; 3] = [255, 255, 255];
-pub(super) const O_LABEL: [u8; 3] = [156, 165, 186];
-pub(super) const O_CYAN: [u8; 3] = [245, 166, 35];
+// Palette (sRGB 0..255), matching the Vice Dusk launcher and F10 menu.
+pub(super) const O_WHITE: [u8; 3] = [250, 244, 248];
+pub(super) const O_LABEL: [u8; 3] = [195, 180, 209];
+pub(super) const O_CYAN: [u8; 3] = [255, 107, 157];

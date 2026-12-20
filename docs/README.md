@@ -27,7 +27,7 @@ Welcome to the **VectraSeco** documentation — an independent compatibility lay
 | Guide | What It Covers |
 | --- | --- |
 | **[Setup & Quick Start](guides/quickstart.md)** | Runtime folder layout, game folder setup, `series-s` / `series-x`, and save migration |
-| **[Environment Variables & CLI](guides/environment-variables.md)** | `vectraseco.exe` subcommands and `VSECO_*` switches (with `OLYPORT_*` and `LARP_*` fallback) |
+| **[Environment Variables & CLI](guides/environment-variables.md)** | `vectraseco.exe` subcommands and `VSECO_*` switches (with fallback to the older prefixes) |
 | **[Controls, Input & Mods](guides/controls-and-input.md)** | Raw mouse/keyboard, [`controls.example.ini`](guides/controls.example.ini), DualSense, and `mods\` |
 | **[Recommended Settings](guides/recommended-settings.md)** | `options.ini` tuning per VRAM tier (8 GB, 12 GB, 16 GB+) |
 | **[Frame Generation](guides/frame-generation.md)** | FSR FG, DLSS FG, and third-party frame-gen setup notes |

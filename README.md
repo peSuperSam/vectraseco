@@ -29,6 +29,16 @@ See **[docs/README.md](docs/README.md)** for the full index:
 
 ---
 
+## Benchmark
+
+| PC | Settings | Average FPS | 1% low | Median frame time |
+| --- | --- | --- | --- | --- |
+| Ryzen 7 5800X3D, RX 9060 XT, 16 GB RAM | 1080p, FSR Quality, no frame generation | to be measured | to be measured | to be measured |
+
+Version 0.1.0, built-in benchmark route `all` (204 seconds), average of 3 runs with the shader cache already built. Results on other PCs will differ.
+
+---
+
 ## Building from Source
 
 ```powershell

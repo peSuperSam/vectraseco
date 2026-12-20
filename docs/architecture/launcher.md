@@ -59,7 +59,7 @@ The install root is the folder that contains `vectraseco-launcher.exe`, or the p
 
 `prepare-shaders` (R5.2) warms `cache\shaders` and host pipelines with the same adapter / wave / view-heap keys as Play. It does not map the title or open a window. Stdout is the launcher contract: `PROGRESS n/total` and a final `prepared N/T shaders (hits cached, misses newly translated, P pipelines, S skipped)` line. `--pipelines` is Full; `--prepare-mode fast|balanced|full` selects the vodka modes. Play stays blocked while it runs.
 
-Fallback is `<root>\vectraseco.exe`. `current_dir` is always `<root>` so `controls.ini`, `locales\`, and `logs\` resolve. Inherited `VSECO_*`, `OLYPORT_*` and `LARP_*` keys are stripped before the selected profile is injected.
+Fallback is `<root>\vectraseco.exe`. `current_dir` is always `<root>` so `controls.ini`, `locales\`, and `logs\` resolve. Inherited `VSECO_*` and older-prefix keys are stripped before the selected profile is injected.
 
 The child is spawned with `CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW` on Windows. The launcher keeps the process handle in a wait thread and emits `game-exited` with `exit_code`. Closing the launcher does not kill the game. Stdout and stderr go to a new session file, not a console window. A non-zero exit refocuses the window and shows a crash banner (with extra copy for `0x887A0006` and `0x80000003`).
 
@@ -106,7 +106,7 @@ Each Play creates `<root>\logs\vectraseco-play-YYYYMMDD-HHMMSS.log` (UTC stamp; 
 
 ## Window and identity
 
-Frameless window, 980×700 minimum, resizable and maximizable. Palette "Obsidian & Amber", shared with the F10 menu and the F9 panel: `#090B10` / `#10131B` / `#171C28` surfaces, `#23293A` borders, `#F5A623` accent. The version pill in the title bar opens Versions.
+Frameless window, 980×700 minimum, resizable and maximizable. Palette "Vice Dusk" (dark purple, coral `#FF5E9C` to peach `#FFB86C`), shared with the F10 menu and the F9 panel; the values are in `ui/src/style.css`. The version pill in the title bar opens Versions.
 
 | Section | Contents |
 | --- | --- |

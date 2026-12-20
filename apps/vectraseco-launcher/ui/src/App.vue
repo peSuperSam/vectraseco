@@ -113,12 +113,12 @@ const linkButton =
             >
               <span
                 v-if="section === item.id"
-                class="absolute inset-y-2 left-0 w-[3px] rounded-full bg-gold"
+                class="absolute inset-y-2 left-0 w-[3px] rounded-full bg-gradient-to-b from-[#ff5e9c] via-[#ff9966] to-[#ffd27d]"
                 aria-hidden="true"
               />
               <Icon :name="navIcons[item.id]" :class="section === item.id ? 'text-gold' : 'text-muted'" />
               <span>{{ item.label }}</span>
-              <span v-if="item.id === 'versions' && newRelease" class="ml-auto size-2 rounded-full bg-gold shadow-[0_0_8px_rgba(245,166,35,0.7)]" :title="t('home.updateDot')" />
+              <span v-if="item.id === 'versions' && newRelease" class="ml-auto size-2 rounded-full bg-gold shadow-[0_0_8px_rgba(255,94,156,0.75)]" :title="t('home.updateDot')" />
             </button>
           </nav>
           <span class="mt-auto" />
@@ -145,7 +145,7 @@ const linkButton =
           </div>
         </aside>
 
-        <main class="min-h-0 overflow-y-auto px-6 py-5" :style="background ? { backgroundImage: `linear-gradient(rgba(9, 11, 16, 0.78), rgba(9, 11, 16, 0.9)), url(${background})`, backgroundSize: 'cover', backgroundPosition: 'center' } : undefined">
+        <main class="min-h-0 overflow-y-auto px-6 py-5" :style="background ? { backgroundImage: `linear-gradient(rgba(11, 7, 20, 0.78), rgba(11, 7, 20, 0.92)), url(${background})`, backgroundSize: 'cover', backgroundPosition: 'center' } : undefined">
           <div v-if="crash" class="mb-4 rounded-xl border border-bad bg-elevated px-4 py-3">
             <p class="text-[14px] text-ivory">{{ t("crash.title") }}</p>
             <p class="mt-1 text-[12px] tabular-nums text-secondary">

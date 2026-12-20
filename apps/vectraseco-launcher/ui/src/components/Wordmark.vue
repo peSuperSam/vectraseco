@@ -8,6 +8,6 @@ defineProps<{ size?: "sm" | "lg" }>();
     :class="size === 'lg' ? 'text-[40px]' : 'text-[19px]'"
   >
     <span class="font-extrabold text-ivory">Vectra</span>
-    <span class="font-extrabold text-gold">Seco</span>
+    <span class="vice-gradient-text font-extrabold">Seco</span>
   </span>
 </template>

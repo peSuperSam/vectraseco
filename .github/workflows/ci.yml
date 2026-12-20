@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main, olyport]
+    branches: [main]
   pull_request:
-    branches: [main, olyport]
+    branches: [main]
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -144,6 +144,12 @@ jobs:
       - name: Cache Cargo dependencies
         if: steps.filter.outputs.code_changed == 'true'
         uses: Swatinem/rust-cache@v2
+
+      - name: Build launcher UI (embedded by the launcher crate)
+        if: steps.filter.outputs.code_changed == 'true'
+        shell: bash
+        working-directory: apps/vectraseco-launcher/ui
+        run: npm ci && npm run build
 
       - name: Run workspace unit tests
         if: steps.filter.outputs.code_changed == 'true'

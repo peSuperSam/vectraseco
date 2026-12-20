@@ -10,7 +10,7 @@ This document maps the Rust workspace (`Cargo.toml` members `apps/*` and `crates
 | --- | --- | --- |
 | `apps/vectraseco` | `apps/vectraseco/src/main.rs` | CLI front end: `run`, `translate`, `inspect`, `census`, `nv-profile`, `zip-logs`, runtime hooks & startup report |
 | `apps/vectraseco-launcher` | `apps/vectraseco-launcher/src/main.rs` | Tauri + Vue desktop launcher: profile, env, cache, and spawn of `vectraseco.exe` |
-| `vectraseco-core` | `crates/vectraseco-core/src/lib.rs` | Config paths, repo-root policy (`.vectraseco-root`), `VSECO_*` / `OLYPORT_*` / `LARP_*` switch resolution, logging, localization |
+| `vectraseco-core` | `crates/vectraseco-core/src/lib.rs` | Config paths, repo-root policy (`.vectraseco-root`), `VSECO_*` switch resolution, logging, localization |
 | `vectraseco-pe` | `crates/vectraseco-pe/src/lib.rs` | Read-only PE32+/COFF inspection and import analysis (no executable patching) |
 | `vectraseco-loader` | `crates/vectraseco-loader/src/lib.rs` | Native image loading, import binding, TLS/thread lifecycle, and watchdog heartbeat discovery |
 | `vectraseco-hle` | `crates/vectraseco-hle/src/lib.rs` | Console OS/audio/input/DirectStorage APIs (`gameinput`, `xapu`, `acphal`, `dstorage`) and host pass-through policy |

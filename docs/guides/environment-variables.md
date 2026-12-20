@@ -1,6 +1,6 @@
 # CLI Commands & Environment Variables Reference
 
-> **Compatibility Note:** Every `VSECO_*` environment variable automatically falls back to its legacy `OLYPORT_*` and then `LARP_*` equivalent when `VSECO_*` is unset (e.g. `VSECO_SHADER_OPT` ← `OLYPORT_SHADER_OPT` ← `LARP_SHADER_OPT`).
+> **Compatibility Note:** Every `VSECO_*` environment variable automatically falls back to its legacy `LARP_*` equivalent when `VSECO_*` is unset (e.g. `VSECO_SHADER_OPT` ← `LARP_SHADER_OPT`).
 
 ---
 

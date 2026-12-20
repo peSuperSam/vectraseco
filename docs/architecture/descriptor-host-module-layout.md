@@ -24,7 +24,7 @@
 - A private item that moved out and is used from `host.rs` is `pub(super)`; the parent names it with `use <module>::{..}`. Names used only by tests are imported behind `#[cfg(test)]`, names used only by diagnostics behind `#[cfg(feature = "diagnostics")]`, and a name needed by both behind `#[cfg(any(test, feature = "diagnostics"))]` (two imports of one name would clash when both are on). Fields and methods of `CopyMemo` and `Shifts` read from another file are `pub(super)` by hand.
 - Submodules that read parent items start with `use super::*;` (as in `rt/*.rs`); `memo.rs` and `drawstat.rs` need none.
 - Preserve `#[track_caller]` on `memo::find_in_list` and the `#[cfg(feature = "diagnostics")]` gates on `drawstat`, `texture_check`, `shifts_line`, and `made_how`.
-- Keep `VSECO_COPY_MEMO`, `VSECO_VIEW_HEAP`, `VSECO_DESCRIPTOR_STRIPES`, and `VSECO_PASS_ECHO` (with their `OLYPORT_*` and `LARP_*` fallbacks) resolving exactly as before.
+- Keep `VSECO_COPY_MEMO`, `VSECO_VIEW_HEAP`, `VSECO_DESCRIPTOR_STRIPES`, and `VSECO_PASS_ECHO` (with their older-prefix fallbacks) resolving exactly as before.
 
 ## Validation per step
 

@@ -1,0 +1,53 @@
+# Changelog
+
+## 0.1.0 (2026-12-19)
+
+First release of VectraSeco. It starts from larpcity/larp and VIctory and includes work from other community projects: see [NOTICE.md](NOTICE.md).
+
+### Highlights
+
+- A new desktop launcher in English, Portuguese and Spanish, with an installer.
+- Less CPU work per frame, aimed at fewer frame drops.
+- Automatic save backups before each Play.
+
+### Launcher
+
+- Pick the game folder and play as Series X or Series S.
+- Display, upscaler, frame generation and language settings, and settings profiles.
+- Keyboard and mouse editor. The launcher itself can be used with a gamepad.
+- Save backups: one is made before each Play, the newest 10 are kept, and any can be restored.
+- Benchmark page that compares two runs, with their FPS graph and the settings that differ.
+- Shader preparation before playing, so less is compiled in the game.
+- Support page: recent logs, a diagnostics ZIP, installation check and cache cleaning.
+- After a crash: an explanation and a one-time safe mode.
+- A new sunset look, shared with the F10 menu and the F9 panel in the game.
+
+### Graphics
+
+- FSR and DLSS upscaling, and frame generation. DLSS needs a supported NVIDIA card and its DLLs.
+- Ray tracing: data of a hit is read only when the ray hit something. The old read was undefined and could go wrong on some cards.
+- Vendor-specific workarounds are applied by detecting the card, so AMD and NVIDIA use the same download.
+
+### Performance and stability
+
+- Texture lookups no longer share two global locks: threads wait less for each other.
+- Textures already in place are not written again, and old ones are destroyed on a separate thread.
+- Texture uploads group their GPU barriers instead of issuing one at a time.
+- Creating a texture asks the driver for its size only once.
+- Indirect draws and constant views repeat less work.
+- Debug-only checks were removed from the normal build.
+- The log names the slowest pipelines to compile, to guide the next improvements.
+
+### Under the hood
+
+- Settings use the `VSECO_` prefix. The `LARP_` names still work.
+- The largest source files of the GPU layer and the shader translator were split into modules, with no intended change in behavior.
+
+### Known issues
+
+- Frame rate drops in heavy areas are expected.
+- The first launch, and the first one after an update that changes shaders, compiles shaders and takes longer.
+- Windows may show a SmartScreen warning: the installer has no paid certificate.
+- Only tested on an AMD card (RX 9060 XT) so far. NVIDIA testing is in progress. On NVIDIA, apply the shader heap fix from the troubleshooting guide first.
+- No FPS numbers yet: this version has not been benchmarked.
+- Updating from inside the launcher does not work in this version: download the next one from the Releases page.

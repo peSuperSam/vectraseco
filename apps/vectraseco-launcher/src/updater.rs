@@ -18,19 +18,19 @@ use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter};
 
 /// Public repository page (browser URL, no `.git`).
-pub const GITHUB_REPO_URL: Option<&str> = Some("https://github.com/OlyPort/vectraseco");
+pub const GITHUB_REPO_URL: Option<&str> = Some("https://github.com/VectraSeco/vectraseco");
 /// Organization page.
-pub const GITHUB_ORG_URL: Option<&str> = Some("https://github.com/OlyPort");
+pub const GITHUB_ORG_URL: Option<&str> = Some("https://github.com/VectraSeco");
 /// GitHub Releases of the distribution repository.
 pub const GITHUB_RELEASES_API: Option<&str> =
-    Some("https://api.github.com/repos/OlyPort/vectraseco/releases");
+    Some("https://api.github.com/repos/VectraSeco/vectraseco/releases");
 /// Ed25519 public key of the release signer, as 64 hex digits. Printed by
 /// `cargo run -p vectraseco-launcher --example sign_release -- keygen <file>`.
 pub const UPDATE_PUBLIC_KEY: Option<&str> = None;
 /// Ko-fi tip jar.
 pub const KOFI_URL: Option<&str> = Some("https://ko-fi.com/pesupersam");
 /// Documentation folder in the repository.
-pub const DOCS_URL: Option<&str> = Some("https://github.com/OlyPort/vectraseco/tree/main/docs");
+pub const DOCS_URL: Option<&str> = Some("https://github.com/VectraSeco/vectraseco/tree/main/docs");
 /// Fluxer community invite. `None` keeps the buttons in the "coming soon" state.
 pub const FLUXER_URL: Option<&str> = Some("https://fluxer.gg/f8v0pvRO");
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");

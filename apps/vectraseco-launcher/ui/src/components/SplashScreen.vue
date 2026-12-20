@@ -35,7 +35,7 @@ onMounted(async () => {
 <template>
   <div
     class="absolute inset-0 z-40 flex flex-col items-center justify-center bg-navy"
-    style="background-image: radial-gradient(50% 45% at 50% 42%, rgb(245 166 35 / 10%), transparent 70%);"
+    style="background-image: radial-gradient(48% 42% at 50% 40%, rgb(255 94 156 / 16%), rgb(255 153 102 / 6%) 45%, transparent 72%);"
   >
     <AppLogo :size="96" />
     <div class="mt-4">

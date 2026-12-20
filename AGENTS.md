@@ -33,7 +33,7 @@ Run only the checks relevant to your edit, then run full regression checks befor
 ### Always
 - **PSO blob scoping (PR #376 in `blobs.rs`):** Preserve native Windows per-adapter, per-driver, and per-PIX scoping. `legacy_windows_blobs_are_ignored_and_incomplete_identity_reuses_only_memory` must pass.
 - **Shader cache source tracking (`vectraseco-shader`):** Register any new source module under `crates/vectraseco-shader/src/` (outside `emit/by_hash/*.rs` and `emit/sites/table.rs`) in `vectraseco_shader::sources()` (`crates/vectraseco-shader/src/lib.rs`) so stale DXIL translations are never silently reused.
-- **Env-var compatibility (`VSECO_*`, then `OLYPORT_*`, then `LARP_*`):** Resolve new or renamed switches via `VSECO_*` first, falling back to `OLYPORT_*` and then `LARP_*` through the centralized helpers in `vectraseco-core` (`switch`, `config`) and `vectraseco-shader`. Ensure any translator switch hashed by `shader_cache.rs` resolves identically for all three prefixes in the cache key.
+- **Env-var compatibility (`VSECO_*`, then the older prefixes):** Resolve new or renamed switches via `VSECO_*` first, falling back to the older prefixes, in the order of `crates/vectraseco-core/src/env.rs`, through the centralized helpers in `vectraseco-core` (`switch`, `config`) and `vectraseco-shader`. Ensure any translator switch hashed by `shader_cache.rs` resolves identically for all three prefixes in the cache key.
 - **Platform gating:** Gate AMD-only (`is_amd()`) and Wine/Linux-only (`on_wine()`) workarounds cleanly so Windows NVIDIA behavior is never silently broken.
 - **Repo file integrity:** Keep all `locales/*.json` as valid UTF-8 JSON and all `linux/*.sh` / `linux/*.env` as pure LF (`0` CR bytes).
 
