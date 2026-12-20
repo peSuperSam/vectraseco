@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.1 (2026-12-20)
+
+### Launcher
+
+- Updates from inside the launcher: this version can install the next ones, after checking their signature. Coming from 0.1.0, run the installer by hand once.
+- DLSS can be downloaded from NVIDIA in the installer or in Support, checked by SHA-256. A failed download keeps the copy already installed.
+- The project moved to github.com/peSuperSam/vectraseco.
+
+### In the game
+
+- The F10 menu is a smaller floating card, with the game visible around it.
+
 ## 0.1.0 (2026-12-19)
 
 First release of VectraSeco. It starts from larpcity/larp and VIctory and includes work from other community projects: see [NOTICE.md](NOTICE.md).

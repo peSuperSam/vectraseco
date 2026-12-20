@@ -4867,7 +4867,7 @@ checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
 name = "vectraseco"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -4890,7 +4890,7 @@ dependencies = [
 
 [[package]]
 name = "vectraseco-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "thiserror 2.0.21",
@@ -4900,11 +4900,11 @@ dependencies = [
 
 [[package]]
 name = "vectraseco-formats"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "vectraseco-game"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "memchr",
  "thiserror 2.0.21",
@@ -4918,7 +4918,7 @@ dependencies = [
 
 [[package]]
 name = "vectraseco-gpu"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -4936,7 +4936,7 @@ dependencies = [
 
 [[package]]
 name = "vectraseco-hle"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "blake3",
  "opus-pure",
@@ -4955,7 +4955,7 @@ dependencies = [
 
 [[package]]
 name = "vectraseco-launcher"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "ed25519-dalek",
@@ -4973,7 +4973,7 @@ dependencies = [
 
 [[package]]
 name = "vectraseco-loader"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -4988,7 +4988,7 @@ dependencies = [
 
 [[package]]
 name = "vectraseco-pe"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "object",
  "thiserror 2.0.21",
@@ -4996,7 +4996,7 @@ dependencies = [
 
 [[package]]
 name = "vectraseco-pipeline"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -5007,7 +5007,7 @@ dependencies = [
 
 [[package]]
 name = "vectraseco-shader"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "blake3",
  "thiserror 2.0.21",
@@ -5019,7 +5019,7 @@ dependencies = [
 
 [[package]]
 name = "vectraseco-tracy"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "tracy-client",
  "tracy-client-sys",
