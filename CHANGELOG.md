@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### In the game
+
+- Fewer crashes and freezes in long or busy sessions: two of the title's stores of draw data (the 20,000-entry pool and the 18 MiB constants heap) get room past the console's sizes. Their use is logged once a minute.
+- Streamed textures no longer clear a new buffer for each read: the buffers are reused.
+- Ray-traced local shadows: the denoiser divides its 3x3 sum by 9, so lit areas no longer spill into the penumbra bits (banded shadows).
+- Low GI: the temporal resolve keeps its history, so the noise settles.
+- With diagnostics, the log says how long threads waited for the streaming lock.
+
 ## 0.1.1 (2026-12-20)
 
 ### Launcher
