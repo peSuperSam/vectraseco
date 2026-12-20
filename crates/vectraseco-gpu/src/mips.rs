@@ -511,6 +511,21 @@ struct Mips {
 static MIPS: Mutex<Option<Mips>> = Mutex::new(None);
 
 fn with_mips<R>(f: impl FnOnce(&mut Mips) -> R) -> R {
+    // With diagnostics, the time a thread waits for the lock while another
+    // holds it ([`line`]): what splitting it could give back.
+    #[cfg(feature = "diagnostics")]
+    let mut g = match MIPS.try_lock() {
+        Ok(g) => g,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            let waited = std::time::Instant::now();
+            let g = MIPS.lock().unwrap_or_else(|e| e.into_inner());
+            add(LOCK_WAITS, 1);
+            add(LOCK_WAIT_US, waited.elapsed().as_micros() as u64);
+            g
+        }
+    };
+    #[cfg(not(feature = "diagnostics"))]
     let mut g = MIPS.lock().unwrap_or_else(|e| e.into_inner());
     f(g.get_or_insert_with(Mips::default))
 }
@@ -3120,7 +3135,12 @@ const NOT_INDEXED: usize = 40;
 const CHECK_COMPARED: usize = 41;
 const CHECK_DIFFERENT: usize = 42;
 const CHECK_UNCOMPARED: usize = 43;
-const COUNTS: usize = 44;
+// (Counted with diagnostics only: `with_mips`.)
+#[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
+const LOCK_WAITS: usize = 44;
+#[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
+const LOCK_WAIT_US: usize = 45;
+const COUNTS: usize = 46;
 
 static FRAME: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
 
@@ -3195,6 +3215,14 @@ pub(crate) fn line(frames: f64) {
                 c[OUTSIDE_ARENA],
                 mb(OUTSIDE_BYTES),
                 c[NOTES_UNUSED],
+            );
+        }
+        if c[LOCK_WAITS] > 0.0 {
+            tracing::debug!(
+                "mip handles' lock per frame: found held {:.2} times, waited {:.3} ms in all, {:.1} us a wait on average",
+                c[LOCK_WAITS],
+                c[LOCK_WAIT_US] / 1e3,
+                c[LOCK_WAIT_US] / c[LOCK_WAITS],
             );
         }
         let (kept, kept_bytes, stored) = with_mips(|m| {
