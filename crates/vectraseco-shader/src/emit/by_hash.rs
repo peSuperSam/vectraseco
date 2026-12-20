@@ -1211,3 +1211,31 @@ mod tiled_shadow_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod tail_tests {
+    use super::{CODE, Code};
+
+    /// The rules that move an instruction into a program's padding (the RT local shadow
+    /// denoisers): a branch at the instruction's place to the
+    /// tail, and the tail's last word a branch back behind it.
+    #[test]
+    fn a_moved_instruction_goes_to_its_tail_and_comes_back() {
+        let branch = |w: u32| (w >> 16 == 0xBF82).then_some(i64::from(w as u16 as i16) * 4 + 4);
+        for (len, fnv, at, tail) in [
+            (10496, 0x6710_0126_c28c_052f, 0x27a0, 0x2808),
+            (10624, 0xf813_6a28_f2ce_1911, 0x2820, 0x2888),
+        ] {
+            let rules: Vec<&Code> = CODE.iter().filter(|r| r.len == len && r.fnv == fnv).collect();
+            assert_eq!(rules.len(), 2, "{fnv:#x}");
+            let (jump, back) = (rules[0], rules[1]);
+            assert!(jump.every_host && back.every_host);
+            assert_eq!((jump.from, jump.to, jump.words.len()), (at, at + 4, 1));
+            assert_eq!(branch(jump.words[0]), Some(tail as i64 - at as i64));
+            assert_eq!((back.from, back.to, back.words.len()), (tail, tail + 16, 4));
+            let last = tail + 12;
+            assert_eq!(branch(back.words[3]), Some((at + 4) as i64 - last as i64));
+        }
+        assert_eq!(f32::from_bits(0x3DE3_8E39), 1.0 / 9.0);
+    }
+}

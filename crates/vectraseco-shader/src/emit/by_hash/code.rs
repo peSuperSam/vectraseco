@@ -777,5 +777,35 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
     },
     Code { len: 2240, fnv: 0x344d95a200f626b7, every_host: true, from: 0x798, to: 0x79c,
         words: &[0x9304_0D0C] }, // s_mul_i32 s4, s12, s13 (the list stride)
+    // CS_DenoiseShadowMaskPoissonDisc and its Packed twin (RT local shadows): the tiles that
+    // pass a gate (class above 10, no penumbra) sum linear shadow over a 3x3 neighbourhood,
+    // the centre and eight `ds_bpermute` reads, and never divide by 9. Every lane then stores
+    // `penumbra << 6 | u32(sqrt(v) * 63 + 0.5)` to an 8-bit atlas: a lit sum gives 189, which
+    // runs out of the six shadow bits into the penumbra's and reads back `& 63` as banded
+    // shadows. The sum's last `v_add_f32` becomes a branch to the `s_code_end` padding behind
+    // `s_endpgm`, where the add, a `v_mul_f32` by 1/9 and a branch back stand. Only the summed
+    // lanes run it: the gate's `s_cbranch_execz` lands behind the branch. (Scaling the shared
+    // `* 63` would divide the lanes outside the gate too.) As PengVIn found and fixed it
+    // (`rt_shadow_denoise.rs`).
+    // 75e7806f: v_add_f32 v12, v22, v21 at 0x27a0; padding from 0x2808 to the data at 0x2830.
+    Code { len: 10496, fnv: 0x6710_0126_c28c_052f, every_host: true, from: 0x27a0, to: 0x27a4,
+        words: &[0xBF82_0019] }, // s_branch 0x2808
+    Code { len: 10496, fnv: 0x6710_0126_c28c_052f, every_host: true, from: 0x2808, to: 0x2818,
+        words: &[
+            0x0618_2B16,              // v_add_f32 v12, v22, v21
+            0x1018_18FF, 0x3DE3_8E39, // v_mul_f32 v12, lit(1/9), v12
+            0xBF82_FFE3,              // s_branch 0x27a4
+        ],
+    },
+    // c2ba2d31 (Packed): v_add_f32 v6, v24, v22 at 0x2820; padding from 0x2888 to 0x28b0.
+    Code { len: 10624, fnv: 0xf813_6a28_f2ce_1911, every_host: true, from: 0x2820, to: 0x2824,
+        words: &[0xBF82_0019] }, // s_branch 0x2888
+    Code { len: 10624, fnv: 0xf813_6a28_f2ce_1911, every_host: true, from: 0x2888, to: 0x2898,
+        words: &[
+            0x060C_2D18,              // v_add_f32 v6, v24, v22
+            0x100C_0CFF, 0x3DE3_8E39, // v_mul_f32 v6, lit(1/9), v6
+            0xBF82_FFE3,              // s_branch 0x2824
+        ],
+    },
 ]
 }
