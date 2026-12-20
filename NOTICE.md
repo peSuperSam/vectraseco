@@ -20,6 +20,7 @@ These credits were previously kept as comments next to the code. They live here 
 | QuantumOracle | Filter of the texture slots a placement shows, from skuza-oss/vodka#4088 (`be442fa`, GPL-3.0) | `crates/vectraseco-gpu/src/texevents/shown.rs` |
 | slashkeyvalue (vodka-rdna), FrancescoGrazioso | Committed-hit getters of a ray query read only after a hit, from vodka `6a18028` and `d6710c4` (PR #2060, GPL-3.0) | `crates/vectraseco-shader/src/emit/rayquery.rs`, `shaders/replace/` |
 | vodka | Raw views of a table's constants found again within a list (idea; `draw.rs` there, GPL-3.0) | `crates/vectraseco-gpu/src/draw.rs` |
+| [PengVIn](https://radicle.network/nodes/iris.radicle.network/rad%3Az2K8fticzSEZb5PF9YDFk2GHY3V3b) (`bd66bed`, v0.3.0, GPL-3.0-or-later) | The title's entry pool and constants heap running dry: where, and the overflow's bitmap and places in the title's allocator (its `at_pool.rs`, `constant_heap.rs`); the memory behind them is laid out differently here | `apps/vectraseco/src/arenas.rs`, `crates/vectraseco-game/src/hooks.rs` |
 | maraciuca, ProcyonVan | OptiScaler + MFG Unlocker method (pack: [chelugrasu/larpcity_mfg](https://github.com/chelugrasu/larpcity_mfg)) | `docs/guides/frame-generation.md` |
 
 Other upstream references once recorded in source comments: larpcity/larp#2837 (deferral A/Bs, `list/thin/adapt.rs`) and larpcity/larp#1008 (sampler Wine behaviour, `pipeline/samplers.rs`).

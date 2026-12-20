@@ -295,6 +295,50 @@ pub struct Viewports {
     pub perspective: usize,
 }
 
+/// The title's constant arenas: two parts of its graphics heap with sizes
+/// fixed at start, and the two stores in them that run dry in long or busy
+/// sessions. Nothing of the title's checks either end: the entry pool gives
+/// null and the title writes through it, the constants heap marks itself
+/// used whole and gives the bytes before it. Offsets in the image.
+#[derive(Debug, Clone, Copy)]
+pub struct Arenas {
+    /// `() -> bool`: takes the arenas' sizes from the title's configuration
+    /// and reserves, maps and records them. Run once, at boot.
+    pub make: Function,
+    /// The two configured sizes it reads (u64 each, rounded up to 64 KiB).
+    pub configured: [usize; 2],
+    /// Where each arena lies once made (its first byte, its size).
+    pub made: [[usize; 2]; 2],
+    /// `(config, u64, u32)`: lays the stores out in the arenas. `config` is
+    /// a copy on its caller's stack.
+    pub lay_out: Function,
+    /// In `config`, the entry pool's count of entries (u32).
+    pub entries_at: usize,
+    /// The entry pool's global: its object holds a pointer to a byte per
+    /// entry (bit 0: taken) at +0 and the count (u32) at `count_at`.
+    pub entry_pool: usize,
+    pub count_at: usize,
+    /// The constants heap: the global with its first byte and its size in
+    /// the eight bytes after it, its bitmap (a set bit is a free unit of 16
+    /// bytes), the bitmap's 32-bit words (u32), and the byte set once made.
+    pub constants: usize,
+    pub constants_bitmap: usize,
+    pub constants_words: usize,
+    pub constants_made: usize,
+    /// `free(block, bytes, 16)` of the constants heap.
+    pub constants_free: Function,
+    /// In the constants heap's allocator, where no run of free units was
+    /// found: the code there, entered with the result's address in rcx and
+    /// the units asked in rdx, and where the allocator goes on.
+    pub no_run: Function,
+    pub no_run_on: usize,
+    /// The allocator's end: stores rax as the block, pops and returns.
+    pub given: usize,
+    /// Where it finds every unit used, and then reads outside its bitmap:
+    /// rewritten to go to `no_run`.
+    pub all_used: Load,
+}
+
 /// The title's two stores of render-target memory sized for the console
 /// it sees, each fixed at start and never grown, each ending the title at
 /// a break when a set of targets does not fit. Offsets in the image.
@@ -1312,6 +1356,7 @@ pub struct Hooks {
     pub wcheap: Option<WcHeapWrites>,
     pub upscaler_mode: Option<UpscalerMode>,
     pub capacities: Option<Capacities>,
+    pub arenas: Option<Arenas>,
     /// The title's 16-bit range allocator: its slot ensure wrapped in the
     /// allocator's own lock, and its free-node check made to reject the -1
     /// link (issue #395, `apps/larp` `hooks.rs` `range_allocator`).
@@ -1762,6 +1807,41 @@ const HOOKS: &[Hooks] = &[Hooks {
             (0x247_40EC, [0x4C, 0x8D, 0x1D]),
             (0x5EB_278D, [0x4C, 0x8D, 0x05]),
         ],
+    }),
+    arenas: Some(Arenas {
+        // push r15, r14, rsi, rdi, rbx.
+        make: Function { rva: 0x5C5_FF00, entry: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53], rip_relative: &[] },
+        configured: [0xA94_3918, 0xA94_3920],
+        made: [[0x75D_F148, 0x75D_F170], [0x75D_F150, 0x75D_F178]],
+        // push r15, r14, r13, r12.
+        lay_out: Function {
+            rva: 0xCC_8170,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54],
+            rip_relative: &[],
+        },
+        entries_at: 0x18,
+        entry_pool: 0x8F2_37C8,
+        count_at: 0x24,
+        constants: 0x760_E158,
+        constants_bitmap: 0x760_E170,
+        constants_words: 0x760_E178,
+        constants_made: 0x760_E1E0,
+        // lea rax, [rdx+r8-1].
+        constants_free: Function { rva: 0x4FB_0330, entry: &[0x4A, 0x8D, 0x44, 0x02, 0xFF], rip_relative: &[] },
+        // mov r8d, -1; mov r14d, r15d.
+        no_run: Function {
+            rva: 0xF_A018,
+            entry: &[0x41, 0xB8, 0xFF, 0xFF, 0xFF, 0xFF, 0x45, 0x89, 0xFE],
+            rip_relative: &[],
+        },
+        no_run_on: 0xF_A021,
+        given: 0xF_A09A,
+        // mov r14d, -1; jmp +14h, made jmp no_run.
+        all_used: Load {
+            rva: 0xF_9FE9,
+            old: &[0x41, 0xBE, 0xFF, 0xFF, 0xFF, 0xFF, 0xEB, 0x14],
+            new: &[0xEB, 0x2D, 0xFF, 0xFF, 0xFF, 0xFF, 0xEB, 0x14],
+        },
     }),
     // push rsi, rdi, rbp, rbx; sub rsp, 28h; mov ebp, [r8+4]; mov rdi, r8.
     range_allocator: Some(RangeAllocator {
