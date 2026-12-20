@@ -1438,7 +1438,11 @@ impl Canvas {
 
     /// The picture as RGBA: GDI's letters (alpha left at 0) made solid.
     fn finish(mut self) -> Vec<[u8; 4]> {
-        self.px().chunks_exact(4).map(|p| [p[2], p[1], p[0], if p[3] == 0 { 255 } else { p[3] }]).collect()
+        // GDI text leaves alpha 0; a pixel nothing was painted on is all zeros and stays clear.
+        self.px()
+            .chunks_exact(4)
+            .map(|p| [p[2], p[1], p[0], if p[3] == 0 && p[..3] != [0; 3] { 255 } else { p[3] }])
+            .collect()
     }
 }
 
@@ -1593,20 +1597,54 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
         return None;
     }
     let mut c = Canvas::new(w, h, v.chinese)?;
-    let k = (w as f32 / 1920.0).min(h as f32 / 1080.0);
-    let geo = Geo { k, ox: (w as f32 - 1920.0 * k) / 2.0, oy: (h as f32 - 1080.0 * k) / 2.0, text: v.text };
-    // The background: the plum gradient (darkest bottom left, lightest top right), see-through.
+    let float_scale = 0.78f32;
+    let k = (w as f32 / 1920.0).min(h as f32 / 1080.0) * float_scale;
+    let ox = (w as f32 - 1920.0 * k) / 2.0;
+    let oy = (h as f32 - 1080.0 * k) / 2.0;
+    let geo = Geo { k, ox, oy, text: v.text };
+    let (fx0, fy0) = (ox, oy);
+    let (fx1, fy1) = (ox + 1920.0 * k, oy + 1080.0 * k);
+    let radius = (18.0 * k).max(4.0);
+    let shadow = (26.0 * k).max(4.0);
+    // Floating rounded card: Vice Dusk gradient inside, soft outer drop shadow,
+    // and completely transparent (alpha 0) everywhere else so the game stays visible.
     {
         let alpha = (255.0 * (1.0 - f32::from(v.see) / 100.0)).round() as u8;
-        let (fw, fh) = ((w.max(2) - 1) as f32, (h.max(2) - 1) as f32);
+        let card_w = (fx1 - fx0).max(2.0);
+        let card_h = (fy1 - fy0).max(2.0);
         let px = c.px();
-        for y in 0..h as usize {
-            let t = y as f32 / fh;
+        let half_w = card_w * 0.5 - radius;
+        let half_h = card_h * 0.5 - radius;
+        let mid_x = (fx0 + fx1) * 0.5;
+        let mid_y = (fy0 + fy1) * 0.5;
+        let y_min = ((fy0 - shadow).floor().max(0.0)) as usize;
+        let y_max = ((fy1 + shadow).ceil().min(h as f32)) as usize;
+        let x_min = ((fx0 - shadow).floor().max(0.0)) as usize;
+        let x_max = ((fx1 + shadow).ceil().min(w as f32)) as usize;
+        for y in y_min..y_max {
+            let py = y as f32 + 0.5;
+            let dy = (py - mid_y).abs() - half_h;
+            let t = ((py - fy0) / card_h).clamp(0.0, 1.0);
             let (l, r) = (mix_rgb(GROUND_TL, GROUND_BL, t), mix_rgb(GROUND_TR, GROUND_BR, t));
-            for x in 0..w as usize {
-                let col = mix_rgb(l, r, x as f32 / fw);
+            for x in x_min..x_max {
+                let px_c = x as f32 + 0.5;
+                let dx = (px_c - mid_x).abs() - half_w;
+                let outside_x = dx.max(0.0);
+                let outside_y = dy.max(0.0);
+                let dist = (outside_x * outside_x + outside_y * outside_y).sqrt()
+                    + dx.max(dy).min(0.0)
+                    - radius;
                 let i = (y * w as usize + x) * 4;
-                px[i..i + 4].copy_from_slice(&[col.2, col.1, col.0, alpha]);
+                if dist <= 0.5 {
+                    let cov = (0.5 - dist).clamp(0.0, 1.0);
+                    let col = mix_rgb(l, r, ((px_c - fx0) / card_w).clamp(0.0, 1.0));
+                    let a = (f32::from(alpha) * cov).round() as u8;
+                    px[i..i + 4].copy_from_slice(&[col.2, col.1, col.0, a]);
+                } else if dist < shadow {
+                    let fall = (1.0 - dist / shadow).clamp(0.0, 1.0);
+                    let sa = (145.0 * fall * fall).round() as u8;
+                    px[i..i + 4].copy_from_slice(&[0, 0, 0, sa]);
+                }
             }
         }
     }
@@ -1617,16 +1655,17 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     let help_font = (BODY_FACE, geo.px(25.0), 400);
     let help_strong = (BODY_FACE, geo.px(25.0), 600);
 
-    // Top sunset accent hairline across the entire menu.
-    c.gradient(0.0, 0.0, w as f32, geo.s(3.0).max(2.0), AMBER, AMBER_BRIGHT);
+    // Subtle floating card border + top sunset hairline inside the card.
+    c.outline(fx0, fy0, fx1, fy1, geo.s(1.5).max(1.0), mix_rgb(AMBER, GROUND_TR, 0.58), 0.55);
+    c.gradient(fx0 + radius * 0.6, fy0, fx1 - radius * 0.6, fy0 + geo.s(3.0).max(2.0), AMBER, AMBER_BRIGHT);
 
     // The side menu: deep twilight rail, sunset accent divider, title, vertical tabs, Q/E or LB/RB chips.
-    c.rect(0.0, 0.0, geo.x(SIDE + 12.0), h as f32, INK, 0.68, false);
+    c.rect(fx0, fy0 + geo.s(3.0).max(2.0), geo.x(SIDE + 12.0), fy1, INK, 0.68, false);
     c.gradient(
         geo.x(SIDE + 12.0),
-        0.0,
+        fy0 + geo.s(3.0).max(2.0),
         geo.x(SIDE + 12.0) + line_t,
-        h as f32,
+        fy1,
         AMBER,
         mix_rgb(AMBER_BRIGHT, GROUND_BR, 0.72),
     );
@@ -1804,9 +1843,10 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
         c.text(geo.x(33.0), mid, &note, f, AMBER);
     }
 
-    // Reset the tab? Over all of it.
+    // Reset the tab? Over the floating card only.
     if v.ask_reset {
-        c.rect(0.0, 0.0, w as f32, h as f32, GROUND_BR, 1.0, true);
+        c.rect(fx0, fy0, fx1, fy1, GROUND_BR, 0.96, true);
+        c.outline(fx0, fy0, fx1, fy1, geo.s(1.5).max(1.0), AMBER, 0.7);
         let big = (HEAD_FACE, geo.px(80.0), 400);
         let mut yy = 448.0;
         for l in c.wrap(&v.words.reset_title, big, geo.s(900.0)) {
@@ -1984,11 +2024,18 @@ mod tests {
         let mut v = sample(false);
         (v.tab, v.see) = (0, 80);
         let (w, _, px) = paint(&v, 1920, 1080).expect("painted");
-        // Inside the first tab of the side menu, left of its name.
-        assert_eq!(px[(105 * w + 22) as usize], [AMBER.0, AMBER.1, AMBER.2, 255]);
+        // Outside the floating card, the game picture is completely uncovered.
+        assert_eq!(px[(20 * w + 20) as usize][3], 0);
+        // Inside the first tab of the floating side menu, left of its name.
+        let k = 0.78f32;
+        let ox = (1920.0 - 1920.0 * k) / 2.0;
+        let oy = (1080.0 - 1080.0 * k) / 2.0;
+        let tx = (ox + 20.0 * k).round() as u32;
+        let ty = (oy + 125.0 * k).round() as u32;
+        assert_eq!(px[(ty * w + tx) as usize], [AMBER.0, AMBER.1, AMBER.2, 255]);
     }
 
-    /// A picture of the look in `VSECO_MENU_SHOT` (a .ppm file). 
+    /// A picture of the look in `VSECO_MENU_SHOT` (a .ppm file).
     #[test]
     #[ignore = "writes a picture; run with VSECO_MENU_SHOT"]
     fn look_picture() {
