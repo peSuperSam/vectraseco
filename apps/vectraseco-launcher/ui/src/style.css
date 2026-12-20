@@ -1,0 +1,282 @@
+@import "tailwindcss";
+
+@theme {
+  --color-navy: #090b10;
+  --color-panel: #0e1118;
+  --color-surface: #131722;
+  --color-elevated: #1a2030;
+  --color-line: #22293a;
+  --color-gold: #f5a623;
+  --color-gold-soft: #ffd166;
+  --color-gold-deep: #b8861a;
+  --color-dusk: #f472b6;
+  --color-ivory: #f4f6fa;
+  --color-secondary: #a1abc0;
+  --color-muted: #6c7690;
+  --color-ok: #34d399;
+  --color-warn: #f59e0b;
+  --color-bad: #ef4444;
+  --font-display: "Barlow Condensed", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: #090b10;
+  color: #f4f6fa;
+  font-family: var(--font-sans);
+  color-scheme: dark;
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+button,
+summary {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: default;
+}
+
+button,
+a,
+select,
+.oly-card,
+.oly-stat-card {
+  transition:
+    opacity 150ms ease-out,
+    border-color 150ms ease-out,
+    background-color 150ms ease-out,
+    color 150ms ease-out,
+    box-shadow 180ms ease-out,
+    transform 140ms ease-out;
+}
+
+button:focus-visible,
+select:focus-visible,
+input:focus-visible {
+  outline: 1px solid #f5a623;
+  outline-offset: 2px;
+}
+
+.oly-hero {
+  position: relative;
+  overflow: hidden;
+  background:
+    radial-gradient(62% 130% at 88% 12%, rgb(245 166 35 / 14%) 0%, transparent 62%),
+    radial-gradient(48% 110% at 8% 95%, rgb(244 114 182 / 6%) 0%, transparent 65%),
+    linear-gradient(155deg, #161b29 0%, #10141e 55%, #0d1018 100%);
+  border: 1px solid rgb(255 255 255 / 7%);
+  border-radius: 16px;
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 6%),
+    0 14px 36px rgb(0 0 0 / 28%);
+}
+
+.oly-hero::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  background: linear-gradient(90deg, transparent 0%, rgb(245 166 35 / 10%) 50%, transparent 100%);
+  height: 1px;
+}
+
+.oly-btn-play {
+  background: linear-gradient(135deg, #e59c1d 0%, #f5b942 52%, #ffd166 100%);
+  color: #090b10;
+  font-family: var(--font-display);
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  border: 0;
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 45%),
+    0 8px 24px rgb(245 166 35 / 24%);
+}
+
+.oly-btn-play:hover:not(:disabled) {
+  background: linear-gradient(135deg, #eeaa2e 0%, #ffca58 55%, #ffdf8e 100%);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 55%),
+    0 0 28px rgb(245 166 35 / 42%);
+  transform: translateY(-1px);
+}
+
+.oly-btn-play:active:not(:disabled) {
+  background: var(--color-gold-deep);
+  transform: translateY(0);
+}
+
+.oly-btn-play:disabled {
+  background: var(--color-elevated);
+  color: var(--color-muted);
+  border: 1px solid var(--color-line);
+  box-shadow: none;
+}
+
+.oly-btn-play.is-running:disabled {
+  background: linear-gradient(135deg, #e59c1d 0%, #ffd166 100%);
+  color: var(--color-navy);
+  border: 0;
+  box-shadow: 0 0 22px rgb(245 166 35 / 32%);
+}
+
+.oly-card-active {
+  background:
+    radial-gradient(95% 95% at 18% 50%, rgb(245 166 35 / 12%) 0%, transparent 65%),
+    linear-gradient(170deg, #1a2030 0%, #111520 70%);
+  box-shadow:
+    0 0 24px rgb(245 166 35 / 18%),
+    inset 0 1px 0 rgb(255 209 102 / 22%);
+}
+
+.oly-nav-active {
+  background: linear-gradient(90deg, rgb(245 166 35 / 14%) 0%, rgb(245 166 35 / 4%) 100%);
+  box-shadow: inset 0 1px 0 rgb(245 166 35 / 12%);
+}
+
+.oly-stat-card {
+  background: linear-gradient(180deg, rgb(26 32 48 / 65%) 0%, rgb(16 20 30 / 88%) 100%);
+  border: 1px solid var(--color-line);
+  border-radius: 12px;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 4%);
+}
+
+.oly-community {
+  background:
+    radial-gradient(120% 90% at 50% 0%, rgb(245 166 35 / 14%), transparent 70%),
+    var(--color-panel);
+}
+
+.oly-progress {
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--color-elevated);
+}
+
+.oly-progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #e5a024 0%, #ffd166 100%);
+  transition: width 140ms ease-out;
+}
+
+/* In the base layer so a `rounded-*` utility still wins. */
+@layer base {
+  button,
+  select,
+  input {
+    border-radius: 6px;
+  }
+
+  input[type="checkbox"] {
+    border-radius: 4px;
+  }
+}
+
+input[type="checkbox"] {
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  border: 1px solid #22293a;
+  background: #0e1118;
+  vertical-align: middle;
+}
+
+input[type="checkbox"]:checked {
+  border-color: #f5a623;
+  background: #f5a623;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath fill='none' stroke='%23090B10' stroke-width='2' d='M2.5 6.2 5 8.6 9.5 3.4'/%3E%3C/svg%3E");
+  background-size: 10px 10px;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+
+select {
+  color: #f4f6fa;
+}
+
+.notes {
+  user-select: text;
+}
+
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: #22293a;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #333d54;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+.oly-card {
+  background: linear-gradient(190deg, #171d2b 0%, var(--color-surface) 58%, #10141e 100%);
+  border: 1px solid var(--color-line);
+  border-radius: 12px;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 3.5%);
+}
+
+.oly-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 6px 12px;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  background: rgb(26 32 48 / 90%);
+  color: var(--color-secondary);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.oly-btn:hover:not(:disabled) {
+  border-color: rgb(245 166 35 / 55%);
+  background: #20283c;
+  color: var(--color-ivory);
+}
+
+.oly-btn:disabled {
+  color: var(--color-muted);
+  opacity: 0.7;
+}
+
+.oly-page-enter-active {
+  transition:
+    opacity 160ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.oly-page-enter-from {
+  opacity: 0;
+  transform: translateY(6px);
+}

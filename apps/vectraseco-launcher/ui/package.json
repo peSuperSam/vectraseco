@@ -1,0 +1,23 @@
+{
+  "name": "vectraseco-launcher-ui",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@fontsource/barlow-condensed": "^5.3.1",
+    "@fontsource/plus-jakarta-sans": "^5.3.1",
+    "@tauri-apps/api": "^2",
+    "vue": "^3.5"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4",
+    "@vitejs/plugin-vue": "^5",
+    "tailwindcss": "^4",
+    "typescript": "^5.6",
+    "vite": "^6"
+  }
+}

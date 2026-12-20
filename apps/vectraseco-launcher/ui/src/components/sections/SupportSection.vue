@@ -1,0 +1,154 @@
+<script setup lang="ts">
+import { computed, ref } from "vue";
+import { t } from "../../i18n";
+import { formatBytes } from "../../types";
+import { injectLauncher } from "../../composables/useLauncher";
+import Icon from "../Icon.vue";
+
+const {
+  state, support, busy, clearing, canPrewarm, prewarming, prewarmDone, prewarmTotal, confirmCache,
+  backupSaves, deleteBackup, restoreBackup, cleanOldVersions, zipLogs, prewarm, openPath, playing,
+} = injectLauncher();
+
+/** The button pressed once, as "action name"; the second press does it. */
+const asking = ref("");
+function confirmed(key: string, run: () => unknown) {
+  if (asking.value !== key) {
+    asking.value = key;
+    return;
+  }
+  asking.value = "";
+  run();
+}
+
+const specs = computed(() => {
+  const current = state.value;
+  if (!current) return [];
+  const { host } = current;
+  return [
+    [t("system.windows"), host.os],
+    [t("system.cpu"), host.cpu],
+    [t("system.gpu"), host.gpu],
+    [t("system.vram"), host.vram_gb ? `${host.vram_gb} GB` : ""],
+    [t("system.ram"), host.ram_gb ? `${host.ram_gb} GB` : ""],
+    [t("system.install"), current.root],
+  ];
+});
+
+const progress = computed(() =>
+  prewarmTotal.value ? Math.min(100, Math.round((prewarmDone.value / prewarmTotal.value) * 100)) : 0,
+);
+</script>
+
+<template>
+  <section v-if="state" class="flex flex-col gap-4">
+    <div>
+      <h1 class="font-display text-[28px] font-bold uppercase leading-none tracking-[0.02em] text-ivory">{{ t("nav.support") }}</h1>
+      <p class="mt-1 text-[12.5px] text-secondary">{{ t("support.lead") }}</p>
+    </div>
+    <div class="grid grid-cols-2 gap-4">
+      <div class="oly-card p-4">
+        <h2 class="text-[15px] font-semibold text-ivory">{{ t("support.logs") }}</h2>
+        <p v-if="!support?.logs.length" class="mt-2 text-[12px] text-muted">{{ t("support.none") }}</p>
+        <p v-for="log in support?.logs" :key="log.name" class="mt-1 flex justify-between gap-2 text-[11px] tabular-nums text-secondary">
+          <span class="truncate">{{ log.name }}</span>
+          <span class="shrink-0 text-muted">{{ formatBytes(log.bytes) }}</span>
+        </p>
+        <div class="mt-3 flex flex-wrap gap-2">
+          <button class="oly-btn" @click="openPath('log')"><Icon name="file" :size="14" />{{ t("footer.viewLogs") }}</button>
+          <button class="oly-btn" :disabled="busy" :title="t('help.zipLogs')" @click="zipLogs">
+            <Icon name="archive" :size="14" />{{ t("system.zipLogs") }}
+          </button>
+          <button class="oly-btn" @click="openPath('folder')"><Icon name="folder" :size="14" />{{ t("footer.openFolder") }}</button>
+        </div>
+      </div>
+
+      <div class="oly-card p-4">
+        <h2 class="text-[15px] font-semibold text-ivory">{{ t("support.backups") }}</h2>
+        <p v-if="!support?.backups.length" class="mt-2 text-[12px] text-muted">{{ t("support.none") }}</p>
+        <div class="mt-1 max-h-44 overflow-y-auto pr-1">
+        <p v-for="file in support?.backups" :key="file.name" class="mt-1 flex justify-between gap-2 text-[11px] tabular-nums text-secondary">
+          <span class="truncate">{{ file.name }}</span>
+          <span class="ml-auto shrink-0 text-muted">{{ formatBytes(file.bytes) }}</span>
+          <button
+            class="shrink-0"
+            :class="asking === `restore ${file.name}` ? 'text-warn' : 'text-muted hover:text-ivory'"
+            :disabled="busy || playing"
+            :aria-label="`${t('support.restoreBackup')} ${file.name}`"
+            :title="t('support.restoreBackup')"
+            @click="confirmed(`restore ${file.name}`, () => restoreBackup(file.name))"
+            @blur="asking = ''"
+          >
+            {{ asking === `restore ${file.name}` ? t("support.restoreConfirm") : t("support.restoreShort") }}
+          </button>
+          <button
+            class="shrink-0"
+            :class="asking === `delete ${file.name}` ? 'text-bad' : 'text-muted hover:text-ivory'"
+            :disabled="busy"
+            :aria-label="`${t('support.deleteBackup')} ${file.name}`"
+            :title="t('support.deleteBackup')"
+            @click="confirmed(`delete ${file.name}`, () => deleteBackup(file.name))"
+            @blur="asking = ''"
+          >
+            <span v-if="asking === `delete ${file.name}`">{{ t("support.deleteConfirm") }}</span>
+            <Icon v-else name="trash" :size="13" />
+          </button>
+        </p>
+        </div>
+        <p class="mt-2 text-[11px] leading-5 text-muted">{{ t("support.autoBackups") }}</p>
+        <button class="oly-btn mt-3" :disabled="busy" :title="t('help.backupSaves')" @click="backupSaves">
+          <Icon name="save" :size="14" />{{ t("system.backupSaves") }}
+        </button>
+      </div>
+
+      <div class="oly-card p-4">
+        <h2 class="text-[15px] font-semibold text-ivory">{{ t("system.cache") }}</h2>
+        <p class="font-display mt-1 text-[28px] font-bold leading-none tabular-nums text-ivory">{{ formatBytes(state.cache_bytes) }}</p>
+        <p v-if="state.cache_error" class="text-[12px] text-bad">{{ state.cache_error }}</p>
+        <div class="mt-2 flex flex-wrap gap-2">
+          <button class="oly-btn" :disabled="!canPrewarm" :title="t('help.prewarm')" @click="prewarm">
+            <Icon name="bolt" :size="14" />{{ prewarming ? t("system.prewarming") : t("system.prewarm") }}
+          </button>
+          <button class="oly-btn" :disabled="busy || prewarming" @click="confirmCache = true">
+            <Icon name="trash" :size="14" />{{ clearing ? t("support.clearingCache") : t("support.clearCache") }}
+          </button>
+        </div>
+        <div v-if="clearing" class="oly-progress mt-3 h-1">
+          <div class="oly-progress-fill w-full animate-pulse" />
+        </div>
+        <div v-if="prewarming && prewarmTotal > 0" class="oly-progress mt-3 h-1">
+          <div class="oly-progress-fill" :style="{ width: `${progress}%` }" />
+        </div>
+        <p class="mt-2 text-[11px] leading-5 text-muted">
+          {{
+            prewarming && prewarmTotal
+              ? t("system.prewarmProgress", { done: prewarmDone, total: prewarmTotal })
+              : t("system.prewarmHint")
+          }}
+        </p>
+      </div>
+
+      <div class="oly-card p-4">
+        <h2 class="text-[15px] font-semibold text-ivory">{{ t("support.checks") }}</h2>
+        <p v-for="check in support?.checks" :key="check.id" class="mt-1 flex items-center gap-2 text-[12px] text-secondary">
+          <Icon :name="check.ok ? 'check' : 'alert'" :size="13" :class="check.ok ? 'text-ok' : 'text-warn'" />
+          {{ t(`support.check.${check.id}`) }}
+        </p>
+      </div>
+    </div>
+
+    <div v-if="support?.old_bytes" class="oly-card flex items-center gap-3 px-4 py-3 text-[12px] text-secondary">
+      <span>{{ t("support.oldVersions") }} · {{ formatBytes(support.old_bytes) }}</span>
+      <button class="oly-btn ml-auto" @click="confirmed('old', cleanOldVersions)" @blur="asking = ''">
+        <Icon name="trash" :size="14" />{{ asking === "old" ? t("support.deleteConfirm") : t("support.cleanOld") }}
+      </button>
+    </div>
+
+    <dl class="oly-card px-4 py-1 text-[12px]">
+      <div v-for="[label, value] in specs" :key="label" class="flex gap-3 border-b border-line/60 py-2 last:border-0">
+        <dt class="text-secondary">{{ label }}</dt>
+        <dd class="notes ml-auto min-w-0 truncate text-ivory" :title="value">{{ value || "—" }}</dd>
+      </div>
+    </dl>
+  </section>
+</template>

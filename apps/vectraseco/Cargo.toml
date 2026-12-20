@@ -1,0 +1,49 @@
+[package]
+name = "vectraseco"
+description = "Command-line front end: inspect, census, convert, run."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+vectraseco-core.workspace = true
+vectraseco-pe.workspace = true
+vectraseco-loader.workspace = true
+vectraseco-hle.workspace = true
+vectraseco-shader = { workspace = true, features = ["host"] }
+vectraseco-game.workspace = true
+# Only for the diagnostics build's counting allocator (`main.rs` `HEAP`).
+vectraseco-gpu.workspace = true
+mimalloc.workspace = true
+anyhow.workspace = true
+blake3.workspace = true
+iced-x86.workspace = true
+memchr.workspace = true
+clap.workspace = true
+walkdir.workspace = true
+vectraseco-tracy.workspace = true
+tracing.workspace = true
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_SystemInformation"] }
+
+[features]
+# Debug-level logs and the debugging switches (frame capture, stack dumps,
+# the host debug layer, scripted keys). Off in a plain release build.
+diagnostics = [
+    "vectraseco-core/diagnostics",
+    "vectraseco-gpu/diagnostics",
+    "vectraseco-hle/diagnostics",
+    "vectraseco-loader/diagnostics",
+    "vectraseco-shader/diagnostics",
+]
+# A Tracy profiler client (`vectraseco-tracy`): zones, frame marks, plots and
+# thread names for `tracy-profiler` or `tracy-capture` to read. Off in the
+# release and diag builds.
+tracy = ["vectraseco-tracy/tracy"]
+# NVIDIA's Aftermath on Windows (`vectraseco-gpu` `aftermath.rs`, `VSECO_AFTERMATH`): built only
+# when asked for (`--features aftermath`).
+aftermath = ["vectraseco-hle/aftermath"]
+
+[lints]
+workspace = true

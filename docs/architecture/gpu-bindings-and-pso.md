@@ -1,0 +1,93 @@
+# GPU Bindings, Deferred Lists & PSO Compilation (`vectraseco-gpu`)
+
+## 1. Hybrid Binding & Resource Model (`pipeline/host.rs`, `draw.rs`; module map in [Draw Module Layout](draw-module-layout.md))
+
+VectraSeco uses **D3D12 Shader Model 6.6 directly indexed heaps** paired with root constants, root descriptors, and a software indirection table (`SLOT_TABLES`) for dynamic descriptor tables:
+
+- **Direct Heap Indexing:** Every host `RootSignature` sets `D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED` and `SAMPLER_HEAP_DIRECTLY_INDEXED`. Shaders index `ResourceDescriptorHeap[]` / `SamplerDescriptorHeap[]` directly, reading host-maintained metadata buffers at `t<SLOT_STRIDES=255>` (stride/typed integer bits) and `t<SLOT_SHIFTS=253>` (16-byte alignment bias / `SHIFT_STRUCTURE`), both flagged `DATA_STATIC_WHILE_SET_AT_EXECUTE`.
+- **User Data (`b0, space 0`):** Stage root constants (`user_data_dwords`), placed first in the root signature on AMD (`constants_first`) so hot constants stay in user-data SGPRs. Unused graphics stages are denied (`deny_unused_stages`).
+- **Root Buffers & Immediate Samplers:** Console root CBVs/SRVs map to root descriptors `b<i>` / `t<i>` (`ROOT_CBV_SPACE = 1`), immediate samplers become `D3D12_STATIC_SAMPLER_DESC` (`s<n>, space 0`), and root UAVs become 1-descriptor tables.
+- **Direct Constant Promotion (`SLOT_DIRECT_BASE = 128`):** Table constant views accessed solely at compile-time-fixed offsets (up to 16 per stage) are promoted to direct root SRVs (`DirectConstant`), bypassing indirection.
+- **Table Lists (`t<SLOT_TABLES=252>`):** Remaining `RootType::Table` view tables resolve per bind in `State::table_lists` in `draw.rs` (`stage_lists`), which writes host heap slot IDs (or `CONSTANTS_IN_HEAP` / `BYTES_IN_HEAP` offsets into `heap_view_slot()`) into upload scratch memory.
+
+---
+
+## 2. Deferred Command-List Translation (`list/thin.rs`)
+
+- Title recording threads append D3D12 list calls and copied descriptors into compact word streams (`CHUNK = 384` words) when `DEFER_LISTS` is enabled (default ON; supports `auto`).
+- Up to **8** worker threads translate streams into real `ID3D12GraphicsCommandList` objects concurrently while the game keeps recording; `queue.rs` drains pending translations before `ExecuteCommandLists`.
+
+---
+
+## 3. PSO Worker Pool, Priorities & Frame Pacing (`pipeline/make.rs`)
+
+- Because the title creates ~60k–84k pipelines during startup/world load, `make.rs` defers compilation into a priority queue (`QUEUE`) drained by `larp-pipelines-*` / `vectraseco-pipelines-*` workers:
+  - **Worker Count:** `default_workers_for` scales to `(logical * 3 / 4).clamp(2, 24)` capped by `memory_cap(ram_gib)` (`<=16 GiB -> 4`, `<=24 GiB -> 6`, `<=32 GiB -> 12`, `<=64 GiB -> 16`, `>64 GiB -> 24`) to prevent OOM from concurrent driver shader compiles (~400–600 MB each). On AMD, default workers cap at 8 (`#208` `amdxc64` crash mitigation) unless overridden via `PRELOAD_THREADS`.
+  - **CPU Priority & Priority Inheritance:** Workers execute at `THREAD_PRIORITY_BELOW_NORMAL` during gameplay (`RAISE_IN_HOLD_DEFAULT = false`) to avoid starving render threads. If a draw/dispatch waits on a pipeline currently being built by a worker, `boost_maker` / `boost_on_pop` temporarily raises that worker to `THREAD_PRIORITY_NORMAL` until `after_made`.
+  - **Compiler SEH Guard (`compiler_guard.rs` / `seh_guard.c`):** On Windows x86_64 MSVC AMD, `Create*PipelineState` calls run inside a structured exception wrapper so `amdxc64` crashes are caught cleanly without terminating the process silently.
+
+### Known Runtime Bottlenecks Affecting `1% low` / `p99`
+
+1. **Per-draw CPU table list cost (`draw.rs`):** Dense 12k–17k draw frames pay per-draw `table_lists` / descriptor shadow validation and root constant packing on CPU. The `lasts_mask` / `dirty_mask` / `own_table_cache` fast-path (below) skips `stand()` when the table already stands; it does not remove the rest of the bind work.
+2. **Synchronous `ready()` waits (`make.rs`):** When `waits_for_all()` is active (when title watchdog heartbeat is hooked), an uncompiled or non-resident PSO causes either synchronous `claim()` + `make_here()` on the game thread or blocking on the global `DONE` `Condvar`. Non-lasting `quad_mask` variants avoid this via `SkipQuadVariant` fallback to the base PSO.
+
+Shipped AMD queue/binding work, the 2026-12 runtime cycle, and rejected bulk ports are listed in [AMD RDNA as-built](amd-rdna.md). Do not re-introduce `PROMOTE_BINDINGS` / `VSH5` on top of `#3458`.
+
+---
+
+## 4. Runtime `Cache: NONE` cycle (as-built, 2026-12)
+
+Folded from the root `grok_runtime_perf_plan.md` (deleted). **Cache: NONE.** No `vectraseco-shader`, `shader_cache.rs`, or `blobs.rs` keys. Hardware of the official `route: all` series: Ryzen 7 5800X3D 16T, RX 9060 XT 16 GB, 16 GB RAM, 1920×1080, FG off. Numbers: [benchmarking](benchmarking-and-profiling.md#5-official-route-all-series).
+
+| Cycle | What shipped | Keep / skip |
+| --- | --- | --- |
+| R1.1 | `ownedslab.rs`: `CreateHeap` / drop of replaced heaps outside `Mutex<Slabs>` | keep |
+| R1.2 | `LAYOUT_SHADER_RESOURCE` stays exact (DCC/HTILE) via `bracket_in_list`; no `VSECO_KEEP_SRV_LAYOUT` switch | already default |
+| R1.3 | `rt.rs` `SwapShown` (`prev_holds` / `prev_span` / `build_gen`); `xmem.rs` low-4 GiB `MEM_RESERVE` cushion | keep |
+| R2.1 | `descriptor.rs` `READ_SPINS = 2048` then `sleep(1ms)` | skip `yield_now` on 16T |
+| R2.2 | `card_copy_before` / `card_copy_after` on `card_constants_padded` | keep |
+| R2.3 | `CardConstPool` + `CARD_CONST_SPARE` 32 MiB | keep |
+| R3.1 | `watch.rs` `PageBits` (64 KiB radix); `titleviews.rs` seqlock for `shown()` | keep (`is_view` holes still `VirtualQuery`) |
+| R3.2 | pager `WarmPool` LIFO, 64 MiB cap on ≤16 GiB RAM; `texevent` workers 2 on ≤16T; dstorage staging floor | keep |
+| R3.3 | `sendprep` floor 512 on ≤16T | **reverted to 96** (regressed 36.61/18.24 → 35.40/17.44). Override `VSECO_SEND_AS_PREPARED_MIN_WEIGHT`. Dynamic LPT / Opus pool / `SubmitCopies` TLS not in this tree |
+| R5.1 | `draw.rs` `lasts_mask` + `dirty_mask(now)` + `own_table_cache` before `stand()` | **kept** (CPU-bound boxes; GPU-bound noise vs R3.2 on this PC). No `PromotedStageCache` |
+| R5.2 | `vectraseco.exe prepare-shaders` + launcher **Pré-aquecer shaders** | keep (UX, zero FPS). Same cache keys as Play. [launcher.md](launcher.md) |
+| R5.3 | sampler 16× / mip-bias | **not shipped.** Sampler already `anisotropy.clamp(1,16)` when the title asks aniso. Visual opt-in later, default off |
+
+FSR FG proxy and HEAP_DIRECT: [AMD RDNA](amd-rdna.md). Env: [environment variables](../guides/environment-variables.md).
+
+---
+
+## 5. CPU stability cycle (as-built, 2026-12-19)
+
+Goal: fewer frame-time spikes through small cuts, not a higher peak FPS. **Cache: NONE** for every row. Measurements behind it: [benchmarking](benchmarking-and-profiling.md#6-cpu-and-stability-findings-tracy-2026-12-19). The gain in ms is not measured yet for any row. The first row was checked in one in-game route; the others have passed the tests but not an in-game run.
+
+| Where | What shipped |
+| --- | --- |
+| `host/copies.rs` `Host::mips_send` | State moves are recorded in groups (`CopyGroups`): one `ResourceBarrier` call per group, then its copies in their order. A group closes only when a needed move touches a texture that a waiting copy already uses. Textures are found by map, not by a scan |
+| `host/copies.rs` | `FastSet` / `FastMap` for the per-send sets and maps |
+| `pieces.rs` `make`, `texevents.rs` `placed` | The overlap search only feeds counters: `#[cfg(feature = "diagnostics")]` |
+| `descriptor.rs` `create_placed_srv` | `texevents::left` (a second `object_at`, two global mutexes) only counts: `#[cfg(feature = "diagnostics")]` |
+| `descriptor.rs` `shape_of`, `words_for` | A placed view is normalized once, where its record is written (`create_placed_srv`, `create_placed_uav`, `write_mip_view`). `shape_of` expects normalized words and checks them with `debug_assert_eq!`. `words_for` borrows the view and clones it only for the views' table |
+| `texheap.rs` `texture` | Returns the piece's bytes with the texture, so `Hosted::texture` asks the driver for no second `GetResourceAllocationInfo` |
+| `draw/roots.rs` | `Shadow::offset(address)` in place of `gpu(address) - GetGPUVirtualAddress()`: every `Shadow` is built with its buffer's base address |
+| `draw.rs` constant views | The `NAMED` mutex is taken only when the debug log line is enabled |
+
+Second round (2026-12-19; tests only, not run in the game). **Cache: NONE** for every row but the last:
+
+| Where | What shipped |
+| --- | --- |
+| `draw.rs` `execute_indirect` | The pipeline is resolved once (`prepare_with`); the argument buffer and the command signature are borrowed, not counted |
+| `draw.rs` `constant_views` | A raw view of constants in a host copy on the card is made once per list and place, then found |
+| `descriptor.rs` `Heap::index` | Shift in place of a division |
+| `resource/by_address.rs` | `TARGETS_AT` and `ADDRESSED` in 64 parts with a lock each. Whoever holds an address's part holds off its removal, so a texture still leaves the table before it is freed |
+| `texevents/shown.rs` | A slot that already shows a placement's texture is not written again |
+| `texevents.rs` `Drop for Hosted`, `host/retire.rs` | Textures are destroyed by the reaper thread, in batches within its byte budget |
+| `host.rs` `HAS_EARLY`, `host/relay.rs`, `host/card_exec.rs`, `host/flights.rs` | No lock when nothing waits, a reused `Vec`, `FastSet` / `FastMap` |
+| `pipeline/make/workers.rs` `SLOWEST` | Log line "pipelines: among the slowest made" after a batch: total ms, driver ms, shaders |
+| `texevents/reuse.rs` | Diagnostics only: how many textures made have the description of one let go at most 60 frames before |
+| `emit/rayquery.rs`, nine files of `shaders/replace/` | Committed-hit getters are read only after a hit (undefined otherwise). **Changes shaders: cache rebuild** |
+
+A new path that writes a `View::Placed` record must normalize it first (`placed_desc_key`, `normalize_placed_desc`). Otherwise equal views get different shape numbers in release builds, where the assert is off.
+
+Tried and not kept: normal priority for the translator threads (`list/thin.rs`). The average was equal and the 1% low was worse in all three A/B pairs.

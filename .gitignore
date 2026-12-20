@@ -1,0 +1,21 @@
+/target
+/**/*.rs.bk
+/codebase-memory-mcp.exe
+/.cursor
+/.codebase-memory
+
+# Launcher UI. Never commit installed packages or the Vite bundle.
+apps/vectraseco-launcher/ui/node_modules/
+apps/vectraseco-launcher/ui/dist/
+
+# Local agent skills. Stay on this machine; never publish.
+.agents/
+.claude/
+.skills/
+.local-skills/
+skills-lock.json
+
+# Execution-cycle plans at the repo root. Not docs; do not publish.
+/grok_*.md
+/PLAN_*.md
+/docs/plans/*.md
