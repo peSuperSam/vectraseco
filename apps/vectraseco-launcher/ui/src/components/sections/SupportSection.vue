@@ -7,6 +7,7 @@ import Icon from "../Icon.vue";
 
 const {
   state, support, busy, clearing, canPrewarm, prewarming, prewarmDone, prewarmTotal, confirmCache,
+  installingDlss, installDlss,
   backupSaves, deleteBackup, restoreBackup, cleanOldVersions, zipLogs, prewarm, openPath, playing,
 } = injectLauncher();
 
@@ -130,10 +131,18 @@ const progress = computed(() =>
 
       <div class="oly-card p-4">
         <h2 class="text-[15px] font-semibold text-ivory">{{ t("support.checks") }}</h2>
-        <p v-for="check in support?.checks" :key="check.id" class="mt-1 flex items-center gap-2 text-[12px] text-secondary">
+        <div v-for="check in support?.checks" :key="check.id" class="mt-1.5 flex items-center gap-2 text-[12px] text-secondary">
           <Icon :name="check.ok ? 'check' : 'alert'" :size="13" :class="check.ok ? 'text-ok' : 'text-warn'" />
-          {{ t(`support.check.${check.id}`) }}
-        </p>
+          <span class="flex-1">{{ t(`support.check.${check.id}`) }}</span>
+          <button
+            v-if="check.id === 'dlss' && !check.ok"
+            class="oly-btn !px-2.5 !py-1 !text-[11px]"
+            :disabled="installingDlss || busy || playing"
+            @click="installDlss"
+          >
+            {{ installingDlss ? t("support.dlssInstalling") : t("support.dlssInstall") }}
+          </button>
+        </div>
       </div>
     </div>
 

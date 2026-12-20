@@ -308,7 +308,7 @@ fn from_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
     Some(out)
 }
 
-fn sha256_hex(path: &Path) -> Result<String> {
+pub(crate) fn sha256_hex(path: &Path) -> Result<String> {
     let mut file = File::open(path)?;
     let mut hash = Sha256::new();
     let mut buffer = vec![0; 64 * 1024];
@@ -476,7 +476,7 @@ fn fetch_bytes(url: &str) -> Result<Vec<u8>> {
         .context("update_bad_manifest")
 }
 
-fn download_file(url: &str, dest: &Path) -> Result<()> {
+pub(crate) fn download_file(url: &str, dest: &Path) -> Result<()> {
     let mut response = get(url, Duration::from_secs(30 * 60))?;
     let mut file =
         File::create(dest).with_context(|| format!("não foi possível criar {}", dest.display()))?;

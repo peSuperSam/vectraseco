@@ -570,6 +570,16 @@ pub fn backup_saves(state: tauri::State<'_, LauncherState>) -> Result<String, St
     Ok(path.display().to_string())
 }
 
+#[tauri::command(async)]
+pub fn install_dlss(state: tauri::State<'_, LauncherState>) -> Result<(), String> {
+    let _working = work(&state)?;
+    let pid = state.runtime_pid.lock().ok().and_then(|g| *g);
+    if crate::runner::runtime_is_running(&state.root, pid) {
+        return Err("already_running".to_owned());
+    }
+    crate::support::install_dlss(&state.root).map_err(|error| error.to_string())
+}
+
 fn watch_game_exit(app: AppHandle, mut child: std::process::Child, pid: u32) {
     std::thread::spawn(move || {
         let code = match child.wait() {

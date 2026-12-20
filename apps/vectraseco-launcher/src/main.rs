@@ -66,6 +66,7 @@ fn main() {
             commands::get_benchmarks,
             commands::zip_logs,
             commands::backup_saves,
+            commands::install_dlss,
             commands::prepare_shaders,
             commands::support_info,
             commands::recommend

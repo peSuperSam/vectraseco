@@ -58,10 +58,60 @@ pub fn info(root: &Path) -> SupportInfo {
             },
             Check {
                 id: "dlss",
-                ok: bin.join("dlss").is_dir(),
+                ok: bin.join("dlss").join("nvngx_dlss.dll").is_file(),
             },
         ],
     }
+}
+
+/// Official NVIDIA DLSS release pinned by tag and SHA-256 so the repository and
+/// installer never redistribute the proprietary DLL themselves.
+pub const DLSS_URL: &str =
+    "https://github.com/NVIDIA/DLSS/raw/v310.9.16/lib/Windows_x86_64/rel/nvngx_dlss.dll";
+pub const DLSS_SHA256: &str =
+    "d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e";
+
+/// Downloads `nvngx_dlss.dll` directly from NVIDIA's repository, checks its
+/// SHA-256 digest, and places it in `<root>\bin\dlss\nvngx_dlss.dll`.
+pub fn install_dlss(root: &Path) -> Result<()> {
+    let dir = root.join("bin").join("dlss");
+    std::fs::create_dir_all(&dir).context("dlss_write_failed")?;
+    let part = dir.join("nvngx_dlss.dll.part");
+    let done = crate::updater::download_file(DLSS_URL, &part)
+        .context("dlss_download_failed")
+        .and_then(|()| place_verified(&part, &dir.join("nvngx_dlss.dll"), DLSS_SHA256));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    done
+}
+
+/// Moves `part` over `dest` when its digest is `sha256`. The rename replaces
+/// `dest` in one step: a copy already there stays until the new one is in place.
+fn place_verified(part: &Path, dest: &Path, sha256: &str) -> Result<()> {
+    if crate::updater::sha256_hex(part).context("dlss_download_failed")? != sha256 {
+        bail!("dlss_checksum_mismatch");
+    }
+    std::fs::rename(part, dest).context("file_in_use")
+}
+
+#[cfg(test)]
+#[test]
+fn a_bad_dlss_download_keeps_the_installed_one() {
+    let root = std::env::temp_dir().join(format!("vectraseco-dlss-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let (part, dest) = (root.join("new.part"), root.join("model.dll"));
+    std::fs::write(&part, b"new").unwrap();
+    std::fs::write(&dest, b"old").unwrap();
+    let error = place_verified(&part, &dest, DLSS_SHA256).unwrap_err();
+    assert_eq!(error.to_string(), "dlss_checksum_mismatch");
+    assert_eq!(std::fs::read(&dest).unwrap(), b"old");
+
+    let digest = crate::updater::sha256_hex(&part).unwrap();
+    place_verified(&part, &dest, &digest).unwrap();
+    assert_eq!(std::fs::read(&dest).unwrap(), b"new");
+    assert!(!part.exists());
+    std::fs::remove_dir_all(&root).unwrap();
 }
 
 /// Deletes one save backup, named as [`info`] lists it: a zip in `backups\`, no path.

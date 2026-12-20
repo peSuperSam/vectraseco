@@ -45,6 +45,7 @@ export function useLauncher() {
   const support = ref<SupportInfo | null>(null);
   const advice = ref("");
   const advising = ref(false);
+  const installingDlss = ref(false);
   const crash = ref<GameExited | null>(null);
   const benches = ref<BenchmarkRow[]>([]);
   const streamCustom = ref("");
@@ -500,6 +501,20 @@ export function useLauncher() {
     }
   }
 
+  async function installDlss() {
+    if (installingDlss.value || playing.value) return;
+    installingDlss.value = true;
+    try {
+      await invoke("install_dlss");
+      setStatus("dlss_installed");
+      support.value = await invoke<SupportInfo>("support_info");
+    } catch (error) {
+      setStatus(String(error));
+    } finally {
+      installingDlss.value = false;
+    }
+  }
+
   async function openLink(kind: "kofi" | "github" | "github_org" | "docs" | "fluxer") {
     if (!state.value) return;
     try {
@@ -532,6 +547,8 @@ export function useLauncher() {
     support,
     advice,
     advising,
+    installingDlss,
+    installDlss,
     checkUpdates,
     recommend,
     crash,

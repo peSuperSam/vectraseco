@@ -79,6 +79,18 @@ Var Old ; where this run puts what it takes out of an existing folder
   ${EndIf}
 !macroend
 
+; Optional: downloads nvngx_dlss.dll directly from NVIDIA's repository and verifies SHA-256.
+; The installer never redistributes NVIDIA's proprietary binary itself.
+Section /o "$(InstallDlss)" SecDlss
+  CreateDirectory "$INSTDIR\bin\dlss"
+  DetailPrint "$(DlssDownloading)"
+  nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$$ErrorActionPreference=''Stop''; $$url=''https://github.com/NVIDIA/DLSS/raw/v310.9.16/lib/Windows_x86_64/rel/nvngx_dlss.dll''; $$sha=''d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e''; $$tmp=''$INSTDIR\bin\dlss\nvngx_dlss.dll.part''; $$dst=''$INSTDIR\bin\dlss\nvngx_dlss.dll''; & curl.exe -fL --silent --show-error -o $$tmp $$url; if ($$LASTEXITCODE -ne 0) { Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath $$tmp; exit 1 }; $$got=(Get-FileHash -Algorithm SHA256 -LiteralPath $$tmp).Hash.ToLowerInvariant(); if ($$got -ne $$sha) { Remove-Item -Force -LiteralPath $$tmp; Write-Error ''checksum mismatch''; exit 2 }; Move-Item -Force -LiteralPath $$tmp -Destination $$dst"'
+  Pop $0
+  ${If} $0 != 0
+    MessageBox MB_ICONEXCLAMATION "$(DlssFailed)"
+  ${EndIf}
+SectionEnd
+
 ; Unchecked by default. Saves are moved, never deleted.
 Section /o "$(FreshSaves)" SecFresh
   !insertmacro AllClosed
@@ -145,6 +157,15 @@ LangString CleanOld ${LANG_SPANISH} "Retirar archivos de la versión anterior"
 LangString Running ${LANG_PORTUGUESEBR} "Feche o VectraSeco e o jogo e rode o instalador de novo."
 LangString Running ${LANG_ENGLISH} "Close VectraSeco and the game, then run the installer again."
 LangString Running ${LANG_SPANISH} "Cierra VectraSeco y el juego y vuelve a ejecutar el instalador."
+LangString InstallDlss ${LANG_PORTUGUESEBR} "Baixar suporte NVIDIA DLSS (nvngx_dlss.dll direto da NVIDIA)"
+LangString InstallDlss ${LANG_ENGLISH} "Download NVIDIA DLSS support (nvngx_dlss.dll directly from NVIDIA)"
+LangString InstallDlss ${LANG_SPANISH} "Descargar soporte NVIDIA DLSS (nvngx_dlss.dll directamente de NVIDIA)"
+LangString DlssDownloading ${LANG_PORTUGUESEBR} "Baixando nvngx_dlss.dll da NVIDIA e verificando SHA-256..."
+LangString DlssDownloading ${LANG_ENGLISH} "Downloading nvngx_dlss.dll from NVIDIA and verifying SHA-256..."
+LangString DlssDownloading ${LANG_SPANISH} "Descargando nvngx_dlss.dll de NVIDIA y verificando SHA-256..."
+LangString DlssFailed ${LANG_PORTUGUESEBR} "Não foi possível baixar o NVIDIA DLSS agora. Você pode baixar depois em Suporte no Launcher."
+LangString DlssFailed ${LANG_ENGLISH} "Could not download NVIDIA DLSS right now. You can download it later in Support inside the Launcher."
+LangString DlssFailed ${LANG_SPANISH} "No se pudo descargar NVIDIA DLSS ahora. Puedes descargarlo después en Soporte dentro del Launcher."
 
 ; An existing VectraSeco folder on the desktop is updated where it is.
 Function .onInit
