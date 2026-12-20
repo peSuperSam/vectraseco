@@ -1217,7 +1217,7 @@ mod tail_tests {
     use super::{CODE, Code};
 
     /// The rules that move an instruction into a program's padding (the RT local shadow
-    /// denoisers): a branch at the instruction's place to the
+    /// denoisers, the low GI temporal resolve): a branch at the instruction's place to the
     /// tail, and the tail's last word a branch back behind it.
     #[test]
     fn a_moved_instruction_goes_to_its_tail_and_comes_back() {
@@ -1225,6 +1225,7 @@ mod tail_tests {
         for (len, fnv, at, tail) in [
             (10496, 0x6710_0126_c28c_052f, 0x27a0, 0x2808),
             (10624, 0xf813_6a28_f2ce_1911, 0x2820, 0x2888),
+            (7552, 0xa52e_caea_fba3_19b7, 0xc14, 0x1c8c),
         ] {
             let rules: Vec<&Code> = CODE.iter().filter(|r| r.len == len && r.fnv == fnv).collect();
             assert_eq!(rules.len(), 2, "{fnv:#x}");

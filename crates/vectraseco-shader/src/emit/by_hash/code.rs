@@ -807,5 +807,22 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
             0xBF82_FFE3,              // s_branch 0x2824
         ],
     },
+    // The screen probes' temporal resolve with reflective caustics (845c3237): with low GI
+    // its constants give +0 at b3+0x8c (s27), so the four taps skip their tests and leave the
+    // best similarity (v47) at zero, and `v_mul_f32 v55, v55, v47` at 0xc14 holds the history's
+    // age at one even where depth and material match: noise that never settles. With s27 = 0
+    // the multiply is skipped and the normalized stability in v55 kept, as PengVIn has it
+    // (`temporal_resolve.rs`, `fix_low_gi`). The multiply moves to the `s_code_end` padding at
+    // 0x1c8c behind a test; SCC is written again by `s_andn2_b32` at 0xc20 before it is read.
+    Code { len: 7552, fnv: 0xa52e_caea_fba3_19b7, every_host: true, from: 0xc14, to: 0xc18,
+        words: &[0xBF82_041D] }, // s_branch 0x1c8c
+    Code { len: 7552, fnv: 0xa52e_caea_fba3_19b7, every_host: true, from: 0x1c8c, to: 0x1c9c,
+        words: &[
+            0xBF06_801B, // s_cmp_eq_u32 s27, 0
+            0xBF85_0001, // s_cbranch_scc1 0x1c98
+            0x106E_5F37, // v_mul_f32 v55, v55, v47
+            0xBF82_FBDF, // s_branch 0xc18
+        ],
+    },
 ]
 }
