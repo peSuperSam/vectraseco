@@ -54,10 +54,10 @@ The install root is the folder that contains `vectraseco-launcher.exe`, or the p
 
 ```text
 <root>\bin\vectraseco.exe run "<game_dir>\game_scarlett_master.exe" --execute [--console series-x|series-s] [--stream-budget <MB>] [-- -skipToIIS]
-<root>\bin\vectraseco.exe prepare-shaders "<game_dir>" --pipelines
+<root>\bin\vectraseco.exe prepare-shaders "<game_dir>" --prepare-mode fast
 ```
 
-`prepare-shaders` (R5.2) warms `cache\shaders` and host pipelines with the same adapter / wave / view-heap keys as Play. It does not map the title or open a window. Stdout is the launcher contract: `PROGRESS n/total` and a final `prepared N/T shaders (hits cached, misses newly translated, P pipelines, S skipped)` line. `--pipelines` is Full; `--prepare-mode fast|balanced|full` selects the vodka modes. Play stays blocked while it runs.
+`prepare-shaders` (R5.2) warms `cache\shaders` with the same adapter / wave / view-heap keys as Play. It does not map the title or open a window. Stdout is the launcher contract: `PROGRESS n/total` and a final `prepared N/T shaders (hits cached, misses newly translated, P pipelines, S skipped)` line. The launcher uses `fast`: translations only, since the game makes its pipelines itself before it takes input. `--prepare-mode balanced|full` also creates host pipelines (`--pipelines` is `full`). Play stays blocked while it runs.
 
 Fallback is `<root>\vectraseco.exe`. `current_dir` is always `<root>` so `controls.ini`, `locales\`, and `logs\` resolve. Inherited `VSECO_*` and older-prefix keys are stripped before the selected profile is injected.
 

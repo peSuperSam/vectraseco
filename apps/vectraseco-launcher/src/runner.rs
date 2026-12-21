@@ -155,12 +155,14 @@ fn write_notes(log: &mut impl Write, notes: &[String]) {
     }
 }
 
-/// `prepare-shaders <game_dir> --pipelines` — Full host pipeline warm, no window.
+/// `prepare-shaders <game_dir> --prepare-mode fast`: translations only, no
+/// window. The game makes its pipelines itself at the menu.
 pub fn prepare_shaders_args(game_dir: &Path) -> Result<Vec<String>> {
     Ok(vec![
         "prepare-shaders".to_owned(),
         utf8_path(game_dir)?,
-        "--pipelines".to_owned(),
+        "--prepare-mode".to_owned(),
+        "fast".to_owned(),
     ])
 }
 
@@ -550,14 +552,15 @@ mod tests {
     }
 
     #[test]
-    fn prepare_shaders_args_are_headless_full() {
+    fn prepare_shaders_args_are_headless_fast() {
         let game = Path::new(r"D:\Games\Title");
         assert_eq!(
             prepare_shaders_args(game).unwrap(),
             vec![
                 "prepare-shaders".to_owned(),
                 game.to_str().unwrap().to_owned(),
-                "--pipelines".to_owned(),
+                "--prepare-mode".to_owned(),
+                "fast".to_owned(),
             ]
         );
     }
