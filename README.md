@@ -33,9 +33,9 @@ See **[docs/README.md](docs/README.md)** for the full index:
 
 | PC | Settings | Average FPS | 1% low | Median frame time |
 | --- | --- | --- | --- | --- |
-| Ryzen 7 5800X3D, RX 9060 XT, 16 GB RAM | 1080p, FSR Quality, no frame generation | to be measured | to be measured | to be measured |
+| Ryzen 7 5800X3D, RX 9060 XT, 16 GB RAM | 1080p, FSR Quality, no frame generation | 35.6 | 17.5 | 27.5 ms |
 
-Version 0.1.0, built-in benchmark route `all` (204 seconds), average of 3 runs with the shader cache already built. Results on other PCs will differ.
+Built-in benchmark route `all` (204 seconds), average of the 3 latest runs from the older log block (2026-12-17 to 2026-12-18) with the shader cache already built. Results on other PCs will differ.
 
 ---
 
