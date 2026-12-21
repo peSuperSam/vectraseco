@@ -273,9 +273,13 @@ fn cas_source(hdr: bool) -> String {
            if (p.x >= outputWidth || p.y >= outputHeight) return;\n\
            AF1 a = InputTexture.Load(int3(p, 0)).a;\n\
          #ifdef CAS_HDR\n\
-           // A channel CAS saturates at 1 becomes a white spark here (1/1e-4).\n\
-           // Seen in play at strength 0.8. Kept; clamp this inverse later.\n\
-           rgb = rgb / max(1.0 - rgb, 1e-4);\n\
+           // CAS saturates at 1, which this inverse makes 10000 (a white spark,\n\
+           // seen in play): no brighter than the texels it sharpened from.\n\
+           ASU2 q = ASU2(p);\n\
+           AF3 peak = max(CasLoad(q), max(\n\
+             max(CasLoad(q + ASU2(-1, 0)), CasLoad(q + ASU2(1, 0))),\n\
+             max(CasLoad(q + ASU2(0, -1)), CasLoad(q + ASU2(0, 1)))));\n\
+           rgb = min(rgb / max(1.0 - rgb, 1e-4), peak);\n\
          #endif\n\
            OutputTexture[p] = AF4(rgb, a);\n\
          }}\n\
@@ -815,5 +819,14 @@ pub(crate) fn report(frames: f64) {
           assert!(src.contains("void CasFilter("));
           assert!(!src.contains("#define CAS_HDR 1"));
           assert!(super::cas_source(true).contains("#define CAS_HDR 1"));
+      }
+
+      #[test]
+      fn cas_source_compiles_in_both_modes() {
+          for hdr in [false, true] {
+              let src = super::cas_source(hdr);
+              crate::host::compile(&src, windows::core::s!("main"), windows::core::s!("cs_5_1"))
+                  .unwrap_or_else(|e| panic!("CAS, HDR {hdr}: {e}"));
+          }
       }
   }

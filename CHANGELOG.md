@@ -8,6 +8,7 @@
 - Streamed textures no longer clear a new buffer for each read: the buffers are reused.
 - Ray-traced local shadows: the denoiser divides its 3x3 sum by 9, so lit areas no longer spill into the penumbra bits (banded shadows).
 - Low GI: the temporal resolve keeps its history, so the noise settles.
+- CAS sharpening on linear HDR no longer leaves white specks on bright edges.
 - With diagnostics, the log says how long threads waited for the streaming lock.
 
 ## 0.1.1 (2026-12-20)
