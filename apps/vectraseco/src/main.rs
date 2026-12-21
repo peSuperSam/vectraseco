@@ -22,6 +22,7 @@ mod nvprofile;
 mod pieces;
 mod prepare;
 mod recommend;
+mod rt_shadows;
 mod run;
 mod shader;
 mod startup_report;

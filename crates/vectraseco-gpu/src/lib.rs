@@ -25,6 +25,7 @@ mod bufobj;
 pub mod bvh;
 mod byteviews;
 pub mod capture;
+pub mod rt_unpack;
 pub mod cardmem;
 pub mod console;
 #[cfg(feature = "diagnostics")]

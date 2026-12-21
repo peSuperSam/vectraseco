@@ -345,15 +345,34 @@ pub unsafe fn patch(target: usize, old: &[u8], new: &[u8]) -> Result<(), DetourE
 /// branch enters but at their first; `stub` may run in their place; no
 /// thread is executing those bytes (stubs go in before the title runs).
 pub unsafe fn call_stub(target: usize, old: &[u8], stub: &[u8]) -> Result<(), DetourError> {
+    // SAFETY: as this function's contract.
+    unsafe { stub_at(target, old, stub, 0xE8) }
+}
+
+/// [`call_stub`] with a jump in place of the call: `stub` does not return
+/// to `target` and leaves by its own `ret` or jump (a function's epilogue).
+///
+/// # Safety
+/// As [`call_stub`], and `stub` ends the title's code at `target` itself.
+pub unsafe fn jump_stub(target: usize, old: &[u8], stub: &[u8]) -> Result<(), DetourError> {
+    // SAFETY: as this function's contract.
+    unsafe { stub_at(target, old, stub, 0xE9) }
+}
+
+/// # Safety
+/// As [`call_stub`] (`opcode` E8) or [`jump_stub`] (E9).
+unsafe fn stub_at(target: usize, old: &[u8], stub: &[u8], opcode: u8) -> Result<(), DetourError> {
     if !(5..=MAX_DISPLACED).contains(&old.len()) {
         return Err(DetourError::Length(old.len()));
     }
-    if stub.len() > SLOT {
+    if stub.len() > PAGE {
         return Err(DetourError::Length(stub.len()));
     }
+    // As many slots as the stub takes.
+    let room = stub.len().next_multiple_of(SLOT);
     let at = {
         let mut pages = PAGES.lock().unwrap_or_else(|e| e.into_inner());
-        let serves = |&(page, used): &(usize, usize)| page.abs_diff(target) <= REACH && used + SLOT <= PAGE;
+        let serves = |&(page, used): &(usize, usize)| page.abs_diff(target) <= REACH && used + room <= PAGE;
         let index = match pages.iter().position(serves) {
             Some(index) => index,
             None => {
@@ -373,12 +392,12 @@ pub unsafe fn call_stub(target: usize, old: &[u8], stub: &[u8]) -> Result<(), De
             VirtualProtect(page as *const _, PAGE, PAGE_EXECUTE_READ, &mut was);
             FlushInstructionCache(GetCurrentProcess(), (page + used) as *const _, stub.len());
         }
-        pages[index].1 = used + SLOT;
+        pages[index].1 = used + room;
         page + used
     };
     let to = i32::try_from(at as i64 - (target + 5) as i64).map_err(|_| DetourError::Reach(at))?;
     let mut new = vec![0x90u8; old.len()];
-    new[0] = 0xE8;
+    new[0] = opcode;
     new[1..5].copy_from_slice(&to.to_le_bytes());
     // SAFETY: as this function's contract.
     unsafe { patch(target, old, &new) }

@@ -109,3 +109,4 @@ These notes sat in code comments (project, commit or author the code was adapted
 - `tools/descriptor_locks.rs`: "Compare the actual Larp 64-stripe map with Darner-derived 1024/16384 caps." / "Adapted from Darner scripts/rtx3070/descriptor_locks.rs."
 - `docs/architecture/amd-rdna.md`: a finding on `VSECO_HEAP_DIRECT` (vodka: `written_sharded` faster on CPU-bound).
 - `docs/guides/environment-variables.md`: `VSECO_SEND_AS_PREPARED_MIN_WEIGHT` note on vodka 16T (`512` regressed avg / 1% low).
+- `apps/vectraseco/src/rt_shadows.rs`, `crates/vectraseco-gpu/src/rt_unpack.rs`: the RT local shadow atlas unpacked for the lighting, ported from PengVIn (`rt_local_shadows.rs`, `rt_shadow_unpack.rs`, GPL-3.0-or-later), after Hufflez's Linux build.

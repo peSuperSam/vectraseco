@@ -100,7 +100,7 @@ const SYNC_DRAW: u32 = 0x2;
 const SYNC_VERTEX_SHADING: u32 = 0x8;
 const SYNC_PIXEL_SHADING: u32 = 0x10;
 const SYNC_DEPTH_STENCIL: u32 = 0x20;
-const SYNC_COMPUTE_SHADING: u32 = 0x80;
+pub(crate) const SYNC_COMPUTE_SHADING: u32 = 0x80;
 const SYNC_RAYTRACING: u32 = 0x100;
 pub(crate) const SYNC_COPY: u32 = 0x200;
 pub(crate) const SYNC_EXECUTE_INDIRECT: u32 = 0x800;
@@ -263,6 +263,27 @@ pub(crate) struct Texture {
     flags: u32,
 }
 
+impl Texture {
+    /// One of the layer's own textures, whole, from and to what is given
+    /// (`[before, after]` each).
+    pub(crate) fn own(
+        texture: &ID3D12Resource,
+        sync: [u32; 2],
+        access: [u32; 2],
+        layout: [u32; 2],
+    ) -> Texture {
+        use windows::core::Interface;
+        Texture {
+            sync,
+            access,
+            layout,
+            resource: texture.as_raw(),
+            sub: WHOLE,
+            flags: 0,
+        }
+    }
+}
+
 /// Every subresource of a texture, as a barrier's range.
 pub(crate) const WHOLE: [u32; 6] = [ALL_SUBRESOURCES, 0, 0, 0, 0, 0];
 
@@ -369,7 +390,7 @@ pub(crate) fn state_layout(state: u32) -> u32 {
 /// (one of COPY_SOURCE, COPY_DEST, SHADER_RESOURCE) with no change of
 /// layout, by the specification's table of the accesses each layout is
 /// compatible with.
-fn holds(layout: u32, access: u32) -> bool {
+pub(crate) fn holds(layout: u32, access: u32) -> bool {
     match access {
         ACCESS_SHADER_RESOURCE => matches!(layout, 0 | 1 | 6 | 18 | 19 | 21),
         ACCESS_COPY_SOURCE => matches!(layout, 0 | 1 | 7 | 18 | 19 | 22),
