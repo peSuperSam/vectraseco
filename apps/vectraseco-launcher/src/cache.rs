@@ -224,6 +224,21 @@ pub fn open_play_log(root: &Path) -> Result<()> {
     open_shell(&log)
 }
 
+pub fn open_log_named(root: &Path, name: &str) -> Result<()> {
+    if name.contains('/') || name.contains('\\') || name.contains("..") || !name.to_ascii_lowercase().ends_with(".log") {
+        bail!("invalid_log");
+    }
+    let path = root.join("logs").join(name);
+    if !path.is_file() {
+        bail!("no_log");
+    }
+    open_shell(&path)
+}
+
+pub(crate) fn latest_play_log_path(root: &Path) -> Option<PathBuf> {
+    latest_play_log(root)
+}
+
 pub(crate) fn is_play_log_name(name: &OsStr) -> bool {
     let Some(name) = name.to_str() else {
         return false;

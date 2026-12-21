@@ -36,7 +36,24 @@ function openFromSplash(target: "folder" | "log") {
   });
 }
 let stopGamepad = () => {};
+function onKeydown(event: KeyboardEvent) {
+  if (playing.value) return;
+  const target = event.target as HTMLElement | null;
+  if (target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
+  if (event.ctrlKey && event.key === "Enter" && canPlay.value) {
+    event.preventDefault();
+    void play(false);
+    return;
+  }
+  if (!event.ctrlKey && !event.altKey && !event.metaKey) {
+    const idx = Number(event.key) - 1;
+    if (event.key >= "1" && event.key <= "5" && idx < sections.value.length) {
+      section.value = sections.value[idx].id;
+    }
+  }
+}
 onMounted(() => {
+  window.addEventListener("keydown", onKeydown);
   stopGamepad = startGamepad({
     active: () => !playing.value,
     section: (step) => {
@@ -45,7 +62,10 @@ onMounted(() => {
     },
   });
 });
-onBeforeUnmount(() => stopGamepad());
+onBeforeUnmount(() => {
+  window.removeEventListener("keydown", onKeydown);
+  stopGamepad();
+});
 
 const pages = {
   home: HomeSection,
@@ -127,7 +147,20 @@ const linkButton =
             {{ t("footer.running") }}
           </p>
           <p v-if="statusText" class="px-3 py-1 text-[11px] leading-4 text-secondary">{{ statusText }}</p>
-          <div class="my-1.5 h-px bg-line/70" />
+          <button
+            v-if="state.kofi_url"
+            class="group mx-0.5 mb-1.5 flex items-center gap-2.5 rounded-xl border border-gold/30 bg-gradient-to-r from-[#ff5e9c]/15 via-[#ff9966]/10 to-[#ffd27d]/10 px-3 py-2 text-left transition-colors hover:border-gold/55 hover:from-[#ff5e9c]/25 hover:to-[#ffd27d]/18"
+            @click="openLink('kofi')"
+          >
+            <span class="grid size-7 shrink-0 place-items-center rounded-lg bg-gradient-to-br from-[#ff5e9c]/30 to-[#ff9966]/25 text-gold-soft transition-transform group-hover:scale-105">
+              <Icon name="cup" :size="15" />
+            </span>
+            <span class="min-w-0 flex-1">
+              <span class="block truncate text-[12px] font-semibold leading-tight text-ivory">{{ t("nav.kofiSupport") }}</span>
+              <span class="block truncate text-[10.5px] leading-tight text-secondary">{{ t("nav.kofiSubtitle") }}</span>
+            </span>
+          </button>
+          <div class="my-1 h-px bg-line/70" />
           <div class="flex flex-col gap-0.5">
             <button :class="linkButton" :disabled="!state.fluxer_url" @click="openLink('fluxer')">
               <Icon name="community" :size="14" />{{ t("nav.community") }}
@@ -137,9 +170,6 @@ const linkButton =
             </button>
             <button :class="linkButton" :disabled="!state.github_url" @click="openLink('github')">
               <Icon name="github" :size="14" />{{ t("header.github") }}
-            </button>
-            <button :class="linkButton" :disabled="!state.kofi_url" @click="openLink('kofi')">
-              <Icon name="cup" :size="14" />{{ t("nav.kofiSupport") }}
             </button>
             <button :class="linkButton" @click="tour = true"><Icon name="tour" :size="14" />{{ t("header.tour") }}</button>
           </div>

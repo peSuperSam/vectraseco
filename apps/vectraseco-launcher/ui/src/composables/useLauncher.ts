@@ -262,7 +262,9 @@ export function useLauncher() {
         }
       }
       const code = payload.payload.message;
-      if (!payload.payload.ok && (code === "no_shaders" || code === "no_prepare_summary")) {
+      if (!payload.payload.ok && code === "prepare_canceled") {
+        setStatus("prepare_canceled");
+      } else if (!payload.payload.ok && (code === "no_shaders" || code === "no_prepare_summary")) {
         setStatus(code);
       } else {
         setStatus(payload.payload.ok ? "prewarm_done" : "prewarm_failed", code);
@@ -409,6 +411,15 @@ export function useLauncher() {
       setStatus("prewarm_started");
     } catch (error) {
       prewarming.value = false;
+      setStatus(String(error));
+    }
+  }
+
+  async function stopPrewarm() {
+    if (!prewarming.value) return;
+    try {
+      await invoke("stop_prepare_shaders");
+    } catch (error) {
       setStatus(String(error));
     }
   }
@@ -582,6 +593,7 @@ export function useLauncher() {
     openPath,
     zipLogs,
     prewarm,
+    stopPrewarm,
     backupSaves,
     deleteBackup,
     restoreBackup,

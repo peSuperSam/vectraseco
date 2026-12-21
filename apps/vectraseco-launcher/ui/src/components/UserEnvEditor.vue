@@ -9,10 +9,12 @@ const text = ref("");
 const saved = ref("");
 const message = ref("");
 const loaded = ref(false);
+const query = ref("");
 const dirty = computed(() => text.value !== saved.value);
 
 /** Documented variables with a switch of their own; "" leaves the line out. */
 const options: { name: string; values: string[] }[] = [
+  { name: "SHARPEN_MODE", values: ["nis", "cas"] },
   { name: "HDR", values: ["1", "0"] },
   { name: "CONTROLS", values: ["mnk", "pad"] },
   { name: "DS_TRIGGER_STRENGTH", values: ["medium", "weak", "off"] },
@@ -21,6 +23,14 @@ const options: { name: string; values: string[] }[] = [
   { name: "DS_LIGHTBAR", values: ["off", "blue", "red", "amber", "magenta", "white"] },
   { name: "NO_MODS", values: ["1"] },
 ];
+
+const filteredOptions = computed(() => {
+  const q = query.value.trim().toLowerCase();
+  if (!q) return options;
+  return options.filter(
+    (o) => o.name.toLowerCase().includes(q) || t(`env.${o.name}`).toLowerCase().includes(q),
+  );
+});
 
 /** A line setting `name` under any of the prefixes. */
 const lineFor = (name: string) => new RegExp(`^\\s*(VSECO|OLYPORT|LARP)_${name}\\s*=(.*)$`, "i");
@@ -65,7 +75,13 @@ async function save() {
 
 <template>
   <div class="py-3">
-    <div v-for="option in options" :key="option.name" class="mb-3 flex items-center gap-3">
+    <input
+      v-model="query"
+      type="search"
+      class="mb-3 w-full rounded-lg border border-line bg-elevated px-3 py-1.5 text-[12px] text-ivory placeholder:text-muted"
+      :placeholder="t('env.search')"
+    />
+    <div v-for="option in filteredOptions" :key="option.name" class="mb-3 flex items-center gap-3">
       <div class="min-w-0 flex-1">
         <p class="text-[13px] text-ivory">{{ t(`env.${option.name}`) }}</p>
         <p class="text-[11px] leading-5 text-muted">{{ t(`env.${option.name}.help`) }}</p>

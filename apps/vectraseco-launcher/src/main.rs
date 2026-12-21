@@ -31,6 +31,7 @@ fn main() {
             root,
             runtime_pid: std::sync::Mutex::new(None),
             prepare_pid: std::sync::Mutex::new(None),
+            prepare_canceled: Default::default(),
             installing: Default::default(),
             working: Default::default(),
         })
@@ -42,6 +43,7 @@ fn main() {
             commands::game_status,
             commands::clear_cache,
             commands::open_paths,
+            commands::open_log,
             commands::delete_backup,
             commands::restore_backup,
             commands::clean_old_versions,
@@ -67,7 +69,10 @@ fn main() {
             commands::zip_logs,
             commands::backup_saves,
             commands::install_dlss,
+            commands::import_dlss,
+            commands::apply_nv_profile,
             commands::prepare_shaders,
+            commands::stop_prepare_shaders,
             commands::support_info,
             commands::recommend
         ])

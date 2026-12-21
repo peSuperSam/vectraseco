@@ -16,6 +16,7 @@ pub struct LauncherState {
     pub root: PathBuf,
     pub runtime_pid: Mutex<Option<u32>>,
     pub prepare_pid: Mutex<Option<u32>>,
+    pub prepare_canceled: AtomicBool,
     /// An update is being installed: nothing else may start the runtime.
     pub installing: AtomicBool,
     /// A slow operation on the install folder or the saves is running. One at a
@@ -283,6 +284,11 @@ pub fn open_paths(state: tauri::State<'_, LauncherState>, target: String) -> Res
     opened.map_err(|error| error.to_string())
 }
 
+#[tauri::command]
+pub fn open_log(state: tauri::State<'_, LauncherState>, name: String) -> Result<(), String> {
+    crate::cache::open_log_named(&state.root, &name).map_err(|error| error.to_string())
+}
+
 #[tauri::command(async)]
 pub fn delete_backup(state: tauri::State<'_, LauncherState>, name: String) -> Result<(), String> {
     let _working = work(&state)?;
@@ -393,6 +399,7 @@ pub fn open_link(kind: String) -> Result<(), String> {
         "github_org" => (GITHUB_ORG_URL, "github_soon"),
         "docs" => (DOCS_URL, "docs_soon"),
         "fluxer" => (FLUXER_URL, "fluxer_soon"),
+        "dlss" => (Some(crate::support::DLSS_URL), "dlss_download_failed"),
         _ => return Err(format!("unknown_shortcut:{kind}")),
     };
     let Some(url) = url else {
@@ -486,6 +493,7 @@ pub fn prepare_shaders(
     }
     let (mut child, log_path) = runner::launch_prepare(&state.root, &game_dir, &config)
         .map_err(|error| error.to_string())?;
+    state.prepare_canceled.store(false, Ordering::Release);
     let pid = child.id();
     *state
         .prepare_pid
@@ -518,7 +526,7 @@ pub fn prepare_shaders(
             Ok(status) => status.code().unwrap_or(-1),
             Err(_) => -1,
         };
-        {
+        let canceled = {
             let state = app.state::<LauncherState>();
             let mut slot = state
                 .prepare_pid
@@ -527,20 +535,63 @@ pub fn prepare_shaders(
             if *slot == Some(pid) {
                 *slot = None;
             }
-        }
-        let (ok, message) = match last_summary {
-            Some((0, 0, _)) => (false, "no_shaders".to_owned()),
-            Some((done, total, pipelines)) if code == 0 => (
-                true,
-                format!("{done}/{total} shaders, {pipelines} pipelines"),
-            ),
-            Some(_) => (false, format!("prepare_failed:{code}")),
-            None if code == 0 => (false, "no_prepare_summary".to_owned()),
-            None => (false, format!("prepare_failed:{code}")),
+            state.prepare_canceled.swap(false, Ordering::AcqRel)
+        };
+        let (ok, message) = if canceled {
+            (false, "prepare_canceled".to_owned())
+        } else {
+            match last_summary {
+                Some((0, 0, _)) => (false, "no_shaders".to_owned()),
+                Some((done, total, pipelines)) if code == 0 => (
+                    true,
+                    format!("{done}/{total} shaders, {pipelines} pipelines"),
+                ),
+                Some(_) => (false, format!("prepare_failed:{code}")),
+                None if code == 0 => (false, "no_prepare_summary".to_owned()),
+                None => (false, format!("prepare_failed:{code}")),
+            }
         };
         let _ = app.emit("prepare-done", PrepareDone { ok, message });
     });
     Ok(())
+}
+
+#[tauri::command]
+pub fn stop_prepare_shaders(state: tauri::State<'_, LauncherState>) -> Result<bool, String> {
+    let pid = *state
+        .prepare_pid
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let Some(pid) = pid else {
+        return Ok(false);
+    };
+    state.prepare_canceled.store(true, Ordering::Release);
+    let killed = terminate_pid(pid);
+    if !killed {
+        state.prepare_canceled.store(false, Ordering::Release);
+    }
+    Ok(killed)
+}
+
+#[cfg(windows)]
+fn terminate_pid(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+    // SAFETY: handle is checked for null and always closed.
+    unsafe {
+        let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
+        if handle.is_null() {
+            return false;
+        }
+        let ok = TerminateProcess(handle, 1) != 0;
+        CloseHandle(handle);
+        ok
+    }
+}
+
+#[cfg(not(windows))]
+fn terminate_pid(_pid: u32) -> bool {
+    false
 }
 
 #[tauri::command(async)]
@@ -578,6 +629,61 @@ pub fn install_dlss(state: tauri::State<'_, LauncherState>) -> Result<(), String
         return Err("already_running".to_owned());
     }
     crate::support::install_dlss(&state.root).map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn import_dlss(state: tauri::State<'_, LauncherState>) -> Result<bool, String> {
+    let _working = work(&state)?;
+    let pid = state.runtime_pid.lock().ok().and_then(|g| *g);
+    if crate::runner::runtime_is_running(&state.root, pid) {
+        return Err("already_running".to_owned());
+    }
+    let Some(path) = rfd::FileDialog::new()
+        .add_filter("nvngx_dlss.dll", &["dll"])
+        .pick_file()
+    else {
+        return Ok(false);
+    };
+    crate::support::import_dlss(&state.root, &path).map_err(|error| error.to_string())?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub fn apply_nv_profile(state: tauri::State<'_, LauncherState>) -> Result<(), String> {
+    let runtime = crate::runner::resolve_runtime(&state.root)
+        .ok_or_else(|| "missing_runtime".to_owned())?;
+    launch_elevated_nv_profile(&runtime)
+}
+
+#[cfg(windows)]
+fn launch_elevated_nv_profile(runtime: &Path) -> Result<(), String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    let wide = |s: &OsStr| -> Vec<u16> { s.encode_wide().chain(Some(0)).collect() };
+    let verb = wide(OsStr::new("runas"));
+    let file = wide(runtime.as_os_str());
+    let params = wide(OsStr::new("nv-profile --mb 2048"));
+    // SAFETY: all strings are NUL-terminated UTF-16 and live for the duration of the call.
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            params.as_ptr(),
+            std::ptr::null(),
+            1,
+        )
+    };
+    if (result as isize) <= 32 {
+        return Err(format!("nv_profile_failed:{}", result as isize));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn launch_elevated_nv_profile(_runtime: &Path) -> Result<(), String> {
+    Err("windows_only".to_owned())
 }
 
 fn watch_game_exit(app: AppHandle, mut child: std::process::Child, pid: u32) {

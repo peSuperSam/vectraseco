@@ -9,8 +9,13 @@ const { state, releases, releasesOffline, updateCode, updateLabel, updateError, 
   injectLauncher();
 
 const picked = ref("");
+const stableOnly = ref(false);
+const hasPrereleases = computed(() => releases.value.some((item) => item.prerelease));
+const shownReleases = computed(() =>
+  stableOnly.value ? releases.value.filter((item) => !item.prerelease || item.is_current) : releases.value,
+);
 const release = computed(
-  () => releases.value.find((item) => item.tag === picked.value) ?? releases.value[0] ?? null,
+  () => shownReleases.value.find((item) => item.tag === picked.value) ?? shownReleases.value[0] ?? null,
 );
 
 function action(item: Release) {
@@ -36,8 +41,25 @@ function action(item: Release) {
 
     <p v-if="!release" class="oly-card px-4 py-8 text-center text-[13px] text-secondary">{{ t("versions.empty") }}</p>
     <div v-else class="grid min-h-0 flex-1 grid-cols-[210px_1fr] gap-3">
-      <ul class="oly-card min-h-0 overflow-y-auto p-1">
-        <li v-for="item in releases" :key="item.tag">
+      <div class="oly-card flex min-h-0 flex-col p-1">
+        <div v-if="hasPrereleases" class="mb-1 flex gap-1 p-1">
+          <button
+            class="flex-1 rounded-md px-2 py-1 text-[11px]"
+            :class="!stableOnly ? 'bg-gold/15 text-ivory' : 'text-muted hover:text-ivory'"
+            @click="stableOnly = false"
+          >
+            {{ t("versions.all") }}
+          </button>
+          <button
+            class="flex-1 rounded-md px-2 py-1 text-[11px]"
+            :class="stableOnly ? 'bg-gold/15 text-ivory' : 'text-muted hover:text-ivory'"
+            @click="stableOnly = true"
+          >
+            {{ t("versions.stableOnly") }}
+          </button>
+        </div>
+        <ul class="min-h-0 flex-1 overflow-y-auto">
+        <li v-for="item in shownReleases" :key="item.tag">
           <button
             class="w-full rounded-lg px-3 py-2 text-left"
             :class="item.tag === release.tag ? 'bg-gold/15' : 'hover:bg-elevated'"
@@ -52,6 +74,7 @@ function action(item: Release) {
           </button>
         </li>
       </ul>
+      </div>
       <article class="oly-card flex min-h-0 flex-col p-4">
         <div class="flex items-center gap-3 border-b border-line pb-3">
           <h2 class="flex-1 text-[15px] font-semibold text-ivory">{{ release.tag }}</h2>

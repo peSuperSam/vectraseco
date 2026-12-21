@@ -58,9 +58,9 @@ const generators = computed(() => {
 });
 
 const tools = [
-  { key: "dred", title: "advanced.dred", help: "help.dred" },
-  { key: "shader_opt_639", title: "advanced.shaderOpt", help: "help.shaderOpt" },
-  { key: "d3d12_debug", title: "advanced.d3d12", help: "help.d3d12" },
+  { key: "shader_opt_639", title: "advanced.shaderOpt", help: "help.shaderOpt", diag: false },
+  { key: "dred", title: "advanced.dred", help: "help.dred", diag: true },
+  { key: "d3d12_debug", title: "advanced.d3d12", help: "help.d3d12", diag: true },
 ] as const;
 
 const select = "rounded-lg border border-line bg-elevated px-3 py-1.5 text-[12px] text-ivory";
@@ -220,7 +220,12 @@ const card = "oly-card divide-y divide-line/60 px-4";
           <span class="text-[11px] text-muted">MB</span>
         </div>
       </SettingRow>
-      <SettingRow v-for="tool in tools" :key="tool.key" :title="t(tool.title)" :body="t(tool.help)">
+      <SettingRow
+        v-for="tool in tools"
+        :key="tool.key"
+        :title="`${t(tool.title)} · ${tool.diag ? t('settings.tagDiag') : t('settings.tagOpt')}`"
+        :body="t(tool.help)"
+      >
         <ToggleSwitch :model-value="state.config[tool.key]" :aria-label="t(tool.title)" @update:model-value="choose(tool.key, $event)" />
       </SettingRow>
       <UserEnvEditor :key="revision" />

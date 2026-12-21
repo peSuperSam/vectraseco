@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { invoke } from "@tauri-apps/api/core";
 import { computed, ref } from "vue";
 import { t } from "../../i18n";
 import { formatBytes } from "../../types";
@@ -8,11 +9,51 @@ import Icon from "../Icon.vue";
 const {
   state, support, busy, clearing, canPrewarm, prewarming, prewarmDone, prewarmTotal, confirmCache,
   installingDlss, installDlss,
-  backupSaves, deleteBackup, restoreBackup, cleanOldVersions, zipLogs, prewarm, openPath, playing,
+  backupSaves, deleteBackup, restoreBackup, cleanOldVersions, zipLogs, prewarm, stopPrewarm, openPath, playing,
 } = injectLauncher();
 
 /** The button pressed once, as "action name"; the second press does it. */
 const asking = ref("");
+const copied = ref(false);
+const importingDlss = ref(false);
+const dlssMsg = ref("");
+async function importDlssFile() {
+  importingDlss.value = true;
+  dlssMsg.value = "";
+  try {
+    const ok = await invoke<boolean>("import_dlss");
+    if (ok) {
+      dlssMsg.value = t("support.dlssImported");
+      const next = await invoke("support_info");
+      support.value = next as typeof support.value;
+    }
+  } catch (error) {
+    dlssMsg.value = String(error);
+  } finally {
+    importingDlss.value = false;
+  }
+}
+function openDlssLink() {
+  void invoke("open_link", { kind: "dlss" });
+}
+function openNamedLog(name: string) {
+  void invoke("open_log", { name });
+}
+async function copySpecs() {
+  const current = state.value;
+  if (!current) return;
+  const text = [
+    `VectraSeco v${current.version}`,
+    ...specs.value.map(([label, value]) => `${label}: ${value || "—"}`),
+  ].join("\n");
+  try {
+    await navigator.clipboard.writeText(text);
+    copied.value = true;
+    window.setTimeout(() => { copied.value = false; }, 2000);
+  } catch (error) {
+    console.warn(error);
+  }
+}
 function confirmed(key: string, run: () => unknown) {
   if (asking.value !== key) {
     asking.value = key;
@@ -51,10 +92,15 @@ const progress = computed(() =>
       <div class="oly-card p-4">
         <h2 class="text-[15px] font-semibold text-ivory">{{ t("support.logs") }}</h2>
         <p v-if="!support?.logs.length" class="mt-2 text-[12px] text-muted">{{ t("support.none") }}</p>
-        <p v-for="log in support?.logs" :key="log.name" class="mt-1 flex justify-between gap-2 text-[11px] tabular-nums text-secondary">
+        <button
+          v-for="log in support?.logs"
+          :key="log.name"
+          class="mt-1 flex w-full justify-between gap-2 rounded px-1.5 py-0.5 text-left text-[11px] tabular-nums text-secondary hover:bg-elevated hover:text-ivory"
+          @click="openNamedLog(log.name)"
+        >
           <span class="truncate">{{ log.name }}</span>
           <span class="shrink-0 text-muted">{{ formatBytes(log.bytes) }}</span>
-        </p>
+        </button>
         <div class="mt-3 flex flex-wrap gap-2">
           <button class="oly-btn" @click="openPath('log')"><Icon name="file" :size="14" />{{ t("footer.viewLogs") }}</button>
           <button class="oly-btn" :disabled="busy" :title="t('help.zipLogs')" @click="zipLogs">
@@ -110,6 +156,9 @@ const progress = computed(() =>
           <button class="oly-btn" :disabled="!canPrewarm" :title="t('help.prewarm')" @click="prewarm">
             <Icon name="bolt" :size="14" />{{ prewarming ? t("system.prewarming") : t("system.prewarm") }}
           </button>
+          <button v-if="prewarming" class="oly-btn hover:border-bad/60" @click="stopPrewarm">
+            <Icon name="close" :size="14" />{{ t("system.prewarmStop") }}
+          </button>
           <button class="oly-btn" :disabled="busy || prewarming" @click="confirmCache = true">
             <Icon name="trash" :size="14" />{{ clearing ? t("support.clearingCache") : t("support.clearCache") }}
           </button>
@@ -134,15 +183,32 @@ const progress = computed(() =>
         <div v-for="check in support?.checks" :key="check.id" class="mt-1.5 flex items-center gap-2 text-[12px] text-secondary">
           <Icon :name="check.ok ? 'check' : 'alert'" :size="13" :class="check.ok ? 'text-ok' : 'text-warn'" />
           <span class="flex-1">{{ t(`support.check.${check.id}`) }}</span>
-          <button
-            v-if="check.id === 'dlss' && !check.ok"
-            class="oly-btn !px-2.5 !py-1 !text-[11px]"
-            :disabled="installingDlss || busy || playing"
-            @click="installDlss"
-          >
-            {{ installingDlss ? t("support.dlssInstalling") : t("support.dlssInstall") }}
-          </button>
+          <div v-if="check.id === 'dlss' && !check.ok" class="flex shrink-0 items-center gap-1.5">
+            <button
+              class="oly-btn !px-2.5 !py-1 !text-[11px]"
+              :disabled="installingDlss || importingDlss || busy || playing"
+              @click="installDlss"
+            >
+              {{ installingDlss ? t("support.dlssInstalling") : t("support.dlssInstall") }}
+            </button>
+            <button
+              class="oly-btn !px-2 !py-1 !text-[11px]"
+              :disabled="installingDlss || importingDlss || busy || playing"
+              :title="t('support.dlssImportHint')"
+              @click="importDlssFile"
+            >
+              {{ t("support.dlssImport") }}
+            </button>
+            <button
+              class="oly-btn !px-2 !py-1 !text-[11px]"
+              :title="t('support.dlssOpenLink')"
+              @click="openDlssLink"
+            >
+              <Icon name="external" :size="12" />
+            </button>
+          </div>
         </div>
+        <p v-if="dlssMsg" class="mt-2 text-[11px] text-secondary">{{ dlssMsg }}</p>
       </div>
     </div>
 
@@ -153,11 +219,20 @@ const progress = computed(() =>
       </button>
     </div>
 
-    <dl class="oly-card px-4 py-1 text-[12px]">
-      <div v-for="[label, value] in specs" :key="label" class="flex gap-3 border-b border-line/60 py-2 last:border-0">
-        <dt class="text-secondary">{{ label }}</dt>
-        <dd class="notes ml-auto min-w-0 truncate text-ivory" :title="value">{{ value || "—" }}</dd>
+    <div class="oly-card overflow-hidden">
+      <div class="flex items-center justify-between border-b border-line/60 px-4 py-2.5">
+        <span class="text-[13px] font-semibold text-ivory">{{ t("support.specs") }}</span>
+        <button class="oly-btn !px-2.5 !py-1 !text-[11px]" @click="copySpecs">
+          <Icon :name="copied ? 'check' : 'file'" :size="13" :class="copied ? 'text-ok' : ''" />
+          {{ copied ? t("support.copied") : t("support.copySpecs") }}
+        </button>
       </div>
-    </dl>
+      <dl class="px-4 py-1 text-[12px]">
+        <div v-for="[label, value] in specs" :key="label" class="flex gap-3 border-b border-line/60 py-2 last:border-0">
+          <dt class="text-secondary">{{ label }}</dt>
+          <dd class="notes ml-auto min-w-0 truncate text-ivory" :title="value">{{ value || "—" }}</dd>
+        </div>
+      </dl>
+    </div>
   </section>
 </template>

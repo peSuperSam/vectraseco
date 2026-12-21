@@ -29,9 +29,39 @@ function remove(time: string) {
 
 const pickedA = ref("");
 const pickedB = ref("");
+const routeFilter = ref("");
+const hoverIdx = ref<number | null>(null);
+const routes = computed(() => [...new Set(benches.value.map((row) => row.route).filter(Boolean))]);
+const visibleBenches = computed(() =>
+  routeFilter.value ? benches.value.filter((row) => row.route === routeFilter.value) : benches.value,
+);
 // Newest first: B is the latest run and A the one before it.
-const b = computed(() => benches.value.find((row) => row.time_utc === pickedB.value) ?? benches.value[0]);
-const a = computed(() => benches.value.find((row) => row.time_utc === pickedA.value) ?? benches.value[1] ?? b.value);
+const b = computed(() => benches.value.find((row) => row.time_utc === pickedB.value) ?? visibleBenches.value[0] ?? benches.value[0]);
+const a = computed(() => benches.value.find((row) => row.time_utc === pickedA.value) ?? visibleBenches.value[1] ?? b.value);
+
+const mismatchWarnings = computed(() => {
+  if (!a.value || !b.value || a.value === b.value) return [];
+  const warns: string[] = [];
+  if (a.value.route !== b.value.route) {
+    warns.push(t("performance.warnRoute"));
+  }
+  const sa = new Map(a.value.settings);
+  const sb = new Map(b.value.settings);
+  const fgA = sa.get("frame_generation");
+  const fgB = sb.get("frame_generation");
+  if (fgA && fgB && fgA !== fgB) {
+    warns.push(t("performance.warnFg"));
+  }
+  return warns;
+});
+
+function onChartMove(event: MouseEvent) {
+  const el = event.currentTarget as SVGSVGElement;
+  const rect = el.getBoundingClientRect();
+  if (!rect.width) return;
+  const frac = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+  hoverIdx.value = Math.round(frac * (seconds.value - 1));
+}
 
 const metrics = [
   { key: "average_fps", label: "bench.avg", lower: false },
@@ -90,15 +120,72 @@ function tags(row: BenchmarkRow) {
         </div>
       </div>
 
+      <div v-if="mismatchWarnings.length" class="flex flex-wrap items-center gap-2 rounded-xl border border-warn/40 bg-warn/10 px-3.5 py-2 text-[12px] text-warn">
+        <span>{{ mismatchWarnings.join(" · ") }}</span>
+      </div>
+
       <div v-if="a?.curve.length || b?.curve.length" class="oly-card p-4">
-        <p class="text-[12px] text-secondary">
-          {{ t("performance.curve") }} · <span>A ┄</span> <span class="text-gold">B ─</span>
-        </p>
-        <svg viewBox="0 0 600 140" preserveAspectRatio="none" class="mt-2 h-36 w-full" role="img" :aria-label="t('performance.curve')">
-          <line v-for="n in 3" :key="n" x1="0" x2="600" :y1="n * 35" :y2="n * 35" stroke="#2e224a" />
-          <polyline :points="points(a)" fill="none" stroke="#c3b4d1" stroke-width="1" stroke-dasharray="3 3" vector-effect="non-scaling-stroke" />
-          <polyline :points="points(b)" fill="none" stroke="#ff6b9d" stroke-width="1.5" vector-effect="non-scaling-stroke" />
-        </svg>
+        <div class="flex flex-wrap items-center justify-between gap-2 text-[12px] text-secondary">
+          <p>{{ t("performance.curve") }} · <span>A ┄</span> <span class="text-gold">B ─</span></p>
+          <p v-if="hoverIdx !== null" class="tabular-nums text-[11px] text-ivory">
+            {{ hoverIdx }}s · A {{ a?.curve[hoverIdx]?.toFixed(1) ?? "—" }} · B {{ b?.curve[hoverIdx]?.toFixed(1) ?? "—" }} FPS
+          </p>
+        </div>
+        <div class="mt-2 flex gap-2">
+          <div class="flex flex-col justify-between text-right text-[10px] tabular-nums text-muted">
+            <span>{{ Math.round(top) }}</span>
+            <span>{{ Math.round(top / 2) }}</span>
+            <span>0</span>
+          </div>
+          <svg
+            viewBox="0 0 600 140"
+            preserveAspectRatio="none"
+            class="h-36 flex-1 cursor-crosshair"
+            role="img"
+            :aria-label="t('performance.curve')"
+            @mousemove="onChartMove"
+            @mouseleave="hoverIdx = null"
+          >
+            <line v-for="n in 3" :key="n" x1="0" x2="600" :y1="n * 35" :y2="n * 35" stroke="#2e224a" />
+            <polyline :points="points(a)" fill="none" stroke="#c3b4d1" stroke-width="1" stroke-dasharray="3 3" vector-effect="non-scaling-stroke" />
+            <polyline :points="points(b)" fill="none" stroke="#ff6b9d" stroke-width="1.5" vector-effect="non-scaling-stroke" />
+            <line
+              v-if="hoverIdx !== null"
+              :x1="(hoverIdx / (seconds - 1)) * 600"
+              :x2="(hoverIdx / (seconds - 1)) * 600"
+              y1="0"
+              y2="140"
+              stroke="#ffd27d"
+              stroke-opacity="0.55"
+              stroke-width="1"
+              vector-effect="non-scaling-stroke"
+            />
+          </svg>
+        </div>
+        <div class="mt-1 flex justify-between pl-6 text-[10px] tabular-nums text-muted">
+          <span>0s</span>
+          <span>{{ Math.round((seconds - 1) / 2) }}s</span>
+          <span>{{ seconds - 1 }}s</span>
+        </div>
+      </div>
+
+      <div v-if="routes.length > 1" class="flex flex-wrap items-center gap-1.5 text-[11px]">
+        <button
+          class="rounded-full border px-2.5 py-0.5"
+          :class="!routeFilter ? 'border-gold/60 bg-gold/15 text-ivory' : 'border-line text-muted hover:text-ivory'"
+          @click="routeFilter = ''"
+        >
+          {{ t("performance.allRoutes") }}
+        </button>
+        <button
+          v-for="r in routes"
+          :key="r"
+          class="rounded-full border px-2.5 py-0.5"
+          :class="routeFilter === r ? 'border-gold/60 bg-gold/15 text-ivory' : 'border-line text-muted hover:text-ivory'"
+          @click="routeFilter = r"
+        >
+          {{ r }}
+        </button>
       </div>
 
       <div class="oly-card p-4 text-[12px]">
@@ -124,7 +211,7 @@ function tags(row: BenchmarkRow) {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="row in benches" :key="row.time_utc" class="border-t border-line hover:bg-elevated/40">
+            <tr v-for="row in visibleBenches" :key="row.time_utc" class="border-t border-line hover:bg-elevated/40">
               <td class="px-3 py-2">
                 <input type="radio" name="run-a" :checked="row === a" :aria-label="`A ${row.time_utc}`" @change="pickedA = row.time_utc" />
               </td>

@@ -11,7 +11,7 @@ import Icon from "../Icon.vue";
 const {
   state, config, section, playing, launching, canPlay, newRelease, releases, benches,
   installing, canPrewarm, prewarming, prewarmDone, prewarmTotal,
-  choose, pickFolder, play, install, prewarm,
+  choose, pickFolder, play, install, prewarm, stopPrewarm, openPath,
 } = injectLauncher();
 
 interface Session {
@@ -20,8 +20,34 @@ interface Session {
   exit_code: number | null;
   safe: boolean;
   estimated: boolean;
+  avg_fps?: number | null;
+  worst_hitch_ms?: number | null;
+  peak_commit_mb?: number | null;
+  commit_limit_mb?: number | null;
+  cache_warm?: boolean;
+  nvidia_heap_low?: boolean;
+}
+const nvProfileSent = ref(false);
+async function fixNvHeap() {
+  try {
+    await invoke("apply_nv_profile");
+    nvProfileSent.value = true;
+  } catch (error) {
+    console.warn(error);
+  }
 }
 const session = ref<Session | null>(null);
+const commitHigh = computed(() => {
+  const s = session.value;
+  return Boolean(s?.peak_commit_mb && s.commit_limit_mb && s.peak_commit_mb >= s.commit_limit_mb * 0.9);
+});
+async function playUnified() {
+  if (!state.value?.game_ready) {
+    await pickFolder();
+    return;
+  }
+  await play();
+}
 async function loadSession() {
   try {
     session.value = await invoke<Session | null>("last_session");
@@ -47,6 +73,27 @@ const latest = computed(() => newRelease.value ?? releases.value.find((item) => 
 const prewarmProgress = computed(() =>
   prewarmTotal.value ? Math.min(100, Math.round((prewarmDone.value / prewarmTotal.value) * 100)) : 0,
 );
+const prewarmStarted = ref<number | null>(null);
+watch(prewarming, (active) => {
+  prewarmStarted.value = active ? Date.now() : null;
+});
+const prewarmMeta = computed(() => {
+  if (!prewarming.value || !prewarmStarted.value || prewarmDone.value < 10) return "";
+  const elapsed = (Date.now() - prewarmStarted.value) / 1000;
+  if (elapsed < 1.0) return "";
+  const rate = prewarmDone.value / elapsed;
+  if (rate < 0.5) return "";
+  const left = Math.max(0, prewarmTotal.value - prewarmDone.value);
+  const eta = Math.ceil(left / rate);
+  const etaText = eta < 60 ? `~${eta}s` : `~${Math.floor(eta / 60)}m ${String(eta % 60).padStart(2, "0")}s`;
+  return `${Math.round(rate)}/s${left > 0 ? ` · ${etaText}` : ""}`;
+});
+
+const diagActive = computed(() => Boolean(state.value?.config.dred || state.value?.config.d3d12_debug));
+async function disableDiagnostics() {
+  if (state.value?.config.dred) await choose("dred", false);
+  if (state.value?.config.d3d12_debug) await choose("d3d12_debug", false);
+}
 
 const profiles = [
   { id: "SeriesX", model: "x", name: "play.seriesX", feature: "play.featureX", memory: "play.memX", help: "help.seriesX" },
@@ -67,6 +114,22 @@ const hwItems = computed(() => {
 
 <template>
   <section v-if="state" class="flex flex-col gap-4">
+    <div v-if="session?.nvidia_heap_low && !nvProfileSent && !playing" class="flex items-center gap-3 rounded-xl border border-warn/40 bg-warn/10 px-4 py-2.5">
+      <Icon name="alert" :size="16" class="shrink-0 text-warn" />
+      <p class="min-w-0 flex-1 text-[12.5px] text-ivory">{{ t("home.nvHeapLow") }}</p>
+      <button class="oly-btn !py-1 !text-[11.5px]" @click="fixNvHeap">
+        {{ t("home.fixNvHeap") }}
+      </button>
+    </div>
+
+    <div v-if="diagActive" class="flex items-center gap-3 rounded-xl border border-warn/40 bg-warn/10 px-4 py-2.5">
+      <Icon name="alert" :size="16" class="shrink-0 text-warn" />
+      <p class="min-w-0 flex-1 text-[12.5px] text-ivory">{{ t("home.diagActive") }}</p>
+      <button class="oly-btn !py-1 !text-[11.5px]" :disabled="playing" @click="disableDiagnostics">
+        {{ t("home.disableDiag") }}
+      </button>
+    </div>
+
     <div v-if="newRelease" class="flex items-center gap-3 rounded-xl border border-gold/50 bg-gold/10 px-4 py-3">
       <Icon name="bolt" :size="18" class="shrink-0 text-gold" />
       <p class="min-w-0 flex-1 text-[13px] font-medium text-ivory">{{ t("home.newVersion", { tag: newRelease.tag }) }}</p>
@@ -78,52 +141,48 @@ const hwItems = computed(() => {
 
     <div class="oly-hero flex flex-col gap-5 p-6 sm:flex-row sm:items-center">
       <div class="min-w-0 flex-1">
-        <div class="flex flex-wrap items-center gap-2">
+        <div v-if="session && !playing" class="flex flex-wrap items-center gap-2">
           <span
             class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium"
             :class="
-              state.game_ready
+              session.cache_warm
                 ? 'border-ok/30 bg-ok/10 text-ok'
-                : 'border-bad/30 bg-bad/10 text-bad'
+                : 'border-warn/30 bg-warn/10 text-warn'
             "
           >
-            <span class="size-1.5 rounded-full" :class="state.game_ready ? 'bg-ok' : 'bg-bad'" />
-            {{ state.game_ready ? t("play.exeFound") : t("play.exeMissing") }}
+            <span class="size-1.5 rounded-full" :class="session.cache_warm ? 'bg-ok' : 'bg-warn'" />
+            {{ session.cache_warm ? t("home.cacheWarm") : t("home.cacheCold") }}
           </span>
         </div>
 
-        <h1
-          class="font-display mt-2.5 truncate text-[38px] font-extrabold uppercase leading-[0.95] tracking-[0.015em] text-ivory"
-          :title="state.game_dir ?? ''"
-        >
-          {{ state.game_name ?? t("play.noFolder") }}
+        <h1 class="font-display mt-2 truncate text-[38px] font-extrabold uppercase leading-[0.95] tracking-[0.015em] text-ivory">
+          {{ state.game_ready ? "VectraSeco" : t("play.noFolder") }}
         </h1>
 
         <p v-if="state.on_onedrive" class="mt-2 text-[11px] leading-4 text-warn">{{ t("play.onedrive") }}</p>
 
-        <div class="mt-4 flex flex-wrap items-center gap-2">
+        <div v-if="!state.game_ready" class="mt-4 flex flex-wrap items-center gap-2">
           <button class="oly-btn" @click="pickFolder">
             <Icon name="folder" :size="14" />
             {{ t("play.changeFolder") }}
           </button>
-          <button
-            class="oly-btn"
-            :disabled="!canPrewarm && !prewarming"
-            :title="t('help.prewarm')"
-            @click="prewarm"
-          >
-            <Icon name="bolt" :size="14" :class="prewarming ? 'text-gold animate-pulse' : ''" />
-            {{ prewarming ? t("system.prewarming") : t("system.prewarm") }}
-          </button>
         </div>
 
-        <div v-if="prewarming && prewarmTotal > 0" class="mt-3 max-w-sm">
-          <div class="oly-progress h-1">
+        <div v-if="prewarming" class="mt-3 max-w-sm">
+          <div v-if="prewarmTotal > 0" class="oly-progress h-1">
             <div class="oly-progress-fill" :style="{ width: `${prewarmProgress}%` }" />
           </div>
-          <p class="mt-1 text-[11px] tabular-nums text-secondary">
-            {{ t("system.prewarmProgress", { done: String(prewarmDone), total: String(prewarmTotal) }) }}
-          </p>
+          <div class="mt-1.5 flex items-center justify-between gap-2 text-[11px] tabular-nums text-secondary">
+            <span v-if="prewarmTotal > 0">{{ t("system.prewarmProgress", { done: String(prewarmDone), total: String(prewarmTotal) }) }}</span>
+            <span v-else>{{ t("system.prewarming") }}</span>
+            <div class="flex items-center gap-2">
+              <span v-if="prewarmMeta" class="text-muted">{{ prewarmMeta }}</span>
+              <button class="inline-flex items-center gap-1 rounded-md border border-line bg-elevated px-2 py-0.5 text-[11px] text-secondary transition hover:border-bad/60 hover:text-ivory" @click="stopPrewarm">
+                <Icon name="close" :size="11" />
+                {{ t("system.prewarmStop") }}
+              </button>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -131,11 +190,19 @@ const hwItems = computed(() => {
         <button
           class="oly-btn-play flex h-[62px] w-56 items-center justify-center gap-3 rounded-xl text-[22px] uppercase"
           :class="{ 'is-running': playing }"
-          :disabled="!canPlay"
-          @click="play()"
+          :disabled="!canPlay && state.game_ready && !prewarming"
+          @click="playUnified"
         >
-          <Icon name="play" :size="19" />
-          {{ playing ? t("footer.playing") : launching ? t("home.launching") : t("footer.play") }}
+          <Icon :name="prewarming ? 'bolt' : 'play'" :size="19" :class="prewarming ? 'animate-pulse' : ''" />
+          {{
+            prewarming
+              ? t("system.prewarming")
+              : playing
+                ? t("footer.playing")
+                : launching
+                  ? t("home.launching")
+                  : t("footer.play")
+          }}
         </button>
         <p v-if="state.play_block_reason" class="max-w-56 text-center text-[11px] leading-4 text-warn">
           {{ translateCode(state.play_block_reason) }}
@@ -156,6 +223,13 @@ const hwItems = computed(() => {
             <span v-if="duration" class="text-secondary"> · {{ duration }}</span>
             <span v-if="session.safe" class="text-warn"> · {{ t("home.safeTag") }}</span>
           </p>
+          <p v-if="session.avg_fps || session.worst_hitch_ms || session.peak_commit_mb" class="mt-0.5 truncate text-[11px] tabular-nums text-secondary">
+            <span v-if="session.avg_fps">{{ session.avg_fps.toFixed(1) }} FPS</span>
+            <span v-if="session.worst_hitch_ms"> · {{ t("home.worstHitch", { ms: String(Math.round(session.worst_hitch_ms)) }) }}</span>
+            <span v-if="session.peak_commit_mb" :class="commitHigh ? 'text-warn font-medium' : ''">
+              · {{ (session.peak_commit_mb / 1024).toFixed(1) }} GB{{ session.commit_limit_mb ? ` / ${(session.commit_limit_mb / 1024).toFixed(0)} GB` : "" }}
+            </span>
+          </p>
         </div>
         <div class="flex shrink-0 items-center gap-2">
           <span
@@ -165,6 +239,13 @@ const hwItems = computed(() => {
           >
             {{ failed ? t("home.closedBadly") : t("home.closedWell") }}
           </span>
+          <button
+            class="oly-btn !px-2.5 !py-1 !text-[11px]"
+            :title="t('footer.viewLogs')"
+            @click="openPath('log')"
+          >
+            <Icon name="file" :size="13" />
+          </button>
           <button
             v-if="failed"
             class="oly-btn !py-1 !text-[11px]"

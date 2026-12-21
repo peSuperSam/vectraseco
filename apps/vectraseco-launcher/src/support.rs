@@ -71,15 +71,46 @@ pub const DLSS_URL: &str =
 pub const DLSS_SHA256: &str =
     "d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e";
 
-/// Downloads `nvngx_dlss.dll` directly from NVIDIA's repository, checks its
-/// SHA-256 digest, and places it in `<root>\bin\dlss\nvngx_dlss.dll`.
+/// Downloads `nvngx_dlss.dll` directly from NVIDIA's repository (up to 3
+/// attempts), checks its SHA-256 digest, and places it in
+/// `<root>\bin\dlss\nvngx_dlss.dll`.
 pub fn install_dlss(root: &Path) -> Result<()> {
     let dir = root.join("bin").join("dlss");
     std::fs::create_dir_all(&dir).context("dlss_write_failed")?;
     let part = dir.join("nvngx_dlss.dll.part");
-    let done = crate::updater::download_file(DLSS_URL, &part)
-        .context("dlss_download_failed")
-        .and_then(|()| place_verified(&part, &dir.join("nvngx_dlss.dll"), DLSS_SHA256));
+    let mut last_err = None;
+    for attempt in 0..3 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_secs(attempt));
+        }
+        match crate::updater::download_file(DLSS_URL, &part) {
+            Ok(()) => {
+                let done = place_verified(&part, &dir.join("nvngx_dlss.dll"), DLSS_SHA256);
+                if done.is_err() {
+                    let _ = std::fs::remove_file(&part);
+                }
+                return done;
+            }
+            Err(err) => {
+                let _ = std::fs::remove_file(&part);
+                last_err = Some(err);
+            }
+        }
+    }
+    match last_err {
+        Some(err) => bail!("dlss_download_failed: {err:#}"),
+        None => bail!("dlss_download_failed"),
+    }
+}
+
+/// Verifies a user-supplied `nvngx_dlss.dll` against [`DLSS_SHA256`] and
+/// installs it into `<root>\bin\dlss\nvngx_dlss.dll`.
+pub fn import_dlss(root: &Path, source: &Path) -> Result<()> {
+    let dir = root.join("bin").join("dlss");
+    std::fs::create_dir_all(&dir).context("dlss_write_failed")?;
+    let part = dir.join("nvngx_dlss.dll.part");
+    std::fs::copy(source, &part).context("dlss_write_failed")?;
+    let done = place_verified(&part, &dir.join("nvngx_dlss.dll"), DLSS_SHA256);
     if done.is_err() {
         let _ = std::fs::remove_file(&part);
     }
@@ -111,6 +142,11 @@ fn a_bad_dlss_download_keeps_the_installed_one() {
     place_verified(&part, &dest, &digest).unwrap();
     assert_eq!(std::fs::read(&dest).unwrap(), b"new");
     assert!(!part.exists());
+
+    let src = root.join("picked.dll");
+    std::fs::write(&src, b"wrong").unwrap();
+    let err = import_dlss(&root, &src).unwrap_err();
+    assert_eq!(err.to_string(), "dlss_checksum_mismatch");
     std::fs::remove_dir_all(&root).unwrap();
 }
 

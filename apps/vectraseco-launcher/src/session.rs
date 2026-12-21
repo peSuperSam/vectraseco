@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Session {
     /// Seconds since 1970.
     pub started: u64,
@@ -16,6 +16,18 @@ pub struct Session {
     /// `seconds` was read off the log, not timed.
     #[serde(default)]
     pub estimated: bool,
+    #[serde(default)]
+    pub avg_fps: Option<f64>,
+    #[serde(default)]
+    pub worst_hitch_ms: Option<f64>,
+    #[serde(default)]
+    pub peak_commit_mb: Option<u64>,
+    #[serde(default)]
+    pub commit_limit_mb: Option<u64>,
+    #[serde(default)]
+    pub cache_warm: bool,
+    #[serde(default)]
+    pub nvidia_heap_low: bool,
 }
 
 fn now() -> u64 {
@@ -61,7 +73,82 @@ pub fn last(root: &Path, running: bool) -> Option<Session> {
         session.seconds = newest.map(|t| t - session.started);
         session.estimated = session.seconds.is_some();
     }
+    session.cache_warm = pipeline_cache_warm(root);
+    if !running {
+        if let Some(log) = crate::cache::latest_play_log_path(root) {
+            fill_log_summary(&log, &mut session);
+        }
+    }
     Some(session)
+}
+
+fn pipeline_cache_warm(root: &Path) -> bool {
+    let dir = root.join("cache");
+    let mut stack = vec![dir];
+    while let Some(cur) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(cur) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if entry.file_name() == "created-pipelines.bin" {
+                if entry.metadata().is_ok_and(|m| m.len() > 0) {
+                    return true;
+                }
+            } else if path.is_dir() && stack.len() < 32 {
+                stack.push(path);
+            }
+        }
+    }
+    false
+}
+
+fn parse_after(line: &str, marker: &str) -> Option<f64> {
+    let rest = line.split(marker).nth(1)?;
+    let token = rest.split(|c: char| !c.is_ascii_digit() && c != '.').next()?;
+    token.parse::<f64>().ok()
+}
+
+fn fill_log_summary(path: &Path, session: &mut Session) {
+    use std::io::{BufRead, BufReader};
+    let Ok(file) = std::fs::File::open(path) else {
+        return;
+    };
+    let mut fps_sum = 0.0f64;
+    let mut fps_count = 0u64;
+    let mut worst_hitch = 0.0f64;
+    let mut peak_commit = 0u64;
+    let mut commit_limit = 0u64;
+    for line in BufReader::new(file).lines().map_while(Result::ok) {
+        if commit_limit == 0 && line.contains("commit limit ") {
+            if let Some(v) = parse_after(&line, "commit limit ") {
+                commit_limit = v as u64;
+            }
+        }
+        if let Some(fps) = parse_after(&line, "in the world ") {
+            if line.contains(" fps ") {
+                fps_sum += fps;
+                fps_count += 1;
+            }
+        }
+        if let Some(ms) = parse_after(&line, "hitch: ") {
+            if ms > worst_hitch {
+                worst_hitch = ms;
+            }
+        }
+        if line.contains("shader heap: 512 MiB") {
+            session.nvidia_heap_low = true;
+        }
+        if let Some(mb) = parse_after(&line, "the system's commit ") {
+            peak_commit = peak_commit.max(mb as u64);
+        } else if let Some(mb) = parse_after(&line, "process commit ") {
+            peak_commit = peak_commit.max(mb as u64);
+        }
+    }
+    session.avg_fps = (fps_count > 0).then(|| fps_sum / fps_count as f64);
+    session.worst_hitch_ms = (worst_hitch > 0.0).then_some(worst_hitch);
+    session.peak_commit_mb = (peak_commit > 0).then_some(peak_commit);
+    session.commit_limit_mb = (commit_limit > 0).then_some(commit_limit);
 }
 
 #[cfg(test)]
