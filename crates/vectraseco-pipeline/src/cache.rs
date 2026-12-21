@@ -95,9 +95,11 @@ impl Cache {
                 Err(e) => return Err(e.into()),
             }
         };
-        // Sync before publishing so a crash cannot leave a renamed entry
-        // whose contents never reached disk.
-        let written = file.write_all(&output).and_then(|()| file.sync_all());
+        // No flush per entry: a cold warm writes tens of thousands. A crash
+        // can leave a renamed entry that is empty (converted again here) or
+        // holds bad bytes (the shader cache fails to decode it, removes it
+        // and translates again).
+        let written = file.write_all(&output);
         drop(file);
         let published = written.and_then(|()| std::fs::rename(&tmp, &path));
         if published.is_err() {
