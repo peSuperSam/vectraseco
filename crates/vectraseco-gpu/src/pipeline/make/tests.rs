@@ -477,6 +477,25 @@ fn graphics_lane_passes_over_a_shader_another_worker_compiles_first() {
 }
 
 #[test]
+fn requested_lane_passes_over_a_shader_another_worker_compiles_first() {
+    let [m1, m2] = ["m1", "m2"].map(|n| shader("mesh", n));
+    let [pa, pb, pc, pd] = ["pa", "pb", "pc", "pd"].map(|n| shader("pixel", n));
+    let of = |m: &Arc<Shader>, p: &Arc<Shader>| {
+        Arc::new(Pending::new(vec![m.clone(), p.clone()], None))
+    };
+    let mut queue = Queue::new();
+    queue.push(&of(&m1, &pa), QUEUED);
+    assert_eq!(took(&mut queue, 0), "m1+pa");
+    queue.push(&of(&m1, &pb), REQUESTED);
+    queue.push(&of(&m2, &pc), REQUESTED);
+    queue.push(&of(&m2, &pd), QUEUED);
+    assert_eq!(took(&mut queue, 1), "m2+pc");
+    // All asked for collide: the front one goes, ahead of the queued.
+    assert_eq!(took(&mut queue, 2), "m1+pb");
+    assert_eq!(took(&mut queue, 3), "m2+pd");
+}
+
+#[test]
 fn queue_passes_over_one_a_title_thread_claimed() {
     let mut queue = Queue::new();
     let [a, b] = [pending("compute", "a"), pending("compute", "b")];

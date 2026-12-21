@@ -1,4 +1,5 @@
 use super::*;
+use crate::host::FastSet;
 use crate::pipeline::host::compiler_guard;
 
 /// Where a pipeline stands with the makers.
@@ -9,7 +10,7 @@ pub(super) const QUEUED: u8 = 1;
 pub(super) const REQUESTED: u8 = 2;
 pub(super) const MAKING: u8 = 3;
 
-/// How far into the graphics lane [`Queue::pop`] looks for a pipeline
+/// How far into a lane [`take_passing`] looks for a pipeline
 /// whose new shaders no other worker is compiling: a material's variants
 /// run to more than 64 in the world's load (a model of the queue over its
 /// 22,882 pipelines left 441 such starts at 64, 4 at 256).
@@ -25,7 +26,7 @@ pub(super) struct Queue {
     pub(super) requested: VecDeque<Arc<Pending>>,
     /// Every shader a popped pipeline had ([`Pending::stage_keys`]): the
     /// first pipeline with one has the driver compile it.
-    started: BTreeSet<usize>,
+    started: FastSet<usize>,
     /// Of those, the ones the first pipeline is still being made with, and
     /// by which worker: until that worker pops again ([`Queue::done`]).
     compiling: Vec<(usize, usize)>,
@@ -37,7 +38,7 @@ impl Queue {
             compute_queued: VecDeque::new(),
             queued: VecDeque::new(),
             requested: VecDeque::new(),
-            started: BTreeSet::new(),
+            started: FastSet::with_hasher(std::hash::BuildHasherDefault::new()),
             compiling: Vec::new(),
         }
     }
@@ -69,16 +70,16 @@ impl Queue {
     /// by it ([`Pending::maker`]) under the queue's lock.
     pub(super) fn pop(&mut self, worker: usize) -> Option<Arc<Pending>> {
         self.done(worker);
-        // A requested entry can have been claimed by a title thread ([`claim`]).
-        let requested = std::iter::from_fn(|| self.requested.pop_front())
-            .find(|p| p.queue_state.load(Ordering::Relaxed) == REQUESTED);
+        // A draw waits for each of these: one whose shaders collide is passed
+        // over only for another that is asked for.
+        let requested = take_passing(&mut self.requested, REQUESTED, &self.compiling);
         // A queued entry can have been asked for since, and claimed.
         let p = requested
             .or_else(|| {
                 std::iter::from_fn(|| self.compute_queued.pop_front())
                     .find(|p| p.queue_state.load(Ordering::Relaxed) == QUEUED)
             })
-            .or_else(|| self.pop_graphics())?;
+            .or_else(|| take_passing(&mut self.queued, QUEUED, &self.compiling))?;
         for key in p.stage_keys() {
             if self.started.insert(key) {
                 self.compiling.push((worker, key));
@@ -88,46 +89,51 @@ impl Queue {
         p.maker.store(worker_id(worker), Ordering::Release);
         Some(p)
     }
-
-    /// The first queued graphics pipeline none of whose shaders another
-    /// worker is compiling for the first time, within [`GRAPHICS_SCAN`] of
-    /// the front; else the front one. The host driver compiles each new
-    /// shader at the pipeline it first comes with and reuses it whatever
-    /// the partner or state (NVIDIA, cold cache: 5.0 s for a pipeline with
-    /// a new mesh and pixel shader, 37 ms with both compiled), and the title
-    /// creates a material's variants one after another. Taken in order, 12
-    /// workers started 5,943 of the world load's 22,882 pipelines while one
-    /// of their shaders was being compiled elsewhere, and the driver compiled
-    /// it again: 8,354 s of process time; 7 such starts and 7,164 s (-14 %)
-    /// with this (2,000 of them: 1,151-1,177 s against 856-907 s).
-    /// Only the order changes, never what is made.
-    fn pop_graphics(&mut self) -> Option<Arc<Pending>> {
-        // A queued entry can have been asked for since, and claimed.
-        while self
-            .queued
-            .front()
-            .is_some_and(|p| p.queue_state.load(Ordering::Relaxed) != QUEUED)
-        {
-            self.queued.pop_front();
-        }
-        let compiling = &self.compiling;
-        let at = if compiling.is_empty() {
-            0
-        } else {
-            self.queued
-                .iter()
-                .take(GRAPHICS_SCAN)
-                .position(|p| {
-                    p.queue_state.load(Ordering::Relaxed) == QUEUED
-                        && !p
-                            .stage_keys()
-                            .any(|k| compiling.iter().any(|&(_, c)| c == k))
-                })
-                .unwrap_or(0)
-        };
-        self.queued.remove(at)
-    }
 }
+
+/// The first pipeline of `lane` in `state` none of whose shaders another
+/// worker is compiling for the first time, within [`GRAPHICS_SCAN`] of
+/// the front; else the front one. For the graphics and requested lanes.
+///
+/// The host driver compiles each new
+/// shader at the pipeline it first comes with and reuses it whatever
+/// the partner or state (NVIDIA, cold cache: 5.0 s for a pipeline with
+/// a new mesh and pixel shader, 37 ms with both compiled), and the title
+/// creates a material's variants one after another. Taken in order, 12
+/// workers started 5,943 of the world load's 22,882 pipelines while one
+/// of their shaders was being compiled elsewhere, and the driver compiled
+/// it again: 8,354 s of process time; 7 such starts and 7,164 s (-14 %)
+/// with this (2,000 of them: 1,151-1,177 s against 856-907 s).
+/// Only the order changes, never what is made.
+fn take_passing(
+    lane: &mut VecDeque<Arc<Pending>>,
+    state: u8,
+    compiling: &[(usize, usize)],
+) -> Option<Arc<Pending>> {
+    // An entry can have moved on since: asked for, or claimed by a title
+    // thread ([`claim`]).
+    while lane
+        .front()
+        .is_some_and(|p| p.queue_state.load(Ordering::Relaxed) != state)
+    {
+        lane.pop_front();
+    }
+    let at = if compiling.is_empty() {
+        0
+    } else {
+        lane.iter()
+            .take(GRAPHICS_SCAN)
+            .position(|p| {
+                p.queue_state.load(Ordering::Relaxed) == state
+                    && !p
+                        .stage_keys()
+                        .any(|k| compiling.iter().any(|&(_, c)| c == k))
+            })
+            .unwrap_or(0)
+    };
+    lane.remove(at)
+}
+
 pub(super) static QUEUE: Mutex<Queue> = Mutex::new(Queue::new());
 static AVAILABLE: Condvar = Condvar::new();
 
