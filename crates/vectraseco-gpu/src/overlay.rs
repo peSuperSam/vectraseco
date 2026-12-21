@@ -281,6 +281,24 @@ pub(crate) fn show_at_top(panel: Panel) {
     put(Place::Top, panel);
 }
 
+/// Shows in the middle of the top, from the next present on, the picture
+/// `painter` paints for the output.
+pub(crate) fn show_painted_at_top(painter: Painter) {
+    put_content(Place::Top, Content::Painted(painter));
+}
+
+/// State passed to [`show_progress`].
+pub use painted::progress::Progress;
+
+/// Paints and shows the modern translucent pipeline progress card at the top centre.
+pub(crate) fn show_progress(progress: Progress) {
+    let painter: Painter = std::sync::Arc::new(move |_w, h| {
+        let canvas = painted::paint_progress(&progress, h);
+        (canvas.w > 0 && canvas.h > 0).then(|| (canvas.w, canvas.h, painted::straight_rgba(&canvas.px)))
+    });
+    show_painted_at_top(painter);
+}
+
 /// Shows no panel at the top from the next present on.
 pub(crate) fn hide_top() {
     take_away(Place::Top);
@@ -1368,6 +1386,10 @@ mod copy {
                     (f.Width, f.Height),
                     (width, height),
                     (14 * height).div_ceil(941),
+                ),
+                Place::Top => (
+                    (width - f.Width) / 2,
+                    (24 * height).div_ceil(941),
                 ),
                 _ => ((width - f.Width) / 2, (height - f.Height) / 2),
             }

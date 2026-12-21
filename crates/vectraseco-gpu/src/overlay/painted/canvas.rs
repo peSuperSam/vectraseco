@@ -146,6 +146,153 @@ impl Canvas {
         }
         w as f32
     }
+
+    /// Width in pixels that [`Self::text`] would draw for `text` at `size` and `weight`.
+    pub fn measure(&mut self, size: f32, weight: i32, text: &str) -> f32 {
+        let size = if weight >= 600 && size <= 18.0 * self.k {
+            size * FIGURES
+        } else {
+            size
+        };
+        GDI.with(|g| {
+            let mut g = g.borrow_mut();
+            let g = g.get_or_insert_with(Gdi::new);
+            g.choose(if weight >= 600 {
+                Face::Names
+            } else {
+                self.face
+            });
+            g.cached(size, weight, text).map_or(0.0, |found| found.0 as f32)
+        })
+    }
+
+    /// Signed distance to a rounded rectangle `[x, x + w] x [y, y + h]` with corner radius `r`.
+    fn sdf_round_rect(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32, r: f32) -> f32 {
+        let hw = w * 0.5;
+        let hh = h * 0.5;
+        let r = r.min(hw).min(hh).max(0.0);
+        let qx = (px - (x + hw)).abs() - (hw - r);
+        let qy = (py - (y + hh)).abs() - (hh - r);
+        let ox = qx.max(0.0);
+        let oy = qy.max(0.0);
+        (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - r
+    }
+
+    /// Filled rounded rectangle with 1 px anti-aliased edges.
+    #[allow(clippy::too_many_arguments)]
+    pub fn round_rect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, color: [u8; 3], alpha: f32) {
+        if w <= 0.0 || h <= 0.0 || alpha <= 0.0 {
+            return;
+        }
+        let x0 = x.floor().max(0.0) as i32;
+        let y0 = y.floor().max(0.0) as i32;
+        let x1 = (x + w).ceil().min(self.w as f32) as i32;
+        let y1 = (y + h).ceil().min(self.h as f32) as i32;
+        for py in y0..y1 {
+            for px in x0..x1 {
+                let d = Self::sdf_round_rect(px as f32 + 0.5, py as f32 + 0.5, x, y, w, h, r);
+                let cov = (0.5 - d).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    self.put(px, py, color, alpha * cov);
+                }
+            }
+        }
+    }
+
+    /// Rounded rectangle whose fill blends horizontally from `left` to `right`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn round_rect_gradient(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        r: f32,
+        left: [u8; 3],
+        right: [u8; 3],
+        alpha: f32,
+    ) {
+        if w <= 0.0 || h <= 0.0 || alpha <= 0.0 {
+            return;
+        }
+        let x0 = x.floor().max(0.0) as i32;
+        let y0 = y.floor().max(0.0) as i32;
+        let x1 = (x + w).ceil().min(self.w as f32) as i32;
+        let y1 = (y + h).ceil().min(self.h as f32) as i32;
+        let inv_w = 1.0 / w.max(1.0);
+        for py in y0..y1 {
+            for px in x0..x1 {
+                let cx = px as f32 + 0.5;
+                let d = Self::sdf_round_rect(cx, py as f32 + 0.5, x, y, w, h, r);
+                let cov = (0.5 - d).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    let t = ((cx - x) * inv_w).clamp(0.0, 1.0);
+                    let mix = |a: u8, b: u8| {
+                        (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8
+                    };
+                    self.put(
+                        px,
+                        py,
+                        [mix(left[0], right[0]), mix(left[1], right[1]), mix(left[2], right[2])],
+                        alpha * cov,
+                    );
+                }
+            }
+        }
+    }
+
+    /// 1 px anti-aliased rounded rectangle border.
+    #[allow(clippy::too_many_arguments)]
+    pub fn round_rect_stroke(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        r: f32,
+        thickness: f32,
+        color: [u8; 3],
+        alpha: f32,
+    ) {
+        if w <= 0.0 || h <= 0.0 || thickness <= 0.0 || alpha <= 0.0 {
+            return;
+        }
+        let x0 = (x - thickness).floor().max(0.0) as i32;
+        let y0 = (y - thickness).floor().max(0.0) as i32;
+        let x1 = (x + w + thickness).ceil().min(self.w as f32) as i32;
+        let y1 = (y + h + thickness).ceil().min(self.h as f32) as i32;
+        for py in y0..y1 {
+            for px in x0..x1 {
+                let d = Self::sdf_round_rect(px as f32 + 0.5, py as f32 + 0.5, x, y, w, h, r);
+                let cov = (0.5 - (d + thickness * 0.5).abs() + thickness * 0.5).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    self.put(px, py, color, alpha * cov);
+                }
+            }
+        }
+    }
+
+    /// Filled anti-aliased circle centred at `(cx, cy)`.
+    pub fn circle(&mut self, cx: f32, cy: f32, r: f32, color: [u8; 3], alpha: f32) {
+        if r <= 0.0 || alpha <= 0.0 {
+            return;
+        }
+        let x0 = (cx - r - 1.0).floor().max(0.0) as i32;
+        let y0 = (cy - r - 1.0).floor().max(0.0) as i32;
+        let x1 = (cx + r + 1.0).ceil().min(self.w as f32) as i32;
+        let y1 = (cy + r + 1.0).ceil().min(self.h as f32) as i32;
+        for py in y0..y1 {
+            for px in x0..x1 {
+                let dx = px as f32 + 0.5 - cx;
+                let dy = py as f32 + 0.5 - cy;
+                let d = (dx * dx + dy * dy).sqrt() - r;
+                let cov = (0.5 - d).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    self.put(px, py, color, alpha * cov);
+                }
+            }
+        }
+    }
 }
 
 /// Whether this thread's GDI draws `face` in one of Bahnschrift's.

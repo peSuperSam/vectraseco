@@ -4,6 +4,7 @@
 
 mod canvas;
 mod paint;
+pub mod progress;
 mod small;
 
 use std::collections::VecDeque;
@@ -191,6 +192,16 @@ fn shade(px: &mut [u8], w: u32, strength: impl Fn(usize) -> f32) {
             p[3] = ((a + under) * 255.0).round() as u8;
         }
     }
+}
+
+/// Paints the pipeline progress card for an output `height` pixels tall.
+pub(super) fn paint_progress(p: &progress::Progress, height: u32) -> canvas::Canvas {
+    progress::paint(p, height)
+}
+
+/// Premultiplied RGBA bytes as straight-alpha pixels (re-exported for `overlay`).
+pub(super) fn straight_rgba(px: &[u8]) -> Vec<[u8; 4]> {
+    straight(px)
 }
 
 /// Premultiplied RGBA bytes as straight-alpha pixels.

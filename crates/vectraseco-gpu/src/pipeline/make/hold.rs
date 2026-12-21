@@ -296,7 +296,10 @@ fn progress() {
         let mut batch_made_from = super::super::blobs::MADE.load(Ordering::Relaxed);
         let mut batch_loaded_from = super::super::blobs::LOADED.load(Ordering::Relaxed);
         let mut empty_since: Option<Instant> = None;
-        let mut shown: Option<(u64, u64, bool)> = None;
+        let mut shown: Option<(u64, u64, bool, Option<u64>)> = None;
+        let mut batch_started: Option<Instant> = None;
+        let mut smooth_rate: Option<f64> = None;
+        let mut last_sample: Option<(Instant, u64)> = None;
         let mut last_commit_sample = Instant::now();
         let mut commit_warning_active = false;
         loop {
@@ -370,20 +373,67 @@ fn progress() {
                     }
                 }
                 if !HOLD.load(Ordering::Relaxed) {
+                    if let Some((_, prev_of, prev_loading, _)) = shown.take() {
+                        if prev_of > 0 {
+                            crate::overlay::show_progress(crate::overlay::Progress {
+                                made: prev_of,
+                                of: prev_of,
+                                loading_cache: prev_loading,
+                                rate_per_s: None,
+                                eta_s: None,
+                            });
+                            std::thread::sleep(Duration::from_millis(1200));
+                        }
+                        crate::overlay::hide_top();
+                    }
                     batch_from = FINISHED.load(Ordering::Relaxed);
                     batch_made_from = super::super::blobs::MADE.load(Ordering::Relaxed);
                     batch_loaded_from = super::super::blobs::LOADED.load(Ordering::Relaxed);
-                    if shown.take().is_some() {
-                        crate::overlay::hide_top();
-                    }
+                    batch_started = None;
+                    smooth_rate = None;
+                    last_sample = None;
                     continue;
                 }
             } else {
                 empty_since = None;
             }
-            if (hold || of >= SHOWN_FROM) && shown != Some((made, of, loading_cache)) {
-                shown = Some((made, of, loading_cache));
-                crate::overlay::show_at_top(progress_panel(made, of, loading_cache));
+            if hold || of >= SHOWN_FROM {
+                let now = Instant::now();
+                let started = *batch_started.get_or_insert(now);
+                if let Some((prev_at, prev_made)) = last_sample {
+                    let dt = now.duration_since(prev_at).as_secs_f64();
+                    if dt >= 0.25 && made >= prev_made {
+                        let inst_rate = (made - prev_made) as f64 / dt;
+                        smooth_rate = Some(match smooth_rate {
+                            Some(prev) => prev * 0.72 + inst_rate * 0.28,
+                            None => inst_rate,
+                        });
+                        last_sample = Some((now, made));
+                    }
+                } else {
+                    last_sample = Some((now, made));
+                }
+                let elapsed = now.duration_since(started).as_secs_f64();
+                let rate = if elapsed >= 2.5 && made >= 10 {
+                    smooth_rate.filter(|&r| r >= 0.5)
+                } else {
+                    None
+                };
+                let eta_s = rate.and_then(|r| {
+                    let left = of.saturating_sub(made);
+                    (left > 0).then(|| (left as f64 / r).ceil() as u64)
+                });
+                let key = (made, of, loading_cache, eta_s);
+                if shown != Some(key) {
+                    shown = Some(key);
+                    crate::overlay::show_progress(crate::overlay::Progress {
+                        made,
+                        of,
+                        loading_cache,
+                        rate_per_s: rate,
+                        eta_s,
+                    });
+                }
             }
         }
     });
@@ -392,55 +442,4 @@ fn progress() {
         note_hold_ended();
         HOLD.store(false, Ordering::Relaxed);
     }
-}
-
-/// The progress panel: the count, and a bar under it, the panel widened
-/// for a title longer than the English one ([`crate::overlay::Panel::fit`]).
-fn progress_panel(made: u64, of: u64, loading_cache: bool) -> crate::overlay::Panel {
-    use crate::overlay::{Band, Panel, Row, Span, Tone};
-    const COLUMNS: u16 = 40;
-    let key = if loading_cache {
-        "overlay.loading_pipelines"
-    } else {
-        "overlay.compiling_pipelines"
-    };
-    let title = vectraseco_core::i18n::text(key);
-    let percent = (made * 100).checked_div(of).unwrap_or(0).min(100);
-    let count = format!("{made} / {of}  {percent}%");
-    let count_w = vectraseco_core::i18n::display_width(&count) as u16;
-    let filled = if of == 0 {
-        u16::MAX
-    } else {
-        (made * u64::from(u16::MAX) / of) as u16
-    };
-    Panel {
-        columns: COLUMNS,
-        rows: vec![
-            Row {
-                band: Band::Plain,
-                spans: vec![
-                    Span {
-                        column: 0,
-                        text: title.into(),
-                        tone: Tone::Text,
-                    },
-                    Span {
-                        column: COLUMNS.saturating_sub(count_w),
-                        text: count,
-                        tone: Tone::Value,
-                    },
-                ],
-            },
-            Row {
-                band: Band::Meter {
-                    // The settings menu's amber.
-                    parts: vec![(filled, [245, 166, 35])],
-                    mark: None,
-                    thick: 6,
-                },
-                spans: Vec::new(),
-            },
-        ],
-    }
-    .fit(COLUMNS)
 }
