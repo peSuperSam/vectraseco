@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.3 (not released)
+
+Shaders are compiled again once after this update, so the first start takes longer.
+
+### In the game
+
+- Compute shaders are about 5% smaller on AMD RDNA 4 cards, with about 7% fewer vector instructions: fewer tests around the console's multiply, cheaper buffer addresses and, on AMD only, the card's own conversion to 16-bit floats. The effect on FPS has not been measured yet.
+- Pixel shaders are about 11% smaller on the same cards, with about 11% fewer vector instructions, from the changes above and, on AMD under Windows, a cheaper form of the guard before each texture. Not yet checked in the game.
+
 ## 0.1.2 (2026-12-22)
 
 Shaders are compiled again once after this update, so the first start takes longer.
