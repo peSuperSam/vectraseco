@@ -1,8 +1,22 @@
 # Changelog
 
-## Unreleased
+## 0.1.2 (unreleased)
+
+Shaders are compiled again once after this update, so the first start takes longer.
+
+### Launcher
+
+- The shader preparation can be stopped. It now prepares only the shaders: the game makes its pipelines at the menu, from the pairs it really uses.
+- Home warns about low video memory on Series X, diagnostics left on and a small NVIDIA shader heap, each with a button to fix it, and says whether the shader cache is ready.
+- Support applies the NVIDIA profile, imports a DLSS file already downloaded after checking it, copies the PC's specifications and removes cached images of older versions.
+- Settings are split into tabs, the options can be searched, and a saved profile can be updated in place.
+- Versions can show stable releases only, and release notes have working links.
+- Links and files open directly, not through a command line, so an `&` in one can no longer cut it short or run something else.
 
 ### In the game
+
+- A new card shows the progress of the pipelines being made.
+- Requested pipelines that share a new shader no longer make the driver compile it twice.
 
 - Fewer crashes and freezes in long or busy sessions: two of the title's stores of draw data (the 20,000-entry pool and the 18 MiB constants heap) get room past the console's sizes. Their use is logged once a minute.
 - Streamed textures no longer clear a new buffer for each read: the buffers are reused.
@@ -13,7 +27,6 @@
 - Shaders read neighbouring words of the host's view tables in one load, not one load each. Not yet checked in the game.
 - Ray-traced local shadows: the lighting reads the unpacked shadow, for smooth penumbras in place of blocky ones. Not yet checked in the game.
 - With diagnostics, the log says how long threads waited for the streaming lock.
-- Launcher: links and files open directly, not through a command line, so an `&` in one can no longer cut it short or run something else.
 
 ## 0.1.1 (2026-12-20)
 
