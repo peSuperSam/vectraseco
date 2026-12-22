@@ -24,6 +24,8 @@ import {
 // DEVICE_REMOVED (how the runtime ends when the card is lost) and DEVICE_HUNG.
 const DXGI_DEVICE_LOST = [0x887a0005, 0x887a0006];
 const STATUS_BREAKPOINT = 0x80000003;
+/** The version last played, kept by the window: the first opening of a new one is slow. */
+const PLAYED_VERSION = "vectraseco.playedVersion";
 
 export function useLauncher() {
   const state = ref<InitState | null>(null);
@@ -52,6 +54,7 @@ export function useLauncher() {
   const prewarming = ref(false);
   const prewarmDone = ref(0);
   const prewarmTotal = ref(0);
+  const playedVersion = ref(localStorage.getItem(PLAYED_VERSION));
   let unlistenUpdate: UnlistenFn | null = null;
   let unlistenExit: UnlistenFn | null = null;
   let unlistenPrepareProgress: UnlistenFn | null = null;
@@ -79,6 +82,9 @@ export function useLauncher() {
       && !busy.value
       && !launching.value,
   );
+
+  /** True until the first game of this version has ended, so the notice stays up while it opens. */
+  const firstOpen = computed(() => state.value != null && playedVersion.value !== state.value.version);
 
   const updateLabel = computed(() => {
     if (updateCode.value === "tag") return updateTag.value;
@@ -144,6 +150,10 @@ export function useLauncher() {
       if (language) setLanguagePreference(language);
     },
   );
+
+  watch(playing, (active) => {
+    if (!active) playedVersion.value = localStorage.getItem(PLAYED_VERSION);
+  });
 
   function setStatus(code: string, detail = "") {
     if (!state.value) return;
@@ -347,6 +357,7 @@ export function useLauncher() {
     try {
       const outcome = await invoke<LaunchOutcome>("launch_game", { safe });
       playing.value = true;
+      localStorage.setItem(PLAYED_VERSION, state.value.version);
       if (outcome.warning) setStatus(outcome.warning);
       const window = getCurrentWindow();
       if (outcome.post_launch === "Minimize") await window.minimize();
@@ -573,6 +584,7 @@ export function useLauncher() {
     showAntiLag,
     canPlay,
     canPrewarm,
+    firstOpen,
     updateLabel,
     splashLines,
     sections,

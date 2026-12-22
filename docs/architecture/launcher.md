@@ -32,12 +32,12 @@ apps/vectraseco-launcher/
 │   └── host.rs              # OS / CPU / RAM / GPU / VRAM for Sistema
 └── ui/                      # Vue 3 + Vite + Tailwind (node_modules and dist are gitignored)
     └── src/
-        ├── App.vue          # window shell: title bar, sidebar, section outlet, crash banner, footer, modals
+        ├── App.vue          # window shell: title bar with section tabs, section outlet, crash banner, footer, modals
         ├── composables/
         │   └── useLauncher.ts   # reactive state, Tauri listeners, invoke actions
         ├── components/
         │   ├── sections/    # Home, Settings, Versions, Performance, Support
-        │   └── *.vue        # Icon, ConsoleArt, Segmented, ReleaseNotes, SettingRow, ToggleSwitch, modal, splash, onboarding, logos
+        │   └── *.vue        # Icon, ConsoleArt, SunsetScene, Segmented, ReleaseNotes, SettingRow, ToggleSwitch, modal, splash, onboarding, logos
         ├── i18n/            # pt-BR, en, es
         └── types.ts         # IPC contracts
 ```
@@ -106,11 +106,13 @@ Each Play creates `<root>\logs\vectraseco-play-YYYYMMDD-HHMMSS.log` (UTC stamp; 
 
 ## Window and identity
 
-Frameless window, 980×700 minimum, resizable and maximizable. Palette "Vice Dusk" (dark purple, coral `#FF5E9C` to peach `#FFB86C`), shared with the F10 menu and the F9 panel; the values are in `ui/src/style.css`. The version pill in the title bar opens Versions.
+Frameless window, 980×700 minimum, resizable and maximizable. Flat sunset look: purple ground `#210A3A`, pink `#FF4A86` for what is selected, yellow `#FFC56B` for Play, orange `#FF8A5C` for the slow-opening notice; Anton for titles. The values are in `ui/src/style.css`. The F10 menu and the F9 panel keep the older "Vice Dusk" palette. The version pill in the title bar opens Versions.
+
+Home warns that the next opening is slow when no `created-pipelines.bin` exists, or until the first game of a new version has ended. The version last played is in the window's `localStorage` (`vectraseco.playedVersion`).
 
 | Section | Contents |
 | --- | --- |
-| Home | Game folder, Play, Series X / S, this PC, newer-version banner and dot, release notes, last session (`last-session.json`); after a crash, a one-time safe mode |
+| Home | Game folder, Play, Series X / S, slow-opening notice, newer-version banner and dot, release notes, last session (`last-session.json`); after a crash, a one-time safe mode |
 | Settings | Display, controls, keys (`controls.ini`, saved as Custom), profiles (`profiles.json`) and reset, switches for documented `user.env` variables, upscaler, frame generation, the `vectraseco recommend` output; Advanced (closed by default) holds frame generator, FSR FG version, Anti-Lag 2, stream budget, DRED, Shader Opt, D3D12 Debug |
 | Versions | Published releases with notes; install or go back |
 | Performance | Two benchmark runs compared: numbers, FPS per second, settings that differ; runs can be named (`names.json`) and deleted |
