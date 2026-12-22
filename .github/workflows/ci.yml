@@ -149,7 +149,11 @@ jobs:
         if: steps.filter.outputs.code_changed == 'true'
         shell: bash
         working-directory: apps/vectraseco-launcher/ui
-        run: npm ci && npm run build
+        run: npm ci && npm run typecheck && npm run build
+
+      - name: Clippy (warnings are errors)
+        if: steps.filter.outputs.code_changed == 'true'
+        run: cargo clippy --workspace -- -D warnings
 
       - name: Run workspace unit tests
         if: steps.filter.outputs.code_changed == 'true'
@@ -166,6 +170,14 @@ jobs:
       - name: Run shader tests with diagnostics
         if: steps.filter.outputs.code_changed == 'true'
         run: cargo test -p vectraseco-shader --features diagnostics
+
+      - name: Run core tests with diagnostics
+        if: steps.filter.outputs.code_changed == 'true'
+        run: cargo test -p vectraseco-core --features diagnostics
+
+      - name: Check that vectraseco-hle builds alone
+        if: steps.filter.outputs.code_changed == 'true'
+        run: cargo check -p vectraseco-hle --lib
 
       - name: Build release binary
         if: steps.filter.outputs.code_changed == 'true'
