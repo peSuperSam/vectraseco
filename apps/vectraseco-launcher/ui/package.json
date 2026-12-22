@@ -9,7 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@fontsource/barlow-condensed": "^5.3.1",
+    "@fontsource/anton": "^5.3.1",
     "@fontsource/plus-jakarta-sans": "^5.3.1",
     "@tauri-apps/api": "^2",
     "vue": "^3.5"

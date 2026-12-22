@@ -148,7 +148,7 @@ function tags(row: BenchmarkRow) {
           >
             <line v-for="n in 3" :key="n" x1="0" x2="600" :y1="n * 35" :y2="n * 35" stroke="#2e224a" />
             <polyline :points="points(a)" fill="none" stroke="#c3b4d1" stroke-width="1" stroke-dasharray="3 3" vector-effect="non-scaling-stroke" />
-            <polyline :points="points(b)" fill="none" stroke="#ff6b9d" stroke-width="1.5" vector-effect="non-scaling-stroke" />
+            <polyline :points="points(b)" fill="none" stroke="var(--color-gold)" stroke-width="1.5" vector-effect="non-scaling-stroke" />
             <line
               v-if="hoverIdx !== null"
               :x1="(hoverIdx / (seconds - 1)) * 600"

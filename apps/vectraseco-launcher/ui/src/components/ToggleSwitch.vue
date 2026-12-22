@@ -9,7 +9,7 @@ const emit = defineEmits<{ "update:modelValue": [value: boolean] }>();
     role="switch"
     :aria-checked="modelValue"
     class="relative h-5.5 w-10 shrink-0 rounded-full border motion-reduce:transition-none"
-    :class="modelValue ? 'border-gold bg-gold shadow-[0_0_12px_rgba(245,166,35,0.25)]' : 'border-line bg-elevated'"
+    :class="modelValue ? 'border-gold bg-gold' : 'border-line bg-elevated'"
     @click="emit('update:modelValue', !modelValue)"
   >
     <span
