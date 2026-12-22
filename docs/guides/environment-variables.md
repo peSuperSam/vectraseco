@@ -1,6 +1,6 @@
 # CLI Commands & Environment Variables Reference
 
-> **Compatibility Note:** Every `VSECO_*` environment variable automatically falls back to its legacy `LARP_*` equivalent when `VSECO_*` is unset (e.g. `VSECO_SHADER_OPT` ← `LARP_SHADER_OPT`).
+> **Compatibility Note:** Every `VSECO_*` environment variable automatically falls back to its older names when unset: `OLYPORT_*`, then `LARP_*` (e.g. `VSECO_SHADER_OPT` ← `OLYPORT_SHADER_OPT` ← `LARP_SHADER_OPT`).
 
 ---
 
@@ -31,9 +31,9 @@ Use the global `--lang <TAG>` option to choose the display language for a comman
 
 ## 2. Environment Variables (`VSECO_*`)
 
-The bundled `series-s.cmd` and `series-x.cmd` launchers clear inherited `VSECO_*` variables. In the Windows NVIDIA v1.3.1-rc.1 and rc.2 packages, create `VectraSeco\user.env` beside `options.ini` and put one `NAME=value` setting per line (for example, `VSECO_D3D12_DRED=1`). The launcher reads `user.env` after applying `options.ini`, then runs `user.ps1` from the same folder if present.
+The bundled `series-s.cmd` and `series-x.cmd` launchers clear inherited `VSECO_*` variables. To set your own, create `VectraSeco\user.env` beside `options.ini` and put one `NAME=value` setting per line (for example, `VSECO_D3D12_DRED=1`). The launcher reads `user.env` after applying `options.ini`, then runs `user.ps1` from the same folder if present.
 
-The Windows NVIDIA v1.3.0 launcher ignores both files. To override a variable on that version, set it after the cleanup block in `VectraSeco\bin\launch.ps1` and reapply the edit after updating that script. Running `vectraseco.exe run` directly inherits the shell environment.
+Running `vectraseco.exe run` directly inherits the shell environment.
 
 Folder and file variables (`VSECO_DATA_DIR`, `VSECO_CACHE_DIR`, `VSECO_GAME_DIR`, `VSECO_SHADER_REPLACE`, `VSECO_DLSS_PATH`, `VSECO_FSR_PATH`, `VSECO_DITTOSR_PATH`, `VSECO_STREAMLINE_DIR`, `VSECO_CAPTURE`, `VSECO_CONTROLS_INI`, `VSECO_SDL_PATH`, `VSECO_MFG_UNLOCKER_DLL`) may be quoted, as cmd keeps the quotes of `set VSECO_DLSS_PATH="D:\My Games\dlss"`. The quotes and surrounding spaces are left out, and a value with nothing left counts as unset.
 
@@ -98,7 +98,7 @@ Folder and file variables (`VSECO_DATA_DIR`, `VSECO_CACHE_DIR`, `VSECO_GAME_DIR`
 | `VSECO_STREAMLINE_VERIFY` | `0` to skip | on | Authenticode signature check of `sl.interposer.dll` before it is loaded (Streamline backend only). |
 | `VSECO_STREAMLINE_LOG` | `<folder>` | unset | Streamline's own verbose log in that folder (Streamline backend only). |
 | `VSECO_SL_BUFFERS` | `2..8` | `4` | Back buffers of the swap chain while Streamline owns it (Streamline backend only). |
-| `VSECO_SLFG_NO_CAMERA` | `0`, `1` | `0` | Streamline backend only. `1` gives DLSS-G identity clip-to-clip transforms and a camera at the origin instead of the title's camera, as v1.2.5 to v1.3.0-rc.1 did (#590). For comparing only: with it, a driven car's bumper and wheels can flicker in generated frames (#3838). The log's `Streamline: the first frame with depth and motion vectors tagged` line says `camera=true` when the title's camera is used. |
+| `VSECO_SLFG_NO_CAMERA` | `0`, `1` | `0` | Streamline backend only. `1` gives DLSS-G identity clip-to-clip transforms and a camera at the origin instead of the title's camera (#590). For comparing only: with it, a driven car's bumper and wheels can flicker in generated frames (#3838). The log's `Streamline: the first frame with depth and motion vectors tagged` line says `camera=true` when the title's camera is used. |
 | `VSECO_DLSS_PATH` | `<folder>` | unset (`dlss\` beside `vectraseco.exe` if present; the launchers set `bin\dlss`) | The model folder: where NGX looks for DLSS's models (`nvngx_dlss.dll`, and `nvngx_dlssg.dll` for DLSS frame generation) after `vectraseco.exe`'s own folder. Also one of the folders Streamline is looked for in (`VSECO_STREAMLINE_DIR`). When Streamline is used, this folder is also passed to Streamline as a plugin/NGX search path, so `nvngx_dlss.dll` can stay here rather than being copied into the Streamline folder (#1080, #1250). |
 | `VSECO_DLSS_PRESET` | `A`..`O` (or `0`..`15`; `0` is NGX's default) | `M` | The DLSS model preset asked of NGX (its render-preset hint), e.g. `K`, `L` or `M` for the transformer models (with a recent `nvngx_dlss.dll`). NVIDIA's SDK header marks `A`..`I`, `N` and `O` as removed, deprecated or reverting to the DLL's default, so `J`..`M` are the useful ones. Applies to every quality mode (DLAA to Ultra Performance). Read once at startup, so a change needs a restart. Unset or blank asks `M`; any other value (an unknown letter, a negative number, a number above `15`) also asks `M`, with one warning in the log naming the value. |
 | `VSECO_FSR_PATH` | `<folder>` | unset (`fsr\` beside `vectraseco.exe`) | Folder holding FSR's `amd_fidelityfx_loader_dx12.dll` for AMD FSR upscaling/frame generation. Unset with no `fsr\` folder beside `vectraseco.exe`, FSR is unavailable. |
@@ -220,3 +220,35 @@ Folder and file variables (`VSECO_DATA_DIR`, `VSECO_CACHE_DIR`, `VSECO_GAME_DIR`
 | `VSECO_FSR_PRE_EXPOSURE` | positive finite float (e.g. `0.25`) | title default | Experimental AMD FSR-only override for `DispatchUpscale::pre_exposure`. Invalid, zero, negative, NaN and infinite values are ignored. Ignored by DLSS and DittoSR. |
 | `VSECO_TEXTURE_AT_CACHE` | `1`, `on`, `true`, `yes` to enable | `0` (off) | Caches up to 16,384 canonicalized `(address, desc)` lookups per thread in `resource::texture_at`. Repeated hits avoid the `PLACED_TEXTURES` mutex at a cost of up to ~1 MiB per recording thread. Tested on RTX 5090 under Linux (Proton / vkd3d-proton) and native Windows D3D12. The Windows run showed no consistent 1% low improvement in a GPU-bound scene. [Windows measurements](https://github.com/gamingwithhomie/larp/pull/1279#issuecomment-7464163000) |
 | `VSECO_COPY_MEMO` | `1`, `on`, `true`, `yes` to enable | `0` (off) | Opt-in per-list 64-slot thread-local weak memo (`Weak<Shadow>`) for repeated `shadow::find` lookups within a command list's `draw::State::bind` scope (invalidated on list close/reset, stage sequence, or frame change, without pinning idle streaming windows above `Arc::strong_count == 1`). Tested only on Linux (Proton / vkd3d-proton) with NVIDIA GeForce RTX 5090; native Windows D3D12, AMD, and Intel are not yet validated. |
+
+### Further switches
+For comparing and testing; the defaults are what releases are tuned for.
+
+| Variable | Values | Default | Description |
+|---|---|---|---|
+| `VSECO_DEFER_LISTS` | `0`/`off`, `1`, `auto` | on | Title list calls are written down and translated on threads of ours. `auto` lets the layer choose who translates. |
+| `VSECO_THIN_THREADS` | integer from `1` | half the logical processors, `2` to `8` | Threads that translate deferred lists. |
+| `VSECO_THIN_PRIORITY` | `0`, `off`, `normal` | raised | Leaves those threads at normal priority. |
+| `VSECO_THIN_CORES` | `1`, `fast`, `pcores` | off | Binds those threads to the better cores. |
+| `VSECO_ONE_QUEUE` | `1` | off | The title's compute queues run on the graphics host queue (no async compute). |
+| `VSECO_COLD_SKIP` | `0`, `alt` | on | `0` turns off skipping memory not written since its last copy; `alt` alternates, for A/B runs. |
+| `VSECO_HEAP_COALESCE` | `0`, `off`, `false`, `no` | on | Turns off joining neighbouring uploads of the graphics heap. |
+| `VSECO_STAGING_IDLE_MS` | `<ms>`, `1000` to `600000` | `60000` | How long idle upload memory is kept. |
+| `VSECO_SUBRENDER_WORKERS` | `6` to `8`; `5` leaves the title as it is | built in | The title's recording threads. |
+| `VSECO_FSR_VERSION` | version prefix (e.g. `3`) | the runtime's choice | FSR upscaler version asked of the runtime. |
+| `VSECO_DLSS_JITTER` | `negate` | off | Negates the jitter given to DLSS. |
+| `VSECO_BVH_FENCES` | `0`, `1` | on for AMD GPUs, off otherwise | Shader translation: fences around ray-tracing structure work. Changes the shader cache key. |
+| `VSECO_BORDERLESS_EXACT` | `1` | off | Borderless always covers the whole monitor. |
+| `VSECO_BORDERLESS_COMPOSED` | `1` | off | Borderless goes through the desktop compositor. |
+| `VSECO_IME_DETACH` | `0` | on | Keeps the Windows input method attached to the game window. |
+| `VSECO_DUALSENSE` | `0` | on | Turns off DualSense triggers and haptics. |
+| `VSECO_MAP_DRAG_SENS` | float | `2.5` | Mouse drag speed on the map. |
+| `VSECO_MAP_DRAG_INVERT`, `VSECO_MAP_WHEEL_INVERT` | `1` | off | Inverts map dragging, or the map's wheel zoom. |
+| `VSECO_DSTORAGE_CACHE_GB` | `<GB>` | `256` | Size at which the store of decoded streaming data takes no more. |
+| `VSECO_BENCH_RUNS` | integer | `0` | Benchmark runs that start by themselves once the world is there. |
+| `VSECO_BENCH_ROUTE` | integer from `1` | all | The one route those runs show. |
+| `VSECO_D3D12_GBV` | switch word | off | With the debug layer, GPU-based validation (very slow). |
+| `VSECO_AFTERMATH` | `<folder>` | unset | NVIDIA Aftermath dumps, in builds with the `aftermath` feature. |
+| `VSECO_ROOT_CONSTANTS_FIRST`, `VSECO_ROOT_DENY_UNUSED` | `0` | on | Temporary A/B switches of root signature shape: to be removed once compared. |
+
+Other `VSECO_*` names in the source are for tests, builds and diagnostics; they are described where they are read.

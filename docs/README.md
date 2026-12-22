@@ -24,6 +24,8 @@ Welcome to the **VectraSeco** documentation — an independent compatibility lay
 
 ## User Guides & Reference (`docs/guides/`)
 
+Numbers such as `#376` in the guides are issues and pull requests of the upstream project (see [NOTICE.md](../NOTICE.md)), not of this repository.
+
 | Guide | What It Covers |
 | --- | --- |
 | **[Setup & Quick Start](guides/quickstart.md)** | Runtime folder layout, game folder setup, `series-s` / `series-x`, and save migration |

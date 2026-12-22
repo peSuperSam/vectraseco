@@ -27,13 +27,14 @@
 ## Target Track & Risk Scope
 - [ ] Safe for **Windows NVIDIA [Stable]** (`main`)
 - [ ] AMD-specific (vendor-gated or targets `amd-test`)
-- [ ] Linux / Proton-specific (gated behind `on_wine()` or `linux/` scripts)
+- [ ] Linux / Proton-specific (gated behind `on_wine()`)
 
 ## Testing & Verification
 <!-- Be honest about what you actually ran — do not check boxes you deferred to CI -->
 - [ ] New regression / unit test added covering the fixed edge case or invariant
 - [ ] `cargo test --workspace` passes (`0` failed)
 - [ ] `cargo check --workspace --features diagnostics` passes
+- [ ] `cargo clippy --workspace -- -D warnings` passes
 - [ ] `cargo build --release -p vectraseco` succeeds
 - [ ] Tested in-game on hardware: *(list GPU, driver, OS, profile — or explicitly state "unit-tested only")*
 
@@ -41,5 +42,4 @@
 - [ ] Focused on **one** clear fix or feature (no unrelated refactors, mega-PR bundles, or unreviewed AI dumps)
 - [ ] Every changed line reviewed by the author; no duplicate dependencies or broken `locales/*.json`
 - [ ] No binary files (`.exe`, `.dll`, `.pdb`), copyrighted game assets, dumps, or third-party repack links
-- [ ] Any `linux/*.sh` / `linux/*.env` edits use pure **LF** line endings
 - [ ] Preserves native Windows PSO blob scoping in `crates/vectraseco-gpu/src/pipeline/blobs.rs` (PR #376)

@@ -23,7 +23,7 @@ How it works: VectraSeco gives DLSS frame generation's inputs (depth, motion vec
 
 Needs: Windows 11 (Windows 10 is untested), an NVIDIA RTX card, a recent driver, VectraSeco started once, and DLSS as the upscaler.
 
-The file list below is the pack's, traced back to each file's own release (the pack's DLLs are byte-identical to OptiScaler 0.9.5 and MFG Unlocker 1.7.3). The pack's users report it working on v1.2.6 and v1.3.0 with RTX 2070, 2080, 3070 and 3080 at 1080p.
+The file list below is the pack's, traced back to each file's own release (the pack's DLLs are byte-identical to OptiScaler 0.9.5 and MFG Unlocker 1.7.3). Its users reported it working on builds of the upstream project (v1.2.6 and v1.3.0) with RTX 2070, 2080, 3070 and 3080 at 1080p.
 
 ### Files, and where each comes from
 
@@ -67,7 +67,6 @@ From this build on, VectraSeco finds the two tools by their version resource at 
 - With OptiScaler answering for DLSS-G (`FGInput=dlssg` or `nukems`, `Enabled=true`), the Streamline backend is picked. `play.log` says `frame generation: Streamline backend picked for OptiScaler`, and names any Streamline file that is missing.
 - The F10 frame generation status says whose frames they are.
 
-On v1.3.0 and older, also turn on F10 → Frames → **MFG Unlocker** (under *Compatibility mods*) and set **Frame generation pacing** to Streamline.
 
 To keep VectraSeco from doing this, put one of these in `VectraSeco\user.ps1` where your build has that file (updates keep it), else in `VectraSeco\bin\launch.ps1`:
 
@@ -82,11 +81,11 @@ Delete from `VectraSeco\bin\`: `dxgi.dll`, `winmm.dll`, `OptiScaler.ini`, `libxe
 
 ## 3. Known issues
 
-- **Flicker of things that stand still on screen while the camera moves (a driven car's bumper and wheels), v1.2.5–v1.2.6.** The Streamline backend gave the generator no camera in those versions (#3838). Fixed in v1.3.0: update.
+- **Flicker of things that stand still on screen while the camera moves (a driven car's bumper and wheels).** The Streamline backend is giving the generator no camera (#3838): make sure `VSECO_SLFG_NO_CAMERA` is not set to `1`.
 - **Surfaces shimmer or flicker after installing a pack.** Some packs' `OptiScaler.ini` force a DLSS preset (`[DLSS] RenderPresetOverride = true`, `RenderPresetForAll = 1`). Set `RenderPresetOverride = auto`. VectraSeco warns about this line in `play.log`.
 - **Black, wrong or late textures, stutter.** XeFG, OptiScaler and DLSS all take video memory that VectraSeco's streaming budget does not know about. On an 8 GB card lower the stream budget by about 1 GB, use 2x or 3x, and DLSS Balanced or Performance. 16 GB of system memory is tight as well.
 - **"DLSS frame generation could not start on this GPU" (#4478).** That is MFG Unlocker's own message: its DLSS-G start failed on an RTX 20/30 card and it holds frame generation off. Without OptiScaler it has no other route. Add OptiScaler as above, or set the frame generator to FSR. VectraSeco now says this at start and in F10 when frame generation is on and nothing is generated.
-- **Nothing above 2x in F10.** On v1.3.0 and older this is **MFG Unlocker** (F10 → Frames) being off (importing a settings file without it, or resetting the menu): the unlocker's `winmm.dll` is loaded all the same, but VectraSeco holds DLSS at what the card gives. From this build on the unlocker is known by its file. If one of the tools' own files was edited, put the original back.
+- **Nothing above 2x in F10.** The unlocker is known by its file. If one of the tools' own files was edited, put the original back.
 - **An FPS counter disappears when it is moved out of the top left corner.** Reported once and not traced yet (it is not established whether it was OptiScaler's counter, the unlocker's or VectraSeco's F9 panel). Leave the position at its default.
 - **`nv-profile --mb`** sets the NVIDIA driver's shader heap for VectraSeco. It has nothing to do with frame generation and is not needed for this.
 - **Generated frames are not free.** They do not lower input delay; 5x on a card that renders 20 frames a second still answers like 20.

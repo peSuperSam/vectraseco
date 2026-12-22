@@ -62,7 +62,7 @@ With VectraSeco's `vectraseco.exe`, you **do not** need NVIDIA Profile Inspector
 *(You can check the current setting anytime without admin rights using `& "C:\path\to\VectraSeco\bin\vectraseco.exe" nv-profile`.)*
 
 ### Step 3 — Laptop / Dual-GPU Users: Dedicated GPU Selection
-Since **v1.1.8 (#852)**, `vectraseco.exe` automatically prefers high-performance hardware D3D12 adapters that support Enhanced Barriers and skips integrated GPUs that lack it. If your laptop still routes `vectraseco.exe` to an iGPU (e.g., `exit -1073740791` / `WaterTarget`), also set it manually:
+`vectraseco.exe` automatically (#852) prefers high-performance hardware D3D12 adapters that support Enhanced Barriers and skips integrated GPUs that lack it. If your laptop still routes `vectraseco.exe` to an iGPU (e.g., `exit -1073740791` / `WaterTarget`), also set it manually:
 1. Open **Windows Settings > System > Display > Graphics**.
 2. Click **Add desktop app** and select `VectraSeco\bin\vectraseco.exe`.
 3. Set GPU preference to **High Performance** (your dedicated RTX / Radeon GPU).
@@ -106,7 +106,7 @@ The report includes the build, runtime, console profile, hardware model and memo
 
 ## 3. Updating GPU Drivers, Moving the Cache, or Updating `vectraseco.exe`
 
-- **Driver updates (v1.1.7+):** Native Windows pipeline caches are automatically scoped by adapter, driver version, and PIX mode (`cache\pipelines\blobs-windows-v1-<adapter>-<driver>-plain`, PR #376), so driver updates safely create a fresh folder without colliding with old blobs. You can delete older driver folders (or the legacy `cache\pipelines\blobs\` folder) to reclaim ~6 GB of disk space.
+- **Driver updates:** Native Windows pipeline caches are automatically scoped by adapter, driver version, and PIX mode (`cache\pipelines\blobs-windows-v1-<adapter>-<driver>-plain`, PR #376), so driver updates safely create a fresh folder without colliding with old blobs. You can delete older driver folders (or the legacy `cache\pipelines\blobs\` folder) to reclaim ~6 GB of disk space.
 - **Move pipeline cache to another drive (#512):** Set `VSECO_PIPELINE_CACHE_DIR=D:\VectraSeco-pipelines` or add `pipeline_cache_dir = D:\VectraSeco-pipelines` in `data\7952987A\settings.ini`. A folder whose name has a `;` or `#` goes in double quotes (`pipeline_cache_dir = "D:\My #1 games\pipelines"`); unquoted, a `;` or `#` starts a comment.
 - **Faster first compilation on Windows:** Optionally run `2b-Optional-Defender-Exclusion-RunAsAdmin.bat` (included in Windows zips) to exclude `cache\pipelines` from real-time antivirus scans.
 - **Deleting `VectraSeco\cache` never touches your saves** — saves always live in `VectraSeco\data\`.
@@ -164,7 +164,7 @@ VectraSeco does not require an external launcher, but if you want to build and l
 
 For which generator works on which card, and the OptiScaler + MFG Unlocker setup for RTX 20/30 cards (2x–6x), see [frame-generation.md](frame-generation.md).
 
-Use this when you want DLSS Frame Generation / Multi-Frame Generation through [MFG Unlocker](https://github.com/dashdogy/MFG-Unlocker) (typically on RTX 30-series cards), or the built-in unlocker on RTX 40/50. An external unlocker hooks NVIDIA Streamline, not VectraSeco's default NGX path. The Streamline backend was merged in #133; from v1.1.7 it is picked automatically for the unlocker when the files are there (#492, #438, #473).
+Use this when you want DLSS Frame Generation / Multi-Frame Generation through [MFG Unlocker](https://github.com/dashdogy/MFG-Unlocker) (typically on RTX 30-series cards), or the built-in unlocker on RTX 40/50. An external unlocker hooks NVIDIA Streamline, not VectraSeco's default NGX path. The Streamline backend is picked automatically for the unlocker when the files are there (#133, #492, #438, #473).
 
 Set this in `VectraSeco\bin\launch.ps1` (or in the shell before `vectraseco.exe run`), or turn on **MFG Unlocker** in the `F10` menu (**Frames** tab, under *Compatibility mods*):
 

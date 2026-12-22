@@ -45,8 +45,8 @@ Rows that are the same for every class:
 | Frame-rate cap | none | reports split between 30 (3) and 60 (pinned preset, 5) |
 | Motion blur | none | preference; 5 shared configs turn it off |
 | Reflex | none (default on) | disputed |
-| VRAM limit (`card_budget`) | default, if set above the card's memory | v1.3.0 release notes |
-| Global illumination | high, only if set to *ultra* on an RX 9000 | v1.3.0 release notes (triangle artifacts on cars) — *low*, 1 source |
+| VRAM limit (`card_budget`) | default, if set above the card's memory | upstream v1.3.0 release notes |
+| Global illumination | high, only if set to *ultra* on an RX 9000 | upstream v1.3.0 release notes (triangle artifacts on cars) — *low*, 1 source |
 | Frame generator | none (the default picks DLSS where the card has it, else FSR) | — |
 | RTX 20 / 30 | no frame generation proposed | no DLSS frame generation of their own; reports of the built-in 2x at a base under 25 are poor |
 
@@ -71,7 +71,7 @@ Rows that are the same for every class:
 ## Sources
 
 - The **settings-by-spec** forum of the VectraSeco community: all 170 threads, read on 2026-12-09.
-- `docs/quickstart.md` (launcher by card memory), the v1.3.0 release notes (Radeon known issues, 8 GB cards), and VectraSeco's own stream-budget findings (#4320, #4414).
+- `docs/quickstart.md` (launcher by card memory), the upstream project's v1.3.0 release notes (Radeon known issues, 8 GB cards), and VectraSeco's own stream-budget findings (#4320, #4414).
 
 ### Credits
 

@@ -13,6 +13,7 @@
 - Shaders read neighbouring words of the host's view tables in one load, not one load each. Not yet checked in the game.
 - Ray-traced local shadows: the lighting reads the unpacked shadow, for smooth penumbras in place of blocky ones. Not yet checked in the game.
 - With diagnostics, the log says how long threads waited for the streaming lock.
+- Launcher: links and files open directly, not through a command line, so an `&` in one can no longer cut it short or run something else.
 
 ## 0.1.1 (2026-12-20)
 

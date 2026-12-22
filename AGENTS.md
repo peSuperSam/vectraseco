@@ -13,7 +13,8 @@ Run only the checks relevant to your edit, then run full regression checks befor
 - **Local optimized build (AMD/Ryzen):** `RUSTFLAGS="-C target-cpu=znver3" cargo build --profile local -p vectraseco`
 - **Shader corpus A/B:** `vectraseco translate --jobs 8 <game_dir>` (check emitted DXIL count, replacements, `--validate` on sample shaders, and both `wave32` and `wave64` paths)
 - **D3D12 validation:** `VSECO_D3D12_DEBUG=1` and `VSECO_D3D12_DRED=1` (required when editing resource bindings, barriers, RTs, or PSO creation)
-- **Linux script check:** `bash -n linux/*.sh` (must also have `0` CR bytes / pure LF)
+- **Lints:** `cargo clippy --workspace -- -D warnings` (CI refuses warnings)
+- **Launcher interface:** `npm --prefix apps/vectraseco-launcher/ui run typecheck`
 
 ---
 
@@ -35,7 +36,7 @@ Run only the checks relevant to your edit, then run full regression checks befor
 - **Shader cache source tracking (`vectraseco-shader`):** Register any new source module under `crates/vectraseco-shader/src/` (outside `emit/by_hash/*.rs` and `emit/sites/table.rs`) in `vectraseco_shader::sources()` (`crates/vectraseco-shader/src/lib.rs`) so stale DXIL translations are never silently reused.
 - **Env-var compatibility (`VSECO_*`, then the older prefixes):** Resolve new or renamed switches via `VSECO_*` first, falling back to the older prefixes, in the order of `crates/vectraseco-core/src/env.rs`, through the centralized helpers in `vectraseco-core` (`switch`, `config`) and `vectraseco-shader`. Ensure any translator switch hashed by `shader_cache.rs` resolves identically for all three prefixes in the cache key.
 - **Platform gating:** Gate AMD-only (`is_amd()`) and Wine/Linux-only (`on_wine()`) workarounds cleanly so Windows NVIDIA behavior is never silently broken.
-- **Repo file integrity:** Keep all `locales/*.json` as valid UTF-8 JSON and all `linux/*.sh` / `linux/*.env` as pure LF (`0` CR bytes).
+- **Repo file integrity:** Keep all `locales/*.json` as valid UTF-8 JSON.
 
 ### Never
 - **Never** run `cargo fmt --all` or format untouched sections of legacy files; format only touched lines and verify `git diff --stat` has zero unrelated churn.
