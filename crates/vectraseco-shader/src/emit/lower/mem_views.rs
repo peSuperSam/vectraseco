@@ -2519,19 +2519,7 @@ impl<'a> Lower<'a> {
         let two = self.s.m.i32(2);
         let byte = self.s.m.bin(c, Bin::Shl, slot, two);
         let h = self.s.root_srv_handle(super::super::shader::SLOT_STRIDES);
-        let iu = self.s.m.undef(self.s.t.i32);
-        let mask = self.s.m.i8(1);
-        let align = self.s.m.i32(4);
-        let r = self.s.op(
-            c,
-            "rawBufferLoad.f32",
-            Attr::ReadOnly,
-            self.s.t.res_ret,
-            139,
-            &[h, byte, iu, mask, align],
-        );
-        let f = self.s.m.extract(c, r, 0);
-        let v = self.as_int(f);
+        let v = self.table_word(c, h, byte);
         self.strides.insert(key, v);
         Ok(Some(v))
     }
@@ -2678,19 +2666,7 @@ impl<'a> Lower<'a> {
         let two = self.s.m.i32(2);
         let byte = self.s.m.bin(c, Bin::Shl, slot, two);
         let h = self.s.root_srv_handle(super::super::shader::SLOT_SHIFTS);
-        let iu = self.s.m.undef(self.s.t.i32);
-        let mask = self.s.m.i8(1);
-        let align = self.s.m.i32(4);
-        let r = self.s.op(
-            c,
-            "rawBufferLoad.f32",
-            Attr::ReadOnly,
-            self.s.t.res_ret,
-            139,
-            &[h, byte, iu, mask, align],
-        );
-        let f = self.s.m.extract(c, r, 0);
-        self.as_int(f)
+        self.table_word(c, h, byte)
     }
 
     /// The byte offset `off` through a raw view that begins `shift` bytes
@@ -2857,21 +2833,17 @@ impl<'a> Lower<'a> {
     /// Reads one host view slot dword from `t<SLOT_TABLES>` at byte offset `byte`.
     pub(super) fn load_table_slot(&mut self, byte: V) -> V {
         let c = self.cur;
-        let i32t = self.s.t.i32;
         let h = self.s.root_srv_handle(super::super::shader::SLOT_TABLES);
-        let iu = self.s.m.undef(i32t);
-        let mask = self.s.m.i8(1);
-        let align = self.s.m.i32(4);
-        let r = self.s.op(
-            c,
-            "rawBufferLoad.f32",
-            Attr::ReadOnly,
-            self.s.t.res_ret,
-            139,
-            &[h, byte, iu, mask, align],
-        );
-        let f = self.s.m.extract(c, r, 0);
-        self.as_int(f)
+        self.table_word(c, h, byte)
+    }
+
+    /// The dword at byte `byte` of one of the host's own tables. Read as an
+    /// integer, and without a bound on an offset proven small, so that the
+    /// reads of neighbouring dwords join into one (`coalesce_raw_loads`).
+    fn table_word(&mut self, block: usize, h: V, byte: V) -> V {
+        let proven = self.s.m.known_u32_max(byte, 12) <= 0x7fff_ffc0;
+        let r = self.s.raw_buffer_load_i32(block, h, byte, 1, 4, proven);
+        self.s.m.extract(block, r, 0)
     }
 
     /// The heap index of the descriptor at dword `first` of what the scalar
