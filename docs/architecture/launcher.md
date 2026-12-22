@@ -153,7 +153,7 @@ Release assets and installer (`-RuntimeDir` supplies the third-party DLLs, which
 pwsh -File apps/vectraseco-launcher/pack-release.ps1 -RuntimeDir <VectraSeco folder> -KeyFile <keyfile>
 ```
 
-It builds without `target-cpu`, so the binaries run on any x86-64 CPU. With `makensis` on `PATH` it also builds `installer.nsi`: per user, no administrator rights, `%LOCALAPPDATA%\Programs\VectraSeco`. Uninstalling leaves saves, backups, logs and the user's settings files.
+It builds without `target-cpu`, so the binaries run on any x86-64 CPU. `-Zen3` also makes `vectraseco-zen3.zip`, the same package built for AMD Zen 3 and newer, to be unpacked over an existing install. Its name leaves out `windows` because launchers install the first zip that has it. With `makensis` on `PATH` it also builds `installer.nsi`: per user, no administrator rights, `%LOCALAPPDATA%\Programs\VectraSeco`. Uninstalling leaves saves, backups, logs and the user's settings files.
 
 `apps/vectraseco-launcher/ui/node_modules/` and `ui/dist/` must stay gitignored. The local profile embeds the Vite bundle via Tauri `custom-protocol`.
 

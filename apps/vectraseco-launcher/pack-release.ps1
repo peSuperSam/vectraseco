@@ -1,5 +1,6 @@
 # Builds the release assets under target\release-pack:
 #   vectraseco-windows.zip        update package the launcher installs
+#   vectraseco-zen3.zip        the same for AMD Zen 3 and newer, with -Zen3
 #   checksums.sha256[.sig]     manifest, signed when -KeyFile is given
 #   VectraSeco-Setup.exe          per-user installer, when makensis is found
 #
@@ -16,6 +17,8 @@ param(
     # Without -KeyFile the launchers refuse the update package: ask for that on purpose.
     [switch]$AllowUnsigned,
     [switch]$IncludeDlss,
+    # Also builds vectraseco-zen3.zip. The installer always has the generic build.
+    [switch]$Zen3,
     # For a build that stays on this PC, such as znver3. Leave empty for a release.
     [string]$TargetCpu,
     # Where the assets go, under target\.
@@ -35,6 +38,7 @@ $version = [regex]::Match((Get-Content -Raw (Join-Path $repo "Cargo.toml")), '(?
 if (-not $version) { throw "no version in Cargo.toml" }
 
 # Everything the package needs, before the long build.
+if ($Zen3 -and $TargetCpu) { throw "-Zen3 is for a release, -TargetCpu for a local build: give one" }
 if (-not $KeyFile -and -not $AllowUnsigned) { throw "no -KeyFile: give one, or -AllowUnsigned for a local build" }
 if ($KeyFile -and -not (Test-Path -LiteralPath $KeyFile)) { throw "key file not found: $KeyFile" }
 $needed = @("bin\D3D12", "bin\fsr", "bin\msvcp140.dll", "bin\vcruntime140.dll", "bin\vcruntime140_1.dll")
@@ -45,12 +49,17 @@ $missing = @($needed | ForEach-Object { Join-Path $RuntimeDir $_ }) +
 if ($missing) { throw "missing: $($missing -join ', ')" }
 
 # A release never sets -TargetCpu: znver3 code does not run on CPUs without Zen 3.
+# The Zen 3 build has its own folder, so neither build evicts the other.
 $savedFlags = $env:RUSTFLAGS
 $env:RUSTFLAGS = if ($TargetCpu) { "-C target-cpu=$TargetCpu" } else { $null }
 Push-Location $repo
 try {
     Invoke-Checked { npm --prefix apps/vectraseco-launcher/ui run build }
     Invoke-Checked { cargo build --profile local -p vectraseco -p vectraseco-launcher }
+    if ($Zen3) {
+        $env:RUSTFLAGS = "-C target-cpu=znver3"
+        Invoke-Checked { cargo build --profile local --target-dir target\zen3 -p vectraseco -p vectraseco-launcher }
+    }
 } finally {
     $env:RUSTFLAGS = $savedFlags
     Pop-Location
@@ -68,9 +77,23 @@ $zipName = "vectraseco-windows.zip"
 $zip = Join-Path $out $zipName
 Compress-Archive -Path (Join-Path $update "*") -DestinationPath $zip -CompressionLevel Optimal
 
+$zips = @($zipName)
+if ($Zen3) {
+    # No "windows" in the name: launchers install the first zip that has it.
+    $zenName = "vectraseco-zen3.zip"
+    $zen = Join-Path $out "zen3"
+    Copy-Item -LiteralPath $update -Destination $zen -Recurse
+    Copy-Item (Join-Path $repo "target\zen3\local\vectraseco-launcher.exe") $zen
+    Copy-Item (Join-Path $repo "target\zen3\local\vectraseco.exe") (Join-Path $zen "bin")
+    Compress-Archive -Path (Join-Path $zen "*") -DestinationPath (Join-Path $out $zenName) -CompressionLevel Optimal
+    $zips += $zenName
+}
+
 $manifest = Join-Path $out "checksums.sha256"
-$hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
-[IO.File]::WriteAllText($manifest, "version v$version`n$hash  $zipName`n")
+$lines = @("version v$version") + @($zips | ForEach-Object {
+    "$((Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $out $_)).Hash.ToLowerInvariant())  $_"
+})
+[IO.File]::WriteAllText($manifest, ($lines -join "`n") + "`n")
 if ($KeyFile) {
     $key = (Resolve-Path -LiteralPath $KeyFile).Path
     Push-Location $repo
