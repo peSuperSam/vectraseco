@@ -51,17 +51,22 @@ if ($missing) { throw "missing: $($missing -join ', ')" }
 # A release never sets -TargetCpu: znver3 code does not run on CPUs without Zen 3.
 # The Zen 3 build has its own folder, so neither build evicts the other.
 $savedFlags = $env:RUSTFLAGS
+$savedBuild = $env:VSECO_BUILD
 $env:RUSTFLAGS = if ($TargetCpu) { "-C target-cpu=$TargetCpu" } else { $null }
+# The name in the log's first line; without it the launcher calls the game's program a development build.
+if (-not $TargetCpu) { $env:VSECO_BUILD = "v$version" }
 Push-Location $repo
 try {
     Invoke-Checked { npm --prefix apps/vectraseco-launcher/ui run build }
     Invoke-Checked { cargo build --profile local -p vectraseco -p vectraseco-launcher }
     if ($Zen3) {
         $env:RUSTFLAGS = "-C target-cpu=znver3"
+        $env:VSECO_BUILD = "v$version-zen3"
         Invoke-Checked { cargo build --profile local --target-dir target\zen3 -p vectraseco -p vectraseco-launcher }
     }
 } finally {
     $env:RUSTFLAGS = $savedFlags
+    $env:VSECO_BUILD = $savedBuild
     Pop-Location
 }
 
