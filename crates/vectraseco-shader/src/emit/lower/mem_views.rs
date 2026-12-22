@@ -2670,25 +2670,17 @@ impl<'a> Lower<'a> {
     }
 
     /// The byte offset `off` through a raw view that begins `shift` bytes
-    /// early (bounded by `shift_max`), in the current block: `off + shift`, or
-    /// `off` itself where the sum passes 2^32.
+    /// early (bounded by `shift_max`), in the current block
+    /// ([`super::super::shader::Shader::shifted_offset`]).
     pub(super) fn shifted_bounded(&mut self, off: V, shift: V, shift_max: u32) -> V {
-        let c = self.cur;
-        let biased = self.s.m.bin(c, Bin::Add, off, shift);
-        // `off <= u32::MAX - shift_max` guarantees `off + shift <= u32::MAX`
-        // (cannot wrap 32 bits).
-        if self.s.m.known_u32_max(off, 12) <= u32::MAX - shift_max {
-            return biased;
-        }
-        let wrapped = self.s.m.cmp(c, pred::IULT, biased, shift);
-        self.s.m.select(c, wrapped, off, biased)
+        self.s.shifted_offset(self.cur, off, shift, shift_max)
     }
 
     /// The byte offset `off` through a raw view that begins `shift` bytes
-    /// early, in the current block: `off + shift`, or `off` itself where the
-    /// sum passes 2^32. An offset of 2^32 - 4, say (an element below index
-    /// 0), lies outside the console's view and outside the host's, and must
-    /// not wrap onto the bytes the host's view has before the console's.
+    /// early, in the current block ([`Self::shifted_bounded`]). An offset of
+    /// 2^32 - 4, say (an element below index 0), lies outside the console's
+    /// view and outside the host's, and must not wrap onto the bytes the
+    /// host's view has before the console's.
     pub(super) fn shifted(&mut self, off: V, shift: V) -> V {
         let shift_max = self
             .s

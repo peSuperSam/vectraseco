@@ -7789,3 +7789,57 @@ mod zero_sign_tests {
         assert_eq!(left(overflow, compared), (1, 1), "an overflow is infinite");
     }
 }
+
+/// The address of a raw access through a view that begins early
+/// (`Shader::shifted_offset`, then the clamp of the access) is what
+/// `min(carry ? off : off + shift, 0x7fff_ffc0)` gives.
+#[test]
+fn shifted_offsets_clamp_as_a_sum_tested_for_its_carry() {
+    use crate::emit::shader::{CONSTANTS_REACH, Shader};
+
+    fn value(m: &Module, inputs: &[(V, u32)], v: V) -> u32 {
+        if let Some(&(_, x)) = inputs.iter().find(|x| x.0 == v) {
+            return x;
+        }
+        if let Some(k) = m.int_value(v) {
+            return k as u32;
+        }
+        let V::Inst(i) = v else { panic!("{v:?}") };
+        match &m.insts[i as usize].op {
+            Op::Bin(Bin::Add, x, y) => {
+                let (sum, carry) = value(m, inputs, *x).overflowing_add(value(m, inputs, *y));
+                assert!(!carry, "the sum wraps");
+                sum
+            }
+            Op::Call(_, args) if m.int_value(args[0]) == Some(40) => {
+                value(m, inputs, args[1]).min(value(m, inputs, args[2]))
+            }
+            op => panic!("{op:?}"),
+        }
+    }
+
+    let reach = CONSTANTS_REACH as u32;
+    let mut offsets = vec![0, 1, 4, 0x1_0000, reach, 0x8000_0000, 0x8000_ffff, u32::MAX, u32::MAX - 3];
+    for edge in [0x7fff_ffc0u32, u32::MAX - reach, u32::MAX - 12] {
+        offsets.extend((0..8).map(|d| edge.wrapping_add(d).wrapping_sub(4)));
+    }
+    for (shift_max, shifts) in [(12, vec![0, 4, 8, 12]), (reach, vec![0, 16, 0xffc0, 0x4000_0000, reach - 16, reach])] {
+        let mut s = Shader::new(false);
+        let b = s.entry;
+        let i32t = s.t.i32;
+        let [off, shift] = [0, 1].map(|k| {
+            let k = s.m.i32(k);
+            s.op(b, "threadId.i32", Attr::ReadNone, i32t, 93, &[k])
+        });
+        let sum = s.shifted_offset(b, off, shift, shift_max);
+        let most = s.m.i32(0x7fff_ffc0);
+        let address = s.op(b, "binary.i32", Attr::ReadNone, i32t, 40, &[sum, most]);
+        for &o in &offsets {
+            for &d in &shifts {
+                let (plain, carry) = o.overflowing_add(d);
+                let want = if carry { o } else { plain }.min(0x7fff_ffc0);
+                assert_eq!(value(&s.m, &[(off, o), (shift, d)], address), want, "{o:#x} + {d:#x}");
+            }
+        }
+    }
+}

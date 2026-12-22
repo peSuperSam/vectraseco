@@ -2,7 +2,7 @@
 //! the `dx.op` declarations it calls, its signatures and bound resources,
 //! and the metadata and container that wrap it up (SM 6.6, validator 1.6).
 
-use super::bitcode::{Attr, Md, Module, Ty, V};
+use super::bitcode::{Attr, Bin, Md, Module, Ty, V};
 use super::container::{self, Binding, Psv, SigElement};
 
 #[cfg(test)]
@@ -127,6 +127,10 @@ pub const BYTES_IN_HEAP: u32 = CONSTANTS_IN_HEAP;
 /// names an offset in 28 bits of 16 bytes ([`CONSTANTS_IN_HEAP`]), and the
 /// translation keeps the byte offset of every raw load below 2^31 - 64.
 pub const CONSTANTS_REACH: u64 = 0x7fff_0000;
+
+/// The most a raw access's byte offset may be (`Shader::op_inner`): past
+/// every host buffer, and below 2 GiB with the bytes of one access.
+pub(super) const RAW_OFFSET_MAX: u32 = 0x7fff_ffc0;
 
 /// The view-heap slot of the raw view of the title memory the card reads
 /// in place (the title's graphics heap), which a table's constants are
@@ -554,6 +558,27 @@ impl Shader {
         )
     }
 
+    /// The byte offset `off` through a raw view that begins `shift` bytes
+    /// early (bounded by `shift_max`): `off + shift`, with an `off` past
+    /// [`RAW_OFFSET_MAX`] taken down to it first, so that the sum cannot
+    /// pass 2^32. The clamp of the access itself ([`Self::op_inner`]) makes
+    /// [`RAW_OFFSET_MAX`] of every such sum, as it would of `off`.
+    /// A minimum and a sum stay on the host's scalar unit; its compiler
+    /// makes a sum tested for its carry a vector one (gfx1200), with a
+    /// `v_readfirstlane_b32` back for each scalar read.
+    pub(super) fn shifted_offset(&mut self, block: usize, off: V, shift: V, shift_max: u32) -> V {
+        const { assert!(CONSTANTS_REACH <= (u32::MAX - RAW_OFFSET_MAX) as u64) }
+        // `off <= u32::MAX - shift_max` guarantees `off + shift <= u32::MAX`
+        // (cannot wrap 32 bits).
+        let off = if self.m.known_u32_max(off, 12) <= u32::MAX - shift_max {
+            off
+        } else {
+            let last = self.m.i32(RAW_OFFSET_MAX);
+            self.op(block, "binary.i32", Attr::ReadNone, self.t.i32, 40, &[off, last])
+        };
+        self.m.bin(block, Bin::Add, off, shift)
+    }
+
     fn op_inner(
         &mut self,
         block: usize,
@@ -585,7 +610,7 @@ impl Shader {
             // the first coordinate.
             139 | 140 | 68 | 69 | 79 | 78 if clamp_offset => {
                 let at = if opcode == 78 { 2 } else { 1 };
-                let most = if matches!(opcode, 68 | 69) { 0x07ff_ffff } else { 0x7fff_ffc0 };
+                let most = if matches!(opcode, 68 | 69) { 0x07ff_ffff } else { RAW_OFFSET_MAX };
                 let i32t = self.t.i32;
                 if args.len() > at && self.m.type_of(args[at]) == i32t {
                     let last = self.m.i32(most);
