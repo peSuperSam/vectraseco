@@ -329,11 +329,11 @@ impl Module {
         let Some(depth) = depth.checked_sub(1) else {
             return FloatNonNeg::default();
         };
-        memo.prove(i, |memo| self.float_nonneg_inst(i, depth, memo))
+        memo.prove(i, |memo| self.float_nonneg_inst(i, |x| self.float_nonneg_rec(x, depth, memo)))
     }
 
-    fn float_nonneg_inst(&self, i: u32, depth: u32, memo: &mut ProofMemo<FloatNonNeg, 64>) -> FloatNonNeg {
-        let mut info = |x: V| self.float_nonneg_rec(x, depth, memo);
+    /// The facts of `i` from those `info` gives for its operands.
+    pub(super) fn float_nonneg_inst(&self, i: u32, mut info: impl FnMut(V) -> FloatNonNeg) -> FloatNonNeg {
         // Derived arithmetic caps below 2^126 to rule out overflow into `±Inf`.
         let held = |e: f32| (e < 126.0).then_some(e);
         match &self.insts[i as usize].op {

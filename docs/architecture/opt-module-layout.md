@@ -9,6 +9,7 @@
 | `opt.rs` | The pass flags (`DEAD`..`ALL`), `Tree` / `dominates`, `Facts`, `mask`, `signed`, `resolve`, `map_operands`, `Effect` / `effect`, `may_end_lane`, and the `impl Module` core: `optimise`, `effects`, `reached`, `dominator_tree`; plus every `mod` line and the `use` lines that bring the siblings' names back into scope. ~469 lines |
 | `opt/guarded_facts.rs` | Monotone guarded-demand `select` / `and` simplification (`GUARDED`); predates this split |
 | `opt/simplify.rs` | `FloatNonNeg`, `ProofMemo`, `canonical_cmp`, `opposite`, `learn`, the float non-negativity proofs, the bitcast folds, `int_k` / `k`, `umin_args`, `is_undef`, `is_i1_not` and `simplify` (`FOLD`, `FACTS`). ~1,438 lines |
+| `opt/zero_sign.rs` | `Module::drop_legacy_guards`: the zero tests of `v_mul_legacy_f32` that stand only for the sign of a zero no effect can tell, with the module-wide float facts and the backward walk it needs (`FOLD`; once, when the rounds have settled) |
 | `opt/gvn.rs` | `UNIFORM_INDEX` / `NON_UNIFORM_INDEX`, `InstSet` and its key hashing, `heap_index_kinds` and `merge` (the CSE walk over the dominator tree). ~676 lines |
 | `opt/hoist_licm.rs` | `HandleSig`, `NaturalLoop`, `LICM_CHEAP`, `is_speculatable_pure_call`, `class`, `hoist_handles`, `natural_loops`, `split_preheader`, `licm` (`HOIST`, `LICM`). ~941 lines |
 | `opt/loads.rs` | `FixedFuncs`, `CoalesceHandle`, `stores_to_buffers`, `fixed_funcs`, `fixed_read`, `raw_buf_load_info`, `raw_load_mask`, `coalesce_handle_kind`, `decompose_raw_offset`, `coalesce_raw_loads` (`FIXED`, `LOADS`). ~461 lines |

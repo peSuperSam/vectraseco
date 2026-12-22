@@ -7248,3 +7248,544 @@ mod hot_path_tests {
         assert_eq!([bit(&facts, pick), bit(&facts, c), bit(&facts, f)], [2, 1, 2]);
     }
 }
+
+/// `drop_legacy_guards` (`opt/zero_sign.rs`).
+#[cfg(test)]
+mod zero_sign_tests {
+    use super::*;
+
+    /// How the host may differ and still be right: subnormals flushed or not,
+    /// and which zero `FMax` / `FMin` give for two zeros of unlike signs.
+    #[derive(Clone, Copy, Debug)]
+    struct Host {
+        flush: bool,
+        first_on_tie: bool,
+    }
+
+    const HOSTS: [Host; 4] = [
+        Host { flush: false, first_on_tie: false },
+        Host { flush: false, first_on_tie: true },
+        Host { flush: true, first_on_tie: false },
+        Host { flush: true, first_on_tie: true },
+    ];
+
+    const EDGES: [u32; 16] = [
+        0x0000_0000, 0x8000_0000, 0x3f80_0000, 0xbf80_0000, 0x3f00_0000, 0xc040_0000, 0x0080_0000, 0x8080_0000,
+        0x0000_0001, 0x8000_0001, 0x7f7f_ffff, 0xff7f_ffff, 0x7f80_0000, 0xff80_0000, 0x7fc0_0000, 0x1e3c_e508,
+    ];
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 24) as usize % n
+        }
+    }
+
+    /// A module of float code in one or several blocks, over [`Kit`].
+    struct Maker {
+        k: Kit,
+        unary: V,
+        binary: V,
+        tertiary: V,
+    }
+
+    impl Maker {
+        fn new() -> Self {
+            let mut k = kit();
+            let (i32t, f32t) = (k.m.int(32), k.m.float());
+            let mut f = |name: &str, args: usize| {
+                let mut types = vec![i32t];
+                types.resize(1 + args, f32t);
+                let ty = k.m.func_ty(f32t, types);
+                k.m.ptr(ty);
+                k.m.function(name, ty, Some(Attr::ReadNone), false)
+            };
+            let unary = f("dx.op.unary.f32", 1);
+            let binary = f("dx.op.binary.f32", 2);
+            let tertiary = f("dx.op.tertiary.f32", 3);
+            Self { k, unary, binary, tertiary }
+        }
+
+        fn input_bits(&mut self, slot: u32) -> V {
+            let (at, zero) = (self.k.m.i32(slot), self.k.m.i32(0));
+            self.k.m.call(self.k.b, self.k.reads, vec![at, zero])
+        }
+
+        fn input(&mut self, slot: u32) -> V {
+            let bits = self.input_bits(slot);
+            let ty = self.k.m.float();
+            self.k.m.cast(self.k.b, Cast::Bitcast, bits, ty)
+        }
+
+        fn constant(&mut self, x: f32) -> V {
+            self.k.m.f32(x.to_bits())
+        }
+
+        fn unary(&mut self, code: u32, x: V) -> V {
+            let code = self.k.m.i32(code);
+            self.k.m.call(self.k.b, self.unary, vec![code, x])
+        }
+
+        fn binary(&mut self, code: u32, x: V, y: V) -> V {
+            let code = self.k.m.i32(code);
+            self.k.m.call(self.k.b, self.binary, vec![code, x, y])
+        }
+
+        fn mad(&mut self, x: V, y: V, z: V) -> V {
+            let code = self.k.m.i32(46);
+            self.k.m.call(self.k.b, self.tertiary, vec![code, x, y, z])
+        }
+
+        fn legacy(&mut self, x: V, y: V) -> V {
+            let b = self.k.b;
+            let zero = self.constant(0.0);
+            let product = self.k.m.bin(b, Bin::Mul, x, y);
+            let xz = self.k.m.cmp(b, pred::OEQ, x, zero);
+            let yz = self.k.m.cmp(b, pred::OEQ, y, zero);
+            let either = self.k.m.bin(b, Bin::Or, xz, yz);
+            self.k.m.select(b, either, zero, product)
+        }
+
+        fn phi(&mut self, block: usize, edges: Vec<(V, usize)>) -> V {
+            let ty = self.k.m.float();
+            let phi = self.k.m.phi(block, ty);
+            let V::Inst(i) = phi else { unreachable!() };
+            self.k.m.insts[i as usize].op = Op::Phi(edges);
+            phi
+        }
+
+        fn store_bits(&mut self, slot: u32, bits: V) {
+            let at = self.k.m.i32(slot);
+            self.k.m.call(self.k.b, self.k.writes, vec![at, bits]);
+        }
+
+        fn store(&mut self, slot: u32, x: V) {
+            let ty = self.k.m.int(32);
+            let bits = self.k.m.cast(self.k.b, Cast::Bitcast, x, ty);
+            self.store_bits(slot, bits);
+        }
+
+        fn store_compare(&mut self, slot: u32, x: V, y: V) {
+            let ty = self.k.m.int(32);
+            let less = self.k.m.cmp(self.k.b, pred::OLT, x, y);
+            let bits = self.k.m.cast(self.k.b, Cast::ZExt, less, ty);
+            self.store_bits(slot, bits);
+        }
+
+        fn finish(mut self) -> Module {
+            self.k.m.terminate(self.k.b, Term::Ret);
+            self.k.m
+        }
+    }
+
+    fn selects_and_zero_tests(m: &Module) -> (usize, usize) {
+        let count = |f: fn(&Op) -> bool| {
+            m.blocks.iter().flat_map(|b| &b.body).filter(|&&i| f(&m.insts[i as usize].op)).count()
+        };
+        (count(|op| matches!(op, Op::Select(..))), count(|op| matches!(op, Op::Cmp(pred::OEQ, ..))))
+    }
+
+    /// What `m` stores for `inputs`, every NaN as one.
+    fn evaluate(m: &Module, inputs: &[u32], host: Host) -> Vec<(u32, u32)> {
+        let flushed = |x: f32| if host.flush && x.is_subnormal() { 0.0_f32.copysign(x) } else { x };
+        let one_nan = |x: f32| if x.is_nan() { 0x7fc0_0000 } else { x.to_bits() };
+        let mut values = vec![0u32; m.insts.len()];
+        let mut stored = Vec::new();
+        let (mut before, mut at) = (usize::MAX, 0usize);
+        for _ in 0..64 {
+            let get = |values: &[u32], v: V| match v {
+                V::Inst(i) => values[i as usize],
+                _ => m.float_k(v).map(f32::to_bits).or(m.int_value(v).map(|x| x as u32)).expect("a constant"),
+            };
+            let joined: Vec<(u32, u32)> = m.blocks[at]
+                .phis
+                .iter()
+                .map(|&p| {
+                    let Op::Phi(incoming) = &m.insts[p as usize].op else { unreachable!() };
+                    let from = incoming.iter().find(|x| x.1 == before).expect("an edge");
+                    (p, get(&values, from.0))
+                })
+                .collect();
+            joined.into_iter().for_each(|(p, x)| values[p as usize] = x);
+            for &i in &m.blocks[at].body {
+                let inst = &m.insts[i as usize];
+                let float = m.types[inst.ty.0 as usize] == TypeDef::Float;
+                let bits = |v: V| get(&values, v);
+                let real = |v: V| flushed(f32::from_bits(get(&values, v)));
+                values[i as usize] = match &inst.op {
+                    Op::Bin(op, x, y) if float => {
+                        let (x, y) = (real(*x), real(*y));
+                        one_nan(flushed(match op {
+                            Bin::Add => x + y,
+                            Bin::Sub => x - y,
+                            Bin::Mul => x * y,
+                            Bin::SDiv => x / y,
+                            _ => panic!("{op:?}"),
+                        }))
+                    }
+                    Op::Bin(op, x, y) => match op {
+                        Bin::And => bits(*x) & bits(*y),
+                        Bin::Or => bits(*x) | bits(*y),
+                        Bin::Xor => bits(*x) ^ bits(*y),
+                        _ => panic!("{op:?}"),
+                    },
+                    Op::Cmp(p, x, y) if m.types[m.type_of(*x).0 as usize] == TypeDef::Float => {
+                        u32::from(eval_float_cmp(*p, real(*x).to_bits(), real(*y).to_bits()))
+                    }
+                    Op::Cmp(p, x, y) => u32::from(eval_int_cmp(*p, bits(*x), bits(*y))),
+                    Op::Select(c, x, y) => bits(if bits(*c) & 1 != 0 { *x } else { *y }),
+                    Op::Cast(cast, x) => match cast {
+                        Cast::Bitcast | Cast::ZExt => bits(*x),
+                        Cast::UiToFp => (bits(*x) as f32).to_bits(),
+                        Cast::SiToFp => (bits(*x) as i32 as f32).to_bits(),
+                        Cast::FpToSi => real(*x) as i32 as u32,
+                        _ => panic!("{cast:?}"),
+                    },
+                    Op::Call(f, args) => match m.funcs[*f as usize].name.as_str() {
+                        "dx.op.bufferLoad.i32" => inputs[bits(args[0]) as usize],
+                        "dx.op.bufferStore.i32" => {
+                            stored.push((bits(args[0]), bits(args[1])));
+                            0
+                        }
+                        "dx.op.unary.f32" => {
+                            let x = real(args[1]);
+                            one_nan(flushed(match bits(args[0]) {
+                                6 => x.abs(),
+                                7 if x.is_nan() => 0.0,
+                                7 if x == 0.0 => x,
+                                7 => x.clamp(0.0, 1.0),
+                                12 => x.cos(),
+                                13 => x.sin(),
+                                21 => x.exp2(),
+                                22 => x - x.floor(),
+                                23 => x.log2(),
+                                24 => x.sqrt(),
+                                25 => 1.0 / x.sqrt(),
+                                26 => x.round_ties_even(),
+                                27 => x.floor(),
+                                28 => x.ceil(),
+                                29 => x.trunc(),
+                                code => panic!("{code}"),
+                            }))
+                        }
+                        "dx.op.binary.f32" => {
+                            let (x, y) = (real(args[1]), real(args[2]));
+                            let greater = bits(args[0]) == 35;
+                            one_nan(if x.is_nan() {
+                                y
+                            } else if y.is_nan() {
+                                x
+                            } else if x == y {
+                                if host.first_on_tie { x } else { y }
+                            } else if (x > y) == greater {
+                                x
+                            } else {
+                                y
+                            })
+                        }
+                        "dx.op.tertiary.f32" => {
+                            let product = flushed(real(args[1]) * real(args[2]));
+                            one_nan(flushed(product + real(args[3])))
+                        }
+                        name => panic!("{name}"),
+                    },
+                    op => panic!("{op:?}"),
+                };
+            }
+            let next = match m.blocks[at].term.expect("an end") {
+                Term::Ret => return stored,
+                Term::Br(to) => to,
+                Term::CondBr(c, yes, no) => {
+                    if get(&values, c) & 1 != 0 {
+                        yes
+                    } else {
+                        no
+                    }
+                }
+            };
+            (before, at) = (at, next);
+        }
+        panic!("no end");
+    }
+
+    /// One float of `pool`, or a constant.
+    fn pick(k: &mut Maker, rng: &mut Rng, pool: &[V]) -> V {
+        const CONSTANTS: [f32; 9] = [0.0, -0.0, 1.0, -2.0, 0.5, 1e-5, 1e30, f32::MIN_POSITIVE, f32::INFINITY];
+        if rng.below(5) == 0 {
+            k.constant(CONSTANTS[rng.below(CONSTANTS.len())])
+        } else {
+            pool[rng.below(pool.len())]
+        }
+    }
+
+    fn step(k: &mut Maker, rng: &mut Rng, pool: &mut Vec<V>) {
+        let (x, y, z) = (pick(k, rng, pool), pick(k, rng, pool), pick(k, rng, pool));
+        let b = k.k.b;
+        let made = match rng.below(20) {
+            0..=6 => k.legacy(x, y),
+            7 | 8 => k.k.m.bin(b, Bin::Add, x, y),
+            9 => k.k.m.bin(b, Bin::Sub, x, y),
+            10 => k.k.m.bin(b, Bin::Mul, x, y),
+            11 => k.k.m.bin(b, Bin::SDiv, x, y),
+            12 | 13 => {
+                const CODES: [u32; 15] = [6, 7, 7, 7, 12, 13, 21, 22, 23, 24, 25, 26, 27, 28, 29];
+                k.unary(CODES[rng.below(CODES.len())], x)
+            }
+            14 => {
+                let least = k.constant(1e-5);
+                k.binary(35, x, least)
+            }
+            15 => k.binary(35 + rng.below(2) as u32, x, y),
+            16 => {
+                let c = k.k.m.cmp(b, pred::OLT, x, y);
+                k.k.m.select(b, c, y, z)
+            }
+            17 => {
+                let (i32t, f32t) = (k.k.m.int(32), k.k.m.float());
+                let bits = k.k.m.cast(b, Cast::Bitcast, x, i32t);
+                let magnitude = k.k.m.i32(0x7fff_ffff);
+                let bits = k.k.m.bin(b, Bin::And, bits, magnitude);
+                k.k.m.cast(b, Cast::Bitcast, bits, f32t)
+            }
+            _ => k.mad(x, y, z),
+        };
+        pool.push(made);
+    }
+
+    /// Straight code, a branch that joins, or a loop of three rounds.
+    fn random_module(seed: u64) -> Module {
+        let rng = &mut Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let mut k = Maker::new();
+        let mut pool = vec![k.input(0), k.input(1), k.input(2)];
+        let whole = k.input_bits(3);
+        let f32t = k.k.m.float();
+        pool.push(k.k.m.cast(k.k.b, Cast::UiToFp, whole, f32t));
+        pool.push(k.k.m.cast(k.k.b, Cast::SiToFp, whole, f32t));
+        let near = k.unary(7, pool[0]);
+        pool.push(near);
+        for _ in 0..rng.below(6) {
+            step(&mut k, rng, &mut pool);
+        }
+        match rng.below(3) {
+            0 => {}
+            1 => {
+                let (x, y) = (pick(&mut k, rng, &pool), pick(&mut k, rng, &pool));
+                let c = k.k.m.cmp(k.k.b, pred::OLT, x, y);
+                let (yes, no, join) = (k.k.m.new_block(), k.k.m.new_block(), k.k.m.new_block());
+                k.k.m.terminate(k.k.b, Term::CondBr(c, yes, no));
+                let mut incoming = Vec::new();
+                for side in [yes, no] {
+                    k.k.b = side;
+                    let mut inside = pool.clone();
+                    for _ in 0..1 + rng.below(3) {
+                        step(&mut k, rng, &mut inside);
+                    }
+                    incoming.push((*inside.last().unwrap(), side));
+                    k.k.m.terminate(side, Term::Br(join));
+                }
+                k.k.b = join;
+                pool.push(k.phi(join, incoming));
+            }
+            _ => {
+                let (from, head, after) = (k.k.b, k.k.m.new_block(), k.k.m.new_block());
+                let start = pick(&mut k, rng, &pool);
+                let (zero, one, three) = (k.constant(0.0), k.constant(1.0), k.constant(3.0));
+                k.k.m.terminate(from, Term::Br(head));
+                k.k.b = head;
+                let round = k.phi(head, vec![(zero, from)]);
+                let sum = k.phi(head, vec![(start, from)]);
+                let mut inside = pool.clone();
+                inside.push(sum);
+                for _ in 0..1 + rng.below(3) {
+                    step(&mut k, rng, &mut inside);
+                }
+                let next = k.k.m.bin(head, Bin::Add, round, one);
+                for (phi, value) in [(round, next), (sum, *inside.last().unwrap())] {
+                    let V::Inst(i) = phi else { unreachable!() };
+                    let Op::Phi(incoming) = &mut k.k.m.insts[i as usize].op else { unreachable!() };
+                    incoming.push((value, head));
+                }
+                let more = k.k.m.cmp(head, pred::OLT, next, three);
+                k.k.m.terminate(head, Term::CondBr(more, head, after));
+                k.k.b = after;
+                pool.push(*inside.last().unwrap());
+            }
+        }
+        for _ in 0..1 + rng.below(6) {
+            step(&mut k, rng, &mut pool);
+        }
+        let (last, other) = (*pool.last().unwrap(), pick(&mut k, rng, &pool));
+        match rng.below(4) {
+            0 => k.store(0, last),
+            1 => k.store_compare(0, last, other),
+            2 => {
+                let i32t = k.k.m.int(32);
+                let whole = k.k.m.cast(k.k.b, Cast::FpToSi, last, i32t);
+                k.store_bits(0, whole);
+            }
+            _ => {
+                let size = k.unary(6, last);
+                k.store(0, size);
+            }
+        }
+        k.finish()
+    }
+
+    /// The bits stored are the same with and without the guards, for the
+    /// edge values of `f32`, whichever way the host treats subnormals and ties.
+    #[test]
+    fn dropped_guards_change_no_stored_bit() {
+        let (mut dropped, mut kept) = (0, 0);
+        for seed in 1..=4000u64 {
+            let mut m = random_module(seed);
+            let plain = random_module(seed);
+            // A few rounds of the other passes first, as in `optimise`.
+            m.optimise(DEAD);
+            let before = selects_and_zero_tests(&m);
+            if !m.drop_legacy_guards() {
+                kept += 1;
+                continue;
+            }
+            m.optimise(DEAD);
+            let after = selects_and_zero_tests(&m);
+            assert!(after.1 <= before.1);
+            dropped += 1;
+            let rng = &mut Rng(seed | 1 << 40);
+            for round in 0..48 {
+                let mut inputs = [0u32; 4];
+                for x in &mut inputs {
+                    *x = EDGES[rng.below(EDGES.len())];
+                }
+                if round % 4 == 0 {
+                    inputs[3] = rng.below(5) as u32;
+                }
+                for host in HOSTS {
+                    assert_eq!(
+                        evaluate(&m, &inputs, host),
+                        evaluate(&plain, &inputs, host),
+                        "seed {seed}, inputs {inputs:x?}, {host:?}"
+                    );
+                }
+            }
+        }
+        assert!(dropped > 400 && kept > 400, "dropped in {dropped}, kept in {kept}");
+    }
+
+    /// The whole of `optimise` on the same modules.
+    #[test]
+    fn optimised_modules_store_the_same_bits() {
+        for seed in 5001..=6500u64 {
+            let mut m = random_module(seed);
+            let plain = random_module(seed);
+            m.optimise(DEAD | FOLD | REUSE | FACTS);
+            let rng = &mut Rng(seed | 1 << 40);
+            for _ in 0..24 {
+                let inputs = [(); 4].map(|()| EDGES[rng.below(EDGES.len())]);
+                for host in HOSTS {
+                    assert_eq!(
+                        evaluate(&m, &inputs, host),
+                        evaluate(&plain, &inputs, host),
+                        "seed {seed}, inputs {inputs:x?}, {host:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// (selects, zero tests) left of one legacy multiply read by `sink`.
+    fn left(
+        factors: impl FnOnce(&mut Maker) -> (V, V),
+        sink: impl FnOnce(&mut Maker, V),
+    ) -> (usize, usize) {
+        let mut k = Maker::new();
+        let (x, y) = factors(&mut k);
+        let product = k.legacy(x, y);
+        sink(&mut k, product);
+        let mut m = k.finish();
+        m.optimise(FOLD | DEAD);
+        selects_and_zero_tests(&m)
+    }
+
+    fn two_finite(k: &mut Maker) -> (V, V) {
+        let (x, y) = (k.input(0), k.input(1));
+        (k.unary(7, x), k.unary(7, y))
+    }
+
+    #[test]
+    fn a_guard_stays_where_the_sign_of_its_zero_is_seen() {
+        assert_eq!(left(two_finite, |k, p| k.store(0, p)), (1, 2), "stored bits");
+        let inverse = |k: &mut Maker, p: V| {
+            let one = k.constant(1.0);
+            let q = k.k.m.bin(k.k.b, Bin::SDiv, one, p);
+            k.store(0, q);
+        };
+        assert_eq!(left(two_finite, inverse), (1, 2), "1 / -0 is -inf");
+        let root = |k: &mut Maker, p: V| {
+            let q = k.unary(25, p);
+            k.store_compare(0, q, p);
+        };
+        assert_eq!(left(two_finite, root), (1, 2), "rsqrt(-0) is -inf");
+        let unknown_sum = |k: &mut Maker, p: V| {
+            let x = k.input(2);
+            let q = k.k.m.bin(k.k.b, Bin::Add, p, x);
+            k.store(0, q);
+        };
+        assert_eq!(left(two_finite, unknown_sum), (1, 2), "-0 + -0 is -0");
+    }
+
+    #[test]
+    fn a_guard_goes_where_either_zero_gives_the_same() {
+        let compared = |k: &mut Maker, p: V| {
+            let x = k.input(2);
+            k.store_compare(0, p, x);
+        };
+        assert_eq!(left(two_finite, compared), (0, 0), "a comparison");
+        let offset = |k: &mut Maker, p: V| {
+            let x = k.constant(-0.25);
+            let q = k.k.m.bin(k.k.b, Bin::Add, p, x);
+            k.store(0, q);
+        };
+        assert_eq!(left(two_finite, offset), (0, 0), "a sum with a nonzero constant");
+        let size = |k: &mut Maker, p: V| {
+            let q = k.unary(6, p);
+            k.store(0, q);
+        };
+        assert_eq!(left(two_finite, size), (0, 0), "a magnitude");
+        let clear = |k: &mut Maker, p: V| {
+            let least = k.constant(1e-5);
+            let q = k.binary(35, p, least);
+            let q = k.unary(25, q);
+            k.store(0, q);
+        };
+        assert_eq!(left(two_finite, clear), (0, 0), "a root of what is kept above zero");
+    }
+
+    #[test]
+    fn the_test_that_stands_for_infinity_and_nan_stays() {
+        let compared = |k: &mut Maker, p: V| {
+            let x = k.input(2);
+            k.store_compare(0, p, x);
+        };
+        let one_unknown = |k: &mut Maker| {
+            let (x, y) = (k.input(0), k.input(1));
+            (k.unary(7, x), y)
+        };
+        assert_eq!(left(one_unknown, compared), (1, 1), "0 * inf is NaN");
+        let both_unknown = |k: &mut Maker| (k.input(0), k.input(1));
+        assert_eq!(left(both_unknown, compared), (1, 2));
+        // Finite factors whose own product overflowed.
+        let overflow = |k: &mut Maker| {
+            let (x, big) = (k.input_bits(0), k.constant(1e38));
+            let ty = k.k.m.float();
+            let x = k.k.m.cast(k.k.b, Cast::UiToFp, x, ty);
+            let x = k.k.m.bin(k.k.b, Bin::Mul, x, big);
+            let y = k.input(1);
+            (x, k.unary(7, y))
+        };
+        assert_eq!(left(overflow, compared), (1, 1), "an overflow is infinite");
+    }
+}

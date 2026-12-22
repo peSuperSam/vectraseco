@@ -41,7 +41,7 @@ Console DXBC Container (dxbc.rs / dxil.rs)
 | Bit | Pass | Role | Default |
 | --- | --- | --- | --- |
 | `1` | `DEAD` | Dead code, unused function, and unused table elimination (`drop_dead_insts`) | On |
-| `2` | `FOLD` | Integer constant folding, algebraic identities, `FloatNonNeg`/`ProofMemo` select folding, `prune`, `branch_on_plain_conditions`, `simplify_cfg` | On |
+| `2` | `FOLD` | Integer constant folding, algebraic identities, `FloatNonNeg`/`ProofMemo` select folding, legacy-multiply guards that only pick an unseen zero sign (`zero_sign.rs`), `prune`, `branch_on_plain_conditions`, `simplify_cfg` | On |
 | `4` | `REUSE` | Dominator-based CSE/GVN (`merge`) | On |
 | `8` | `FACTS` | Path-sensitive fact propagation from dominating branches | On |
 | `16` | `LOADS` | Intra-block load deduplication + `coalesce_raw_loads` | On |

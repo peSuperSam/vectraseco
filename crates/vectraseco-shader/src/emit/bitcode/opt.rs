@@ -65,6 +65,7 @@ mod gvn;
 mod hoist_licm;
 mod loads;
 mod simplify;
+mod zero_sign;
 
 #[cfg(test)]
 use gvn::{InstSet, Lookup, inst_key_eq, inst_key_hash};
@@ -285,6 +286,7 @@ impl Module {
             // moved out of a loop meets its copies before the loop.
             // Rebuild after pruning, CFG simplification or a new loop preheader.
             let mut tree = None;
+            let mut guards_asked = passes & FOLD == 0;
             for _ in 0..8 {
                 // Handles first: the copies lifted to one block are one
                 // value for this round's [`REUSE`].
@@ -346,7 +348,12 @@ impl Module {
                     }
                 }
                 if !changed {
-                    break;
+                    // Last, as each round proves more of the values; what it
+                    // leaves of the guards is cleaned up by one more round.
+                    if std::mem::replace(&mut guards_asked, true) || !self.drop_legacy_guards() {
+                        break;
+                    }
+                    dead_clean = false;
                 }
             }
         }
