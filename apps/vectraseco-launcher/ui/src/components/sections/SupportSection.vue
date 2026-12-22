@@ -77,6 +77,38 @@ const specs = computed(() => {
   ];
 });
 
+function formatModified(unixSec: number) {
+  if (!unixSec) return "";
+  return new Date(unixSec * 1000).toLocaleString(undefined, {
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+const isNvidia = computed(() =>
+  Boolean(state.value?.host.gpu && /nvidia|geforce|rtx|gtx/i.test(state.value.host.gpu)),
+);
+async function applyNvHeap() {
+  try {
+    await invoke("apply_nv_profile");
+  } catch (error) {
+    console.warn(error);
+  }
+}
+const cleaningLegacy = ref(false);
+async function cleanLegacyImages() {
+  cleaningLegacy.value = true;
+  try {
+    await invoke<number>("clean_legacy_images");
+    const next = await invoke("support_info");
+    support.value = next as typeof support.value;
+  } catch (error) {
+    console.warn(error);
+  } finally {
+    cleaningLegacy.value = false;
+  }
+}
 const progress = computed(() =>
   prewarmTotal.value ? Math.min(100, Math.round((prewarmDone.value / prewarmTotal.value) * 100)) : 0,
 );
@@ -114,9 +146,10 @@ const progress = computed(() =>
         <h2 class="text-[15px] font-semibold text-ivory">{{ t("support.backups") }}</h2>
         <p v-if="!support?.backups.length" class="mt-2 text-[12px] text-muted">{{ t("support.none") }}</p>
         <div class="mt-1 max-h-44 overflow-y-auto pr-1">
-        <p v-for="file in support?.backups" :key="file.name" class="mt-1 flex justify-between gap-2 text-[11px] tabular-nums text-secondary">
-          <span class="truncate">{{ file.name }}</span>
-          <span class="ml-auto shrink-0 text-muted">{{ formatBytes(file.bytes) }}</span>
+        <p v-for="file in support?.backups" :key="file.name" class="mt-1 flex items-center justify-between gap-2 text-[11px] tabular-nums text-secondary">
+          <span class="min-w-0 flex-1 truncate" :title="file.name">{{ file.name }}</span>
+          <span v-if="file.modified" class="shrink-0 text-[10px] text-muted">{{ formatModified(file.modified) }}</span>
+          <span class="shrink-0 text-muted">{{ formatBytes(file.bytes) }}</span>
           <button
             class="shrink-0"
             :class="asking === `restore ${file.name}` ? 'text-warn' : 'text-muted hover:text-ivory'"
@@ -209,6 +242,12 @@ const progress = computed(() =>
           </div>
         </div>
         <p v-if="dlssMsg" class="mt-2 text-[11px] text-secondary">{{ dlssMsg }}</p>
+        <div v-if="isNvidia" class="mt-3 border-t border-line/60 pt-2.5">
+          <button class="oly-btn !px-2.5 !py-1 !text-[11px]" @click="applyNvHeap">
+            <Icon name="gpu" :size="13" />
+            {{ t("support.applyNvProfile") }}
+          </button>
+        </div>
       </div>
     </div>
 
@@ -216,6 +255,18 @@ const progress = computed(() =>
       <span>{{ t("support.oldVersions") }} · {{ formatBytes(support.old_bytes) }}</span>
       <button class="oly-btn ml-auto" @click="confirmed('old', cleanOldVersions)" @blur="asking = ''">
         <Icon name="trash" :size="14" />{{ asking === "old" ? t("support.deleteConfirm") : t("support.cleanOld") }}
+      </button>
+    </div>
+
+    <div v-if="support?.legacy_images_bytes" class="oly-card flex items-center gap-3 px-4 py-3 text-[12px] text-secondary">
+      <span>{{ t("support.legacyImages") }} · {{ formatBytes(support.legacy_images_bytes) }}</span>
+      <button
+        class="oly-btn ml-auto"
+        :disabled="cleaningLegacy || busy || prewarming || playing"
+        @click="confirmed('legacy_images', cleanLegacyImages)"
+        @blur="asking = ''"
+      >
+        <Icon name="trash" :size="14" />{{ asking === "legacy_images" ? t("support.deleteConfirm") : t("support.cleanOld") }}
       </button>
     </div>
 

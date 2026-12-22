@@ -29,6 +29,8 @@ pub struct SupportInfo {
     pub checks: Vec<Check>,
     /// What [`clean_old_versions`] would free.
     pub old_bytes: u64,
+    /// What [`clean_legacy_images`] would free (`cache/images/larp-image-*.dll`).
+    pub legacy_images_bytes: u64,
 }
 
 pub fn info(root: &Path) -> SupportInfo {
@@ -39,6 +41,10 @@ pub fn info(root: &Path) -> SupportInfo {
         logs: newest(&root.join("logs"), ".log", 5),
         backups: newest(&root.join("backups"), ".zip", 50),
         old_bytes: old_versions(root).iter().map(|dir| removable_bytes(dir)).sum(),
+        legacy_images_bytes: legacy_images(root)
+            .iter()
+            .filter_map(|p| std::fs::metadata(p).ok().map(|m| m.len()))
+            .sum(),
         checks: vec![
             Check {
                 id: "runtime",
@@ -223,6 +229,33 @@ pub fn clean_old_versions(root: &Path) -> Result<()> {
         let _ = std::fs::remove_dir(&dir);
     }
     Ok(())
+}
+
+/// Legacy translated-image DLLs left behind after renaming to `vectraseco-image-*.dll`.
+fn legacy_images(root: &Path) -> Vec<std::path::PathBuf> {
+    let dir = root.join("cache").join("images");
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            let lower = name.to_ascii_lowercase();
+            (lower.starts_with("larp-image-") && lower.ends_with(".dll"))
+                .then(|| e.path())
+        })
+        .collect()
+}
+
+pub fn clean_legacy_images(root: &Path) -> Result<u64> {
+    let mut freed = 0u64;
+    for path in legacy_images(root) {
+        let len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        std::fs::remove_file(&path).with_context(|| "file_in_use")?;
+        freed += len;
+    }
+    Ok(freed)
 }
 
 /// Adds the settings files and this PC's description to the runtime's log zip.

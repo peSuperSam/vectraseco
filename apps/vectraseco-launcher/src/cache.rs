@@ -417,6 +417,66 @@ fn directory_bytes(path: &Path) -> Result<u64> {
     Ok(total)
 }
 
+/// Whether `url` is a web address to hand to the browser: `http` or `https`,
+/// with no space, control character or quote in it.
+pub(crate) fn is_web_url(url: &str) -> bool {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"));
+    rest.is_some_and(|rest| {
+        !rest.is_empty() && !url.contains(|c: char| c.is_whitespace() || c.is_control() || c == '"')
+    })
+}
+
+/// Opens a file or a web address with its default program. Never through
+/// `cmd /C start`: there an `&` in `target` begins another command.
+#[cfg(windows)]
+pub(crate) fn shell_open(target: &str) -> Result<()> {
+    use windows_sys::Win32::System::Com::{
+        COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+    };
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let wide: Vec<u16> = target.encode_utf16().chain([0]).collect();
+    // A thread of its own: shell handlers want COM, in this mode.
+    let code = std::thread::spawn(move || {
+        // SAFETY: `wide` ends in 0 and outlives the call; COM is left only
+        // if it was entered.
+        unsafe {
+            let com = CoInitializeEx(
+                std::ptr::null(),
+                (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
+            );
+            let code = ShellExecuteW(
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                wide.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            ) as isize;
+            if com >= 0 {
+                CoUninitialize();
+            }
+            code
+        }
+    })
+    .join()
+    .map_err(|_| anyhow::anyhow!("open_failed"))?;
+    // Up to 32 is an error code.
+    if code <= 32 {
+        bail!("open_failed:{code}");
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub(crate) fn shell_open(target: &str) -> Result<()> {
+    drop(Command::new("xdg-open").arg(target).spawn()?);
+    Ok(())
+}
+
 pub(crate) fn open_shell(path: &Path) -> Result<()> {
     #[cfg(windows)]
     {
@@ -431,12 +491,7 @@ pub(crate) fn open_shell(path: &Path) -> Result<()> {
         let text = path
             .to_str()
             .context("o caminho não é UTF-8 e não pode ser aberto")?;
-        let child = Command::new("cmd")
-            .args(["/C", "start", "", text])
-            .spawn()
-            .with_context(|| format!("não foi possível abrir {}", path.display()))?;
-        drop(child);
-        Ok(())
+        shell_open(text).with_context(|| format!("não foi possível abrir {}", path.display()))
     }
     #[cfg(not(windows))]
     {
@@ -520,6 +575,24 @@ mod tests {
         assert!(
             validate_cache_target(&scratch.0, &scratch.0.join("nested").join("cache")).is_err()
         );
+    }
+
+    #[test]
+    fn only_web_addresses_go_to_the_browser() {
+        assert!(is_web_url("https://example.test/a?b=1&c=2#d"));
+        assert!(is_web_url("http://example.test"));
+        for bad in [
+            "",
+            "https://",
+            "file:///C:/Windows/System32/calc.exe",
+            "C:\\Windows\\System32\\calc.exe",
+            "javascript:alert(1)",
+            "https://example.test/ & calc",
+            "https://example.test/\"&calc",
+            "https://example.test/\ncalc",
+        ] {
+            assert!(!is_web_url(bad), "{bad:?}");
+        }
     }
 
     #[cfg(windows)]

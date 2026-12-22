@@ -9,6 +9,7 @@ const { reloadState } = injectLauncher();
 const names = ref<string[]>([]);
 const name = ref("");
 const asking = ref("");
+const confirmReset = ref(false);
 const message = ref("");
 
 async function run(command: string, args: Record<string, unknown>, done: string) {
@@ -36,6 +37,19 @@ function confirmed(key: string, action: () => unknown) {
   action();
 }
 
+function confirmedReset() {
+  if (!confirmReset.value) {
+    confirmReset.value = true;
+    return;
+  }
+  confirmReset.value = false;
+  void change("reset_config", {});
+}
+
+async function update(profile: string) {
+  await run("save_profile", { name: profile }, t("profiles.updated"));
+}
+
 async function save() {
   if (!name.value.trim()) return;
   await run("save_profile", { name: name.value }, t("profiles.saved"));
@@ -58,6 +72,7 @@ onMounted(async () => {
     <div v-for="profile in names" :key="profile" class="mt-2 flex items-center gap-2 text-[12px] text-secondary">
       <span class="min-w-0 flex-1 truncate">{{ profile }}</span>
       <button class="oly-btn" @click="change('apply_profile', { name: profile })">{{ t("profiles.use") }}</button>
+      <button class="oly-btn" @click="update(profile)">{{ t("profiles.update") }}</button>
       <button
         class="oly-btn"
         @click="confirmed(profile, () => run('delete_profile', { name: profile }, ''))"
@@ -76,8 +91,8 @@ onMounted(async () => {
         @keyup.enter="save"
       />
       <button class="oly-btn" :disabled="!name.trim()" @click="save">{{ t("profiles.save") }}</button>
-      <button class="oly-btn ml-auto" @click="confirmed(' reset', () => change('reset_config', {}))" @blur="asking = ''">
-        {{ asking === " reset" ? t("profiles.resetConfirm") : t("profiles.reset") }}
+      <button class="oly-btn ml-auto" @click="confirmedReset" @blur="confirmReset = false">
+        {{ confirmReset ? t("profiles.resetConfirm") : t("profiles.reset") }}
       </button>
     </div>
     <p v-if="message" class="mt-2 text-[11px] text-muted">{{ message }}</p>

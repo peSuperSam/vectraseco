@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted } from "vue";
+import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { background, loadBackground } from "./composables/useBackground";
 import { startGamepad } from "./composables/useGamepad";
 import { provide } from "vue";
@@ -23,10 +23,45 @@ import { exitCodeHex, type Section } from "./types";
 const launcher = useLauncher();
 provide(launcherKey, launcher);
 const {
-  state, splash, playing, confirmCache, busy, tour, section, crash, updateCode, updateLabel,
+  state, splash, playing, prewarming, confirmCache, busy, tour, section, crash, updateCode, updateLabel,
   splashLines, sections, statusText, crashHint, afterSplash, finishTour, clearCache, openPath,
   zipLogs, openLink, play, canPlay, newRelease, startError, start,
 } = launcher;
+
+const toastVisible = ref(false);
+const toastText = ref("");
+const crashCopied = ref(false);
+let toastTimer: number | null = null;
+watch(statusText, (msg) => {
+  if (!msg) return;
+  toastText.value = msg;
+  toastVisible.value = true;
+  if (toastTimer != null) window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => { toastVisible.value = false; }, 5000);
+});
+function hideToast() {
+  toastVisible.value = false;
+  if (toastTimer != null) {
+    window.clearTimeout(toastTimer);
+    toastTimer = null;
+  }
+}
+async function copyCrashSummary() {
+  if (!crash.value) return;
+  const text = [
+    `VectraSeco v${state.value?.version ?? "?"}`,
+    `Exit code: ${crash.value.exit_code} (${exitCodeHex(crash.value.exit_code)})`,
+    state.value?.host.gpu ? `GPU: ${state.value.host.gpu}` : "",
+    crashHint.value ? `Hint: ${crashHint.value}` : "",
+  ].filter(Boolean).join("\n");
+  try {
+    await navigator.clipboard.writeText(text);
+    crashCopied.value = true;
+    window.setTimeout(() => { crashCopied.value = false; }, 2000);
+  } catch (error) {
+    console.warn(error);
+  }
+}
 
 onMounted(loadBackground);
 // `openPath` waits for the state, which is what failed here.
@@ -142,11 +177,14 @@ const linkButton =
             </button>
           </nav>
           <span class="mt-auto" />
-          <p v-if="playing" class="mx-1 mb-1 flex items-center gap-2 rounded-lg border border-ok/25 bg-ok/10 px-2.5 py-1.5 text-[12px] font-medium text-ok">
+          <p v-if="prewarming" class="mx-1 mb-1 flex items-center gap-2 rounded-lg border border-warn/35 bg-warn/10 px-2.5 py-1.5 text-[12px] font-medium text-warn">
+            <span class="size-2 animate-pulse rounded-full bg-warn" />
+            {{ t("system.prewarming") }}
+          </p>
+          <p v-else-if="playing" class="mx-1 mb-1 flex items-center gap-2 rounded-lg border border-ok/25 bg-ok/10 px-2.5 py-1.5 text-[12px] font-medium text-ok">
             <span class="size-2 animate-pulse rounded-full bg-ok" />
             {{ t("footer.running") }}
           </p>
-          <p v-if="statusText" class="px-3 py-1 text-[11px] leading-4 text-secondary">{{ statusText }}</p>
           <button
             v-if="state.kofi_url"
             class="group mx-0.5 mb-1.5 flex items-center gap-2.5 rounded-xl border border-gold/30 bg-gradient-to-r from-[#ff5e9c]/15 via-[#ff9966]/10 to-[#ffd27d]/10 px-3 py-2 text-left transition-colors hover:border-gold/55 hover:from-[#ff5e9c]/25 hover:to-[#ffd27d]/18"
@@ -182,10 +220,11 @@ const linkButton =
               {{ t("crash.body", { code: String(crash.exit_code), hex: exitCodeHex(crash.exit_code) }) }}
             </p>
             <p v-if="crashHint" class="mt-2 text-[12px] leading-5 text-warn">{{ crashHint }}</p>
-            <div class="mt-3 flex gap-2">
+            <div class="mt-3 flex flex-wrap gap-2">
               <button class="oly-btn" :disabled="!canPlay" :title="t('home.safeHelp')" @click="play(true)">{{ t("home.safePlay") }}</button>
               <button class="oly-btn" @click="openPath('log')">{{ t("crash.openLog") }}</button>
               <button class="oly-btn" :disabled="busy" @click="zipLogs">{{ t("crash.zipLogs") }}</button>
+              <button class="oly-btn" @click="copyCrashSummary">{{ crashCopied ? t("support.copied") : t("crash.copySummary") }}</button>
               <button class="oly-btn" @click="crash = null">{{ t("crash.dismiss") }}</button>
             </div>
           </div>
@@ -213,5 +252,18 @@ const linkButton =
       @cancel="confirmCache = false"
       @confirm="clearCache"
     />
+    <Transition name="oly-page">
+      <div
+        v-if="toastVisible && toastText"
+        class="fixed bottom-4 right-5 z-50 flex max-w-sm items-center gap-2.5 rounded-xl border border-line bg-elevated/95 px-3.5 py-2.5 text-[12px] text-ivory shadow-xl backdrop-blur-md"
+        role="status"
+      >
+        <span class="size-1.5 shrink-0 rounded-full bg-gold" />
+        <span class="min-w-0 flex-1 leading-4">{{ toastText }}</span>
+        <button class="shrink-0 text-muted hover:text-ivory" @click="hideToast" :aria-label="t('header.close')">
+          <Icon name="close" :size="13" />
+        </button>
+      </div>
+    </Transition>
   </div>
 </template>

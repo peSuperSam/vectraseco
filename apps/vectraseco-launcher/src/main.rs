@@ -47,6 +47,8 @@ fn main() {
             commands::delete_backup,
             commands::restore_backup,
             commands::clean_old_versions,
+            commands::clean_legacy_images,
+            commands::open_external,
             commands::list_profiles,
             commands::save_profile,
             commands::apply_profile,

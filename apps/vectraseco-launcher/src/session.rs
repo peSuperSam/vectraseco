@@ -28,6 +28,8 @@ pub struct Session {
     pub cache_warm: bool,
     #[serde(default)]
     pub nvidia_heap_low: bool,
+    #[serde(default)]
+    pub build_dev: bool,
 }
 
 fn now() -> u64 {
@@ -138,6 +140,9 @@ fn fill_log_summary(path: &Path, session: &mut Session) {
         }
         if line.contains("shader heap: 512 MiB") {
             session.nvidia_heap_low = true;
+        }
+        if !session.build_dev && line.contains("a development build, not a release") {
+            session.build_dev = true;
         }
         if let Some(mb) = parse_after(&line, "the system's commit ") {
             peak_commit = peak_commit.max(mb as u64);

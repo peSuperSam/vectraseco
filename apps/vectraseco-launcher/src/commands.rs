@@ -308,6 +308,21 @@ pub fn clean_old_versions(state: tauri::State<'_, LauncherState>) -> Result<(), 
     crate::support::clean_old_versions(&state.root).map_err(|e| e.to_string())
 }
 
+#[tauri::command(async)]
+pub fn clean_legacy_images(state: tauri::State<'_, LauncherState>) -> Result<u64, String> {
+    let _working = work(&state)?;
+    idle(&state)?;
+    crate::support::clean_legacy_images(&state.root).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn open_external(url: String) -> Result<(), String> {
+    if !crate::cache::is_web_url(&url) {
+        return Err("invalid_url".to_owned());
+    }
+    crate::cache::shell_open(&url).map_err(|error| error.to_string())
+}
+
 #[tauri::command]
 pub fn list_profiles(state: tauri::State<'_, LauncherState>) -> Result<Vec<String>, String> {
     crate::profiles::names(&state.root).map_err(|e| e.to_string())
@@ -405,12 +420,7 @@ pub fn open_link(kind: String) -> Result<(), String> {
     let Some(url) = url else {
         return Err(missing.to_owned());
     };
-    let child = std::process::Command::new("cmd")
-        .args(["/C", "start", "", url])
-        .spawn()
-        .map_err(|error| error.to_string())?;
-    drop(child);
-    Ok(())
+    crate::cache::shell_open(url).map_err(|error| error.to_string())
 }
 
 #[tauri::command]

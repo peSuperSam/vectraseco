@@ -26,6 +26,7 @@ interface Session {
   commit_limit_mb?: number | null;
   cache_warm?: boolean;
   nvidia_heap_low?: boolean;
+  build_dev?: boolean;
 }
 const nvProfileSent = ref(false);
 async function fixNvHeap() {
@@ -110,10 +111,27 @@ const hwItems = computed(() => {
     { label: t("system.cache"), value: formatBytes(cache_bytes) },
   ];
 });
+const lowVramSeriesX = computed(() =>
+  Boolean(
+    state.value &&
+    state.value.host.vram_gb &&
+    state.value.host.vram_gb <= 8 &&
+    config.value?.profile === "SeriesX" &&
+    !playing.value,
+  ),
+);
 </script>
 
 <template>
   <section v-if="state" class="flex flex-col gap-4">
+    <div v-if="lowVramSeriesX" class="flex items-center gap-3 rounded-xl border border-warn/40 bg-warn/10 px-4 py-2.5">
+      <Icon name="alert" :size="16" class="shrink-0 text-warn" />
+      <p class="min-w-0 flex-1 text-[12.5px] text-ivory">{{ t("home.lowVramSeriesX", { vram: String(state.host.vram_gb) }) }}</p>
+      <button class="oly-btn !py-1 !text-[11.5px]" @click="choose('profile', 'SeriesS')">
+        {{ t("home.switchSeriesS") }}
+      </button>
+    </div>
+
     <div v-if="session?.nvidia_heap_low && !nvProfileSent && !playing" class="flex items-center gap-3 rounded-xl border border-warn/40 bg-warn/10 px-4 py-2.5">
       <Icon name="alert" :size="16" class="shrink-0 text-warn" />
       <p class="min-w-0 flex-1 text-[12.5px] text-ivory">{{ t("home.nvHeapLow") }}</p>
@@ -152,6 +170,13 @@ const hwItems = computed(() => {
           >
             <span class="size-1.5 rounded-full" :class="session.cache_warm ? 'bg-ok' : 'bg-warn'" />
             {{ session.cache_warm ? t("home.cacheWarm") : t("home.cacheCold") }}
+          </span>
+          <span
+            v-if="session.build_dev"
+            class="inline-flex items-center gap-1.5 rounded-full border border-warn/35 bg-warn/10 px-2.5 py-0.5 text-[11px] font-medium text-warn"
+            :title="t('home.devBuildHint')"
+          >
+            {{ t("home.devBuild") }}
           </span>
         </div>
 

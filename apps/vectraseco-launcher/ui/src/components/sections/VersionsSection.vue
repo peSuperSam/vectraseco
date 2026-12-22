@@ -38,6 +38,18 @@ function action(item: Release) {
     </div>
     <p v-if="releasesOffline" class="text-[12px] text-warn">{{ t("versions.offline") }}</p>
     <p v-if="updateError" class="text-[12px] text-bad">{{ updateError }}</p>
+    <div v-if="installing" class="oly-card flex flex-col gap-2 px-4 py-3">
+      <div class="flex items-center justify-between gap-2 text-[12px] text-ivory">
+        <span>{{ updateLabel }}</span>
+        <span class="text-[11px] text-muted">{{ t("versions.pleaseWait") }}</span>
+      </div>
+      <div class="oly-progress h-1">
+        <div
+          class="oly-progress-fill transition-all duration-300"
+          :class="updateCode === 'downloading_update' ? 'w-1/3 animate-pulse' : updateCode === 'verifying_update' ? 'w-2/3 animate-pulse' : 'w-full animate-pulse'"
+        />
+      </div>
+    </div>
 
     <p v-if="!release" class="oly-card px-4 py-8 text-center text-[13px] text-secondary">{{ t("versions.empty") }}</p>
     <div v-else class="grid min-h-0 flex-1 grid-cols-[210px_1fr] gap-3">

@@ -112,6 +112,7 @@ export interface SupportInfo {
   logs: FileEntry[];
   backups: FileEntry[];
   old_bytes: number;
+  legacy_images_bytes: number;
   checks: { id: string; ok: boolean }[];
 }
 
