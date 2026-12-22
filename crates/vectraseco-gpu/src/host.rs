@@ -2071,6 +2071,16 @@ impl Host {
             crate::submitzones::to(crate::submitzones::Place::SmallSend);
             self.send_readback_owned(this_submission, readback_owned);
         }
+        // Windows of title memory that reach a buffer the GPU owns get its
+        // bytes, over what their refreshes above wrote.
+        self.send_taken_overlays(this_submission);
+        // What this submission's lists may write of those buffers is for the
+        // next one's copies.
+        if crate::shadow::windows_reach_taken() {
+            for list in runs.iter() {
+                list.held_copies_changed();
+            }
+        }
         // Tile mappings of reserved buffers (`crate::sparse`): the memory of
         // what the lists of this submission and later ones use, on the
         // graphics queue ahead of them.

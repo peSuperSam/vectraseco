@@ -1742,8 +1742,9 @@ pub(crate) static WINDOW_READS_TAKEN: AtomicU64 = AtomicU64::new(0);
 
 /// An ask of `[at, at + len)` made at `asker`, through the window
 /// `[start, start + bytes)` of title memory outside buffers, reads part of
-/// a taken buffer: on the card it gets title memory's bytes there, not
-/// what the GPU wrote into the buffer. Counted, and said as an error, the
+/// a taken buffer: the window's copy holds title memory's bytes there until
+/// a submission copies the buffer's over them (`crate::shadow`, what was
+/// written earlier in the same list excepted). Counted, and said, the
 /// first [`SAID_EACH`] one by one with the buffers met and the frame.
 #[cold]
 pub(crate) fn ask_reaches_taken(
@@ -1755,7 +1756,7 @@ pub(crate) fn ask_reaches_taken(
 ) {
     let nth = WINDOW_READS_TAKEN.fetch_add(1, Relaxed) + 1;
     if nth <= SAID_EACH || nth.is_power_of_two() {
-        tracing::error!(
+        tracing::info!(
             at = format_args!("{at:#x}"),
             len,
             window = format_args!("{start:#x}+{bytes:#x}"),
@@ -1764,7 +1765,7 @@ pub(crate) fn ask_reaches_taken(
             frame = crate::frame::current(),
             buffers = %taken_met(at, len),
             "memory the GPU owns: an ask through a window of title memory outside buffers reads part of a \
-             buffer the GPU owns: it gets title memory's bytes there, not what the GPU holds (the first 16 \
+             buffer the GPU owns: the buffer's bytes are copied there ahead of each submission (the first 16 \
              said, then each that doubles the count)"
         );
     }

@@ -44,7 +44,7 @@
 //! indexed heaps keep what their first use copied.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
@@ -132,6 +132,10 @@ pub(crate) struct Shadow {
     seen: AtomicU64,
     /// A window of title memory outside buffers, not a title buffer's copy.
     window: bool,
+    /// Whether its bytes may have changed since the last submission that
+    /// copied taken buffers over windows ([`taken_overlays`]): of a window,
+    /// what refreshes wrote; of a taken buffer, what the card may have.
+    changed: AtomicBool,
     /// `buffer` is in the card's memory and `data` maps it there
     /// (write-combined, over the bus): the CPU writes it and must not read
     /// it ([`WINDOW_MAPPED_MOST`]).
@@ -1288,6 +1292,7 @@ impl Shadow {
             card: None,
             seen: AtomicU64::new(u64::MAX),
             window: false,
+            changed: AtomicBool::new(true),
             mapped: false,
             owned: false,
             taken: false,
@@ -2209,6 +2214,7 @@ impl Shadow {
                             )
                         };
                         held[r..r + m].copy_from_slice(&title[r..r + m]);
+                        self.bytes_changed();
                         MERGED[1].fetch_add(1, Ordering::Relaxed);
                         MERGED[2].fetch_add(m as u64, Ordering::Relaxed);
                     }
@@ -2596,6 +2602,14 @@ impl Shadow {
         bytes
     }
 
+    /// Notes that the copy's bytes may be others than at the last overlay
+    /// ([`taken_overlays`]).
+    pub(crate) fn bytes_changed(&self) {
+        if self.window || self.taken {
+            self.changed.store(true, Ordering::Release);
+        }
+    }
+
     /// Copies title memory `[from, to)`, cut to the buffer, into the copy.
     fn copy(&self, from: usize, to: usize) -> usize {
         let (start, end) = (self.start as usize, (self.start + self.len) as usize);
@@ -2607,6 +2621,7 @@ impl Shadow {
         // SAFETY: inside the mapping (`from` and `to` are within the buffer).
         let at = unsafe { self.data.add(from - start) };
         crate::host::copy_mapped(at, from as *const u8, to - from, false);
+        self.bytes_changed();
         self.card_changed(from - start, to - start);
         to - from
     }
@@ -3639,6 +3654,156 @@ fn cover(windows: impl Iterator<Item = (u64, u64)>) -> u64 {
     covered
 }
 
+/// An ask through a window that reaches a taken buffer (`crate::wcheap`):
+/// there the window's copy holds title memory's bytes, older than the
+/// GPU's. The next submission copies the buffer's bytes over them, and each
+/// later one ahead of which either side changed ([`taken_overlays`]).
+struct Reach {
+    window: std::sync::Weak<Shadow>,
+    /// The title memory asked about, all asks of the window joined.
+    at: u64,
+    end: u64,
+    /// The frame of the last such ask.
+    frame: u64,
+}
+
+static REACHING: Mutex<Vec<Reach>> = Mutex::new(Vec::new());
+
+/// Frames without a new ask after which a window is no longer copied into.
+const REACH_FRAMES: u64 = 600;
+
+fn reaching(window: &Arc<Shadow>, at: u64, bytes: u64) {
+    let (end, frame) = (at.saturating_add(bytes), crate::frame::current());
+    let mut all = REACHING.lock().unwrap_or_else(|e| e.into_inner());
+    let weak = Arc::downgrade(window);
+    match all.iter_mut().find(|r| r.window.ptr_eq(&weak)) {
+        Some(r) => {
+            // More of the window is asked: that part was never copied over.
+            if at < r.at || end > r.end {
+                window.bytes_changed();
+            }
+            (r.at, r.end, r.frame) = (r.at.min(at), r.end.max(end), frame);
+        }
+        None => {
+            window.bytes_changed();
+            all.push(Reach {
+                window: weak,
+                at,
+                end,
+                frame,
+            });
+        }
+    }
+    REACHED.store(true, Ordering::Release);
+}
+
+/// Whether [`REACHING`] holds any window.
+static REACHED: AtomicBool = AtomicBool::new(false);
+
+/// Whether a submission has windows to look at: with none, nothing notes
+/// which taken buffers its lists name (a window met later is copied over
+/// whole at first).
+pub(crate) fn windows_reach_taken() -> bool {
+    REACHED.load(Ordering::Acquire)
+}
+
+/// Taken buffers' bytes copied over windows since the last frame-rate line:
+/// copies, bytes, and copies not made as neither side had changed.
+pub(crate) static OVERLAID: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// Where the taken buffer `[taken, taken + taken_len)` shows in what was
+/// asked (`[at, end)`) of the window `[window, window + window_len)`: the
+/// offset in the window's copy, the offset in the buffer's, and the bytes.
+fn overlay_span(
+    (at, end): (u64, u64),
+    (window, window_len): (u64, u64),
+    (taken, taken_len): (u64, u64),
+) -> Option<(u64, u64, u64)> {
+    let from = at.max(window).max(taken);
+    let to = end
+        .min(window.saturating_add(window_len))
+        .min(taken.saturating_add(taken_len));
+    (from < to).then(|| (from - window, from - taken, to - from))
+}
+
+/// One copy from a taken buffer's host copy into a window's.
+pub(crate) struct Overlay {
+    pub(crate) window: Arc<Shadow>,
+    pub(crate) taken: Arc<Shadow>,
+    pub(crate) to: u64,
+    pub(crate) from: u64,
+    pub(crate) len: u64,
+}
+
+/// The copies the next submission makes ahead of its lists: those whose
+/// window was refreshed, or whose taken buffer the card or an upload may
+/// have written, since the last. A taken buffer with no host copy yet has
+/// nothing of the GPU's to show.
+pub(crate) fn taken_overlays() -> Vec<Overlay> {
+    let now = crate::frame::current();
+    let asked: Vec<(Arc<Shadow>, u64, u64, bool)> = {
+        let mut all = REACHING.lock().unwrap_or_else(|e| e.into_inner());
+        all.retain(|r| r.window.strong_count() > 0 && now.saturating_sub(r.frame) <= REACH_FRAMES);
+        REACHED.store(!all.is_empty(), Ordering::Release);
+        all.iter()
+            .filter_map(|r| {
+                let window = r.window.upgrade()?;
+                // Under the lock, as `reaching` notes a wider ask under it.
+                let changed = window.changed.swap(false, Ordering::AcqRel);
+                Some((window, r.at, r.end, changed))
+            })
+            .collect()
+    };
+    let mut out = Vec::new();
+    // Taken buffers looked at, and whether each had changed: one may show
+    // in several windows.
+    let mut seen: Vec<(u64, bool)> = Vec::new();
+    for (window, at, end, window_changed) in asked {
+        // Shaders of a submission not landed may be writing the window.
+        let writing = window.writes_pending();
+        if writing {
+            // And once more when they have landed.
+            window.bytes_changed();
+        }
+        let window_changed = window_changed || writing;
+        for start in crate::regions::taken_meeting(at as usize, (end - at) as usize) {
+            let start = start as u64;
+            let taken = buffers()
+                .range((start, 0)..=(start, usize::MAX))
+                .find_map(|(_, e)| e.shadow.clone().filter(|s| s.taken));
+            let Some(taken) = taken else {
+                continue;
+            };
+            let taken_changed = match seen.iter().find(|s| s.0 == taken.id) {
+                Some(s) => s.1,
+                None => {
+                    let changed = taken.changed.swap(false, Ordering::AcqRel);
+                    seen.push((taken.id, changed));
+                    changed
+                }
+            };
+            if let Some((to, from, len)) =
+                overlay_span((at, end), (window.start, window.len), (start, taken.len))
+            {
+                if !window_changed && !taken_changed {
+                    OVERLAID[2].fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
+                OVERLAID[0].fetch_add(1, Ordering::Relaxed);
+                OVERLAID[1].fetch_add(len, Ordering::Relaxed);
+                out.push(Overlay {
+                    window: window.clone(),
+                    taken,
+                    to,
+                    from,
+                    len,
+                });
+            }
+        }
+    }
+    out
+}
+
 /// Copies of title memory outside buffers, by (start, length).
 static LOOSE: Mutex<BTreeMap<(u64, u64), Arc<Shadow>>> = Mutex::new(BTreeMap::new());
 
@@ -3695,6 +3860,7 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
                 len as usize,
                 std::panic::Location::caller(),
             );
+            reaching(shadow, at, bytes);
         }
         note(shadow);
         return Some(shadow.clone());
@@ -3720,6 +3886,7 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
     // ask that reads them: an ask inside a buffer gets the buffer's copy
     // (`lookup`), and a view through the window reads its own range alone,
     // so only an ask whose reach meets the taken buffer is said as an error.
+    let mut reached = None;
     if crate::regions::touches_taken(start as usize, len as usize) {
         crate::regions::window_over_taken(
             address as usize,
@@ -3737,6 +3904,7 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
                 len as usize,
                 std::panic::Location::caller(),
             );
+            reached = Some((at, bytes));
         }
     }
     // Mapped in the card's memory, with room (`WINDOW_MAPPED_MOST`).
@@ -3762,6 +3930,9 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
     shadow.window = true;
     shadow.mapped = is_mapped;
     let shadow = Arc::new(shadow);
+    if let Some((at, bytes)) = reached {
+        reaching(&shadow, at, bytes);
+    }
     note(&shadow);
     map.insert((start, len), shadow.clone());
     crate::descriptor::stage::changed(start, start + len);
@@ -3802,3 +3973,33 @@ pub(crate) fn near(va: u64) -> String {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod overlay_span_tests {
+    use super::overlay_span;
+
+    #[test]
+    fn a_taken_buffer_inside_the_ask_is_copied_to_its_place() {
+        // The case of a play log: an ask of 0x1D0000 bytes over a buffer
+        // of 0x2FF40 that starts 0x1980 into it.
+        let got = overlay_span(
+            (0xd6816e680, 0xd6816e680 + 0x1d0000),
+            (0xd68000000, 0x400000),
+            (0xd68170000, 0x2ff40),
+        );
+        assert_eq!(got, Some((0x170000, 0, 0x2ff40)));
+    }
+
+    #[test]
+    fn the_copy_is_cut_to_the_ask_and_the_window() {
+        assert_eq!(
+            overlay_span((0x1800, 0x2800), (0x1000, 0x10000), (0x1000, 0x1000)),
+            Some((0x800, 0x800, 0x800))
+        );
+        assert_eq!(
+            overlay_span((0x1000, 0x9000), (0x1000, 0x2000), (0x2800, 0x1000)),
+            Some((0x1800, 0, 0x800))
+        );
+        assert_eq!(overlay_span((0x1000, 0x2000), (0, 0x10000), (0x2000, 0x100)), None);
+    }
+}

@@ -868,6 +868,16 @@ impl Meter {
                 r[3],
                 r[4],
             );
+            let o = crate::shadow::OVERLAID
+                .each_ref()
+                .map(|n| n.swap(0, Ordering::Relaxed) as f64 / frames);
+            tracing::debug!(
+                "  taken buffers' bytes copied over windows of title memory, per frame: {:.2} copies, {:.3} MB; {:.2} \
+                 not made as neither side had changed",
+                o[0],
+                o[1] / 1e6,
+                o[2],
+            );
         }
         {
             let r = crate::shadow::RACE

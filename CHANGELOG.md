@@ -9,6 +9,7 @@
 - Ray-traced local shadows: the denoiser divides its 3x3 sum by 9, so lit areas no longer spill into the penumbra bits (banded shadows).
 - Low GI: the temporal resolve keeps its history, so the noise settles.
 - CAS sharpening on linear HDR no longer leaves white specks on bright edges.
+- A shader that reads title memory across a buffer the GPU owns now gets the buffer's bytes there, not older ones. Not yet checked in the game.
 - Ray-traced local shadows: the lighting reads the unpacked shadow, for smooth penumbras in place of blocky ones. Not yet checked in the game.
 - With diagnostics, the log says how long threads waited for the streaming lock.
 

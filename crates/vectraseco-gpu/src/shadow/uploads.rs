@@ -515,6 +515,7 @@ pub(crate) fn owned_sends(number: u64) -> Vec<OwnedSend> {
     OWNED_WAITING.store(false, Ordering::Release);
     let sends = std::mem::take(&mut s.sends);
     for send in &sends {
+        send.copy.bytes_changed();
         s.staging.taken(send.arena, number);
     }
     sends

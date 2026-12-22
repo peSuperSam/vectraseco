@@ -819,6 +819,58 @@ impl Host {
         keep_small(number, (lease, list), held);
     }
 
+    /// Ahead of submission `number`'s lists, behind the refreshes of the
+    /// windows' copies and the sends to the taken buffers': the taken
+    /// buffers' bytes over the title memory's in the windows whose asks
+    /// reach them ([`crate::shadow::taken_overlays`]). On the graphics
+    /// queue, behind the compute flights that may write them.
+    pub(super) fn send_taken_overlays(&self, number: u64) {
+        let overlays = crate::shadow::taken_overlays();
+        if overlays.is_empty() {
+            return;
+        }
+        self.graphics_send(crate::queues::SEND_READBACK, |t| {
+            overlays
+                .iter()
+                .any(|o| t.names(std::sync::Arc::as_ptr(&o.taken) as usize))
+        });
+        // The buffers' own bytes may still be on the copy queue.
+        self.behind_copies(crate::queues::GRAPHICS);
+        let Some((lease, list)) = self.small_list() else {
+            fail(format_args!("no host list to copy taken buffers' bytes"));
+        };
+        crate::cardzones::layer(&list, true, "layer: taken buffers over windows");
+        // SAFETY: the list's last submission finished; live buffers (held
+        // with the list until this one has); ranges within both.
+        let sent = unsafe {
+            (|| -> windows::core::Result<()> {
+                // What shaders of submissions before wrote, first.
+                list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
+                    Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+                    ..Default::default()
+                }]);
+                for o in &overlays {
+                    list.CopyBufferRegion(&o.window.buffer, o.to, &o.taken.buffer, o.from, o.len);
+                }
+                crate::cardzones::layer_close(&list);
+                crate::submitzones::host(|| -> windows::core::Result<()> {
+                    list.Close()?;
+                    self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
+                    Ok(())
+                })
+            })()
+        };
+        if let Err(e) = sent {
+            fail(format_args!("taken buffers' bytes could not be copied ({e})"));
+        }
+        self.card_sent(crate::queues::GRAPHICS);
+        let held = overlays
+            .into_iter()
+            .flat_map(|o| [o.window, o.taken])
+            .collect();
+        keep_small(number, (lease, list), held);
+    }
+
     /// A list of the copy queue's for [`Host::copy_send`], open on one of
     /// this thread's copy allocators: one whose submission has finished, or
     /// a new one. [`keep_copy`] keeps it once it is closed and sent.

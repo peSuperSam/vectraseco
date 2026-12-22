@@ -1915,6 +1915,15 @@ impl HostList {
         first
     }
 
+    /// At submission: the taken buffers the list names (read or written, not
+    /// told apart) may hold other bytes once it has run
+    /// (`crate::shadow::taken_overlays`).
+    pub(super) fn held_copies_changed(&self) {
+        for shadow in self.deferred().copies_held.values() {
+            shadow.bytes_changed();
+        }
+    }
+
     /// Diagnostics (the repeat check): whether the list holds `shadow`.
     #[cfg(feature = "diagnostics")]
     pub(crate) fn holds_copy(&self, shadow: &std::sync::Arc<crate::shadow::Shadow>) -> bool {
