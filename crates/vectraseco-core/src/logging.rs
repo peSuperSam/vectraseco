@@ -94,16 +94,22 @@ fn filter(larp: Option<String>, rust: Option<String>) -> EnvFilter {
 #[cfg(test)]
 mod tests {
     use super::{DEFAULT, filter};
-    use tracing_subscriber::filter::LevelFilter;
+    use tracing_subscriber::filter::{EnvFilter, LevelFilter};
 
     fn read(larp: Option<&str>, rust: Option<&str>) -> String {
         filter(larp.map(str::to_owned), rust.map(str::to_owned)).to_string()
     }
 
+    /// [`DEFAULT`] as a filter prints it: its directives in the filter's own
+    /// order, not as written.
+    fn default() -> String {
+        EnvFilter::new(DEFAULT).to_string()
+    }
+
     #[test]
     fn an_empty_value_is_as_unset() {
-        assert_eq!(read(Some(""), None), DEFAULT);
-        assert_eq!(read(Some("  "), None), DEFAULT);
+        assert_eq!(read(Some(""), None), default());
+        assert_eq!(read(Some("  "), None), default());
         assert_eq!(read(Some(""), Some("warn")), "warn");
         let off = filter(Some(String::new()), None).max_level_hint();
         assert_ne!(
@@ -127,6 +133,6 @@ mod tests {
     fn larp_log_wins_over_rust_log() {
         assert_eq!(read(Some("warn"), Some("trace")), "warn");
         assert_eq!(read(None, Some("trace")), "trace");
-        assert_eq!(read(None, None), DEFAULT);
+        assert_eq!(read(None, None), default());
     }
 }

@@ -31,7 +31,7 @@ impl Scratch {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../target")
             .join(format!(
-                "larp-pso-test-{}-{nonce}-{seq}",
+                "vectraseco-pso-test-{}-{nonce}-{seq}",
                 std::process::id()
             ));
         fs::create_dir_all(&path).unwrap();
@@ -563,4 +563,7 @@ fn in_play_splits_creations_from_their_blob_and_compiled() {
     driver.request(&store, BLOB_A, false);
     driver.assert_calls(&[Call::Accepted(BLOB_A)]);
     assert_eq!(in_play_counts(), (from_blob, compiled));
+
+    // Written before the folder goes: later, the writer would make it again.
+    await_persistence(&store, BLOB_A);
 }
