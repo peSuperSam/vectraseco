@@ -69,6 +69,10 @@ pub fn bvh_fences_enabled() -> bool {
 /// in pixel shaders (such as `d36148c34da53e8c` / `35dff73759428365`) can
 /// miscompile into an out-of-bounds view-heap address and remove the device
 /// (`0x887A0006`). Limited to pixel shaders so compute shaders keep per-lane indices intact.
+///
+/// The finished module then asks for the wave's maximum instead where every lane holds the
+/// index alike (`Module::reduce_equal_first_lanes`): that costs the driver nothing where
+/// the index is scalar already.
 pub fn heap_first_lane_enabled() -> bool {
     heap_first_lane_for(
         host_is_amd(),

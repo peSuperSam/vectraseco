@@ -996,6 +996,10 @@ impl Shader {
                 }
             }
         }
+        // (the reads `heap_handle` made, where the driver needs no lane asked)
+        if self.pixel && super::lower::heap_first_lane_enabled() {
+            self.m.reduce_equal_first_lanes();
+        }
         inspect(&self);
         let mut resources = None;
         let mut bindings = Vec::new();
