@@ -114,9 +114,10 @@ const KNOWN_ENDS: &[KnownEnd] = &[
 /// build); `None` for another module, another build, or a place not in
 /// [`KNOWN_ENDS`].
 pub(crate) fn known_end(image: &str, rva: usize) -> Option<&'static KnownEnd> {
-    let build = image
-        .to_ascii_lowercase()
-        .strip_prefix("larp-image-")?
+    let lower = image.to_ascii_lowercase();
+    let build = lower
+        .strip_prefix("vectraseco-image-")
+        .or_else(|| lower.strip_prefix("larp-image-"))?
         .strip_suffix(".dll")?
         .to_owned();
     if build != BUILD_1_0_2_1 {
@@ -140,6 +141,7 @@ mod tests {
         let boot = known_end(IMAGE, 0x1ce6e13).unwrap();
         assert!(std::ptr::eq(boot, known_end(IMAGE, 0x29defb1).unwrap()));
         // Windows hands the file name back as the disk has it.
+        assert!(known_end("VECTRASECO-IMAGE-B99F876B74D4A77F.DLL", WATCHDOG_TRAP).is_some());
         assert!(known_end("LARP-IMAGE-B99F876B74D4A77F.DLL", WATCHDOG_TRAP).is_some());
     }
 
