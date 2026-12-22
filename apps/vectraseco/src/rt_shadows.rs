@@ -255,11 +255,45 @@ fn epilogue_stub(secondary: u64, enabled: u64, pairing: u64, hook: u64) -> Vec<u
     c.tail(&tail)
 }
 
+/// Whether `bytes` begin with `mov r64, gs:[0x58]`, the title's load of its
+/// TLS array.
+fn tls_load(bytes: &[u8]) -> bool {
+    matches!(
+        bytes,
+        [0x65, 0x48 | 0x4c, 0x8b, modrm, 0x25, 0x58, 0, 0, 0, ..] if modrm & 0xc7 == 0x04
+    )
+}
+
+/// Whether the image's run `found` is the title's `site`. The loader turns
+/// each TLS load into `call thunk; nop4` where the image's TLS index is not 0
+/// (`vectraseco_loader` `tls`), so there either form is the title's.
+fn holds(found: &[u8], site: &[u8]) -> bool {
+    if found.len() != site.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < site.len() {
+        if tls_load(&site[i..]) && matches!(found[i..i + 9], [0xe8, _, _, _, _, 0x0f, 0x1f, 0x40, 0])
+        {
+            i += 9;
+        } else if found[i] == site[i] {
+            i += 1;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
 /// The first site the image does not hold, if any.
 fn differs(image: &[u8]) -> Option<usize> {
     SITES
         .iter()
-        .find(|&&(at, bytes)| image.get(at..at + bytes.len()) != Some(bytes))
+        .find(|&&(at, site)| {
+            !image
+                .get(at..at + site.len())
+                .is_some_and(|found| holds(found, site))
+        })
         .map(|&(at, _)| at)
 }
 
@@ -460,6 +494,42 @@ mod tests {
         }
     }
 
+    /// Rewrites the TLS loads in the sites as the loader does.
+    fn redirect_tls(image: &mut [u8]) -> usize {
+        let mut done = 0;
+        for (at, site) in SITES {
+            for i in 0..site.len() {
+                if tls_load(&site[i..]) {
+                    image[at + i..at + i + 9]
+                        .copy_from_slice(&[0xe8, 1, 2, 3, 4, 0x0f, 0x1f, 0x40, 0]);
+                    done += 1;
+                }
+            }
+        }
+        done
+    }
+
+    /// A redirected TLS load is the title's; any other change is not.
+    #[test]
+    fn a_site_is_held_with_its_tls_load_redirected() {
+        let (at, site) = SITES[1];
+        let mut image = vec![0u8; at + site.len()];
+        for (at, bytes) in &SITES[..2] {
+            if let Some(into) = image.get_mut(*at..*at + bytes.len()) {
+                into.copy_from_slice(bytes);
+            }
+        }
+        assert!(holds(&image[at..], site));
+        let load = (0..site.len()).find(|&i| tls_load(&site[i..])).unwrap();
+        image[at + load..at + load + 9].copy_from_slice(&[0xe8, 9, 9, 9, 9, 0x0f, 0x1f, 0x40, 0]);
+        assert!(holds(&image[at..], site), "redirected");
+        image[at + load + 8] = 1;
+        assert!(!holds(&image[at..], site), "another instruction there");
+        image[at + load + 8] = 0;
+        image[at] ^= 1;
+        assert!(!holds(&image[at..], site), "another byte elsewhere");
+    }
+
     /// The hooks go into an image holding the sites.
     #[test]
     fn both_hooks_are_placed_in_an_image_of_the_build() {
@@ -467,6 +537,7 @@ mod tests {
         for (at, bytes) in SITES {
             image[at..at + bytes.len()].copy_from_slice(bytes);
         }
+        redirect_tls(&mut image);
         install(image.as_mut_ptr() as usize, image.len());
         assert_eq!(image[PICK_AT], 0xE8, "the pick calls its stub");
         assert_eq!(image[EPILOGUE_AT], 0xE9, "the epilogue jumps to its stub");
