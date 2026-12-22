@@ -62,6 +62,6 @@ Generic AMD translator PRs with measured frame-time wins are exhausted after `#3
 
 Untested hypotheses, to try only against a named hot shader: rematerialize cheap pure values where VGPR pressure peaks, and force wave32 on selected compute shaders.
 
-**Rounding invariant:** never add fast-math flags to, or reassociate, the binade `fadd` in `Lower::f16_bits_rne` (`emit/lower/alu_helpers.rs`): its ties-to-even rounding depends on an exact IEEE-754 add.
+**Rounding invariant:** never add fast-math flags to, or reassociate, the binade `fadd` in `Lower::f16_bits_rne` (`emit/lower/alu_helpers.rs`): its ties-to-even rounding depends on an exact IEEE-754 add. The same holds for `Lower::f16_rounded`, which rounds ahead of the driver's own conversion on AMD hosts (NVIDIA and WARP keep the bit form). After a change to either, run `cargo test -p vectraseco-shader --lib f16_narrowing -- --include-ignored` on an AMD card: it compares all 2^32 inputs in about two seconds.
 
 **Raw offsets:** a sum tested for its carry becomes vector code on gfx1200, even when both terms are scalar. Offsets into views that begin early are clamped before the shift is added (`Shader::shifted_offset`), which gives the same address on the scalar unit.

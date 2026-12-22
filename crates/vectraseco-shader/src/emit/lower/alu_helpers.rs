@@ -345,8 +345,16 @@ impl<'a> Lower<'a> {
     /// the bits: the host's own conversion rounds as it likes (D3D lets `f32tof16` round
     /// toward zero; NVIDIA's, AMD's and WARP's do). f32 denormals read as zero (they round
     /// to a zero either way); an overflow is infinity to nearest, the largest half toward
-    /// zero; a NaN keeps the top of its payload, quieted (as RDNA2 converts).
+    /// zero; a NaN keeps the top of its payload, quieted (as RDNA2 converts). AMD's
+    /// conversion does just that toward zero, so an AMD host takes it, to nearest even
+    /// after [`Self::f16_rounded`]; other hosts may give one NaN for all.
     pub(super) fn f16_bits(&mut self, f: V, rtz: bool) -> V {
+        if host_is_amd() {
+            let f = if rtz { f } else { self.f16_rounded(f) };
+            return self
+                .s
+                .op(self.cur, "legacyF32ToF16", Attr::ReadNone, self.s.t.i32, 130, &[f]);
+        }
         if !rtz {
             // The nearest-even branches below are kept as the reference this
             // conversion-free form must match; `rne_tests` compares them.
@@ -479,6 +487,47 @@ impl<'a> Lower<'a> {
         let mk = k(self, F16_RNE_K.wrapping_neg());
         let sign = self.s.m.bin(c, Bin::Add, sign, mk);
         self.s.m.bin(c, Bin::Add, h, sign)
+    }
+
+    /// `f` rounded to nearest even at an f16's precision, as an f32 the AMD
+    /// driver's own conversion (`v_cvt_pk_rtz_f16_f32`, toward zero) takes
+    /// over exactly: with it 10 or 11 full-rate operations in place of 16
+    /// with a quarter-rate multiply, and one conversion for two halves
+    /// packed into a dword (gfx1200).
+    ///
+    /// As in [`Self::f16_bits_rne`], a sum with `C` rounds on the f16 grid.
+    /// Here `C = 1.5 * 2^(max(e, -14) + 13)`, so the sum stays in C's binade
+    /// for either sign of `f`, and `(f + C) - C` is the rounded value (the
+    /// difference is exact). Its zero is always +0: the sign is put back. A
+    /// finite value from 65520 on is 2^16 or more by then: 2^112 times that
+    /// overflows to infinity, and what does not comes back exactly. `C` is
+    /// finite for an infinity or a NaN, which pass through with their payload.
+    fn f16_rounded(&mut self, f: V) -> V {
+        let c = self.cur;
+        let k = |l: &mut Self, v: u32| l.s.m.i32(v);
+        let f32t = self.s.t.f32;
+        let x = self.as_int(f);
+        let exponent = k(self, 0x7F80_0000);
+        let e = self.s.m.bin(c, Bin::And, x, exponent);
+        let e = self.as_float(e);
+        let (least, most) = (self.s.m.f32(0x3880_0000), self.s.m.f32(0x4780_0000)); // 2^-14, 2^16
+        let e = self.s.op(c, "binary.f32", Attr::ReadNone, f32t, 35, &[e, least]); // FMax
+        let e = self.s.op(c, "binary.f32", Attr::ReadNone, f32t, 36, &[e, most]); // FMin
+        let k13 = self.s.m.f32(0x4640_0000); // 1.5 * 2^13
+        let cf = self.s.m.bin(c, Bin::Mul, e, k13);
+        // Plain, flagless operations: folding `(f + C) - C` or the two
+        // scales would undo the rounding.
+        let s = self.s.m.bin(c, Bin::Add, f, cf);
+        let y = self.s.m.bin(c, Bin::Sub, s, cf);
+        let y = self.as_int(y);
+        let (magnitude, sign) = (k(self, 0x7FFF_FFFF), k(self, 0x8000_0000));
+        let y = self.s.m.bin(c, Bin::And, y, magnitude);
+        let sign = self.s.m.bin(c, Bin::And, x, sign);
+        let y = self.s.m.bin(c, Bin::Or, y, sign);
+        let y = self.as_float(y);
+        let (up, down) = (self.s.m.f32(0x7780_0000), self.s.m.f32(0x0780_0000)); // 2^112, 2^-112
+        let y = self.s.m.bin(c, Bin::Mul, y, up);
+        self.s.m.bin(c, Bin::Mul, y, down)
     }
 
     /// Native 1-op DXIL `Ibfe` (51) / `Ubfe` (52): extracts `width[4:0]` bits

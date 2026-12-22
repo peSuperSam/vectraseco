@@ -89,6 +89,8 @@ fn build() -> &'static [u8; 32] {
             u8::from(vectraseco_shader::emit::coherent_views_enabled()),
             u8::from(vectraseco_shader::emit::loop_exit()),
             u8::from(vectraseco_shader::emit::join_edges()),
+            // Its halves are made by the driver's conversion on AMD alone.
+            u8::from(vectraseco_shader::emit::host_is_amd()),
         ]);
         hash.update(&vectraseco_shader::emit::host_float_bits().to_le_bytes());
         // And whether the host is NVIDIA's, whose graphics stages read user

@@ -2156,15 +2156,104 @@ mod gpu {
         }
         let inputs: Vec<u32> = inputs.iter().flat_map(|&x| [x, x | 0x8000_0000]).collect();
         let cases: Vec<[u32; 4]> = inputs.iter().map(|&x| [x, 0, 0, 0]).collect();
-        let shader = build_valu_cs(&[vop1(0x0A, 0, vgpr(1))]);
-        let mut wrong = Vec::new();
-        run_cases(&shader, &cases, |label, [x, ..], got| {
-            let want = crate::emit::lower::f16_bits_rne_model(x, false);
-            if got & 0xFFFF != want && wrong.len() < 20 {
-                wrong.push(format!("{label}: {x:#010x} -> {:#06x}, want {want:#06x}", got & 0xFFFF));
+        for amd in [false, true] {
+            if amd && !hardware_is_amd() {
+                continue;
             }
-        });
-        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+            let _host = AsHost::set(amd);
+            let shader = build_valu_cs(&[vop1(0x0A, 0, vgpr(1))]);
+            let mut wrong = Vec::new();
+            run_cases(&shader, &cases, |label, [x, ..], got| {
+                let want = crate::emit::lower::f16_bits_rne_model(x, false);
+                // The AMD form is for AMD's driver alone: WARP gives one NaN for all.
+                let nan = amd && label == "warp" && x & 0x7FFF_FFFF > 0x7F80_0000;
+                if got & 0xFFFF != want && !nan && wrong.len() < 20 {
+                    wrong.push(format!("{label}: {x:#010x} -> {:#06x}, want {want:#06x}", got & 0xFFFF));
+                }
+            });
+            assert!(wrong.is_empty(), "amd {amd}:\n{}", wrong.join("\n"));
+        }
+    }
+
+    /// Lowers on this thread as for an AMD host, or for another, until dropped.
+    struct AsHost(Option<bool>);
+
+    impl AsHost {
+        fn set(amd: bool) -> Self {
+            Self(lower::TEST_HOST_AMD.replace(Some(amd)))
+        }
+    }
+
+    impl Drop for AsHost {
+        fn drop(&mut self) {
+            lower::TEST_HOST_AMD.set(self.0);
+        }
+    }
+
+    fn hardware_is_amd() -> bool {
+        // SAFETY: plain DXGI calls.
+        unsafe {
+            let Ok(host) = device(false) else { return false };
+            CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
+                .and_then(|f| f.EnumAdapterByLuid::<IDXGIAdapter1>(host.device.GetAdapterLuid()))
+                .and_then(|a| a.GetDesc1())
+                .is_ok_and(|d| d.VendorId == 0x1002)
+        }
+    }
+
+    /// The AMD forms of both conversions against the bit forms for all 2^32
+    /// inputs, on an AMD card: per 2^26 of them, a sum over 64 lanes of a
+    /// checksum that depends on every half and its place.
+    #[test]
+    #[ignore = "all 2^32 inputs on the GPU; run by hand on an AMD card"]
+    fn f16_narrowing_on_amd_matches_the_bit_forms_for_every_input() {
+        const fn vop3(op: u32, vdst: u32, src0: u32, src1: u32) -> [u32; 2] {
+            [0x35 << 26 | op << 16 | vdst, src1 << 9 | src0]
+        }
+        const fn add(vdst: u32, src0: u32, vsrc1: u32) -> u32 {
+            0x25 << 25 | vdst << 17 | vsrc1 << 9 | src0 // v_add_nc_u32
+        }
+        if !hardware_is_amd() {
+            return;
+        }
+        let v = |n: u32| 256 + n;
+        // v_cvt_f16_f32 v6, v5; v_cvt_pkrtz_f16_f32 v6, v5, v5.
+        for (name, convert) in [("nearest", vec![vop1(0x0A, 6, vgpr(5))]), ("zero", vec![0x2F << 25 | 6 << 17 | 5 << 9 | v(5)])] {
+            let mut body = vec![
+                add(5, v(1), 0),        // v5 = s0 + lane
+                vop1(0x001, 7, vgpr(5)), // v7, the checksum, from the first input
+                s_mov_b32(12, 128),     // s12 = 0
+                vop1(0x001, 4, 255),    // v4 = the checksum's factor
+                0x9E37_79B1,
+            ];
+            let head = body.len();
+            body.extend(convert);
+            body.extend(vop3(0x169, 7, v(7), v(4))); // v_mul_lo_u32 v7, v7, v4
+            body.push(0x16 << 25 | 3 << 17 | 7 << 9 | 143); // v_lshrrev_b32 v3, 15, v7
+            body.push(0x1D << 25 | 7 << 17 | 3 << 9 | v(7)); // v_xor_b32 v7, v7, v3
+            body.push(add(7, v(7), 6));
+            body.push(add(5, 192, 5)); // v5 += 64
+            body.push(0x8000_0000 | 12 << 16 | 129 << 8 | 12); // s_add_u32 s12, s12, 1
+            body.push(0xBF0A_0000 | 1 << 8 | 12); // s_cmp_lt_u32 s12, s1
+            let back = head as i32 - (body.len() as i32 + 1);
+            body.push(0xBF85_0000 | back as u32 & 0xFFFF); // s_cbranch_scc1
+            let mut total = buffer_atomic(0x32, 7, 0, 8, false, false);
+            total[0] |= 8;
+            body.extend(total);
+            body.push(0xBF8A_0000); // s_barrier
+            body.extend(mubuf(0x0C, 0, 0, 8, false, 8)); // buffer_load_dword v0, byte 8
+            let cases: Vec<[u32; 4]> = (0..64).map(|k| [k << 26, 1 << 20, 0, 0]).collect();
+            let sums = [false, true].map(|amd| {
+                let _host = AsHost::set(amd);
+                let shader = build_cs_with(&body, false, [64, 1, 1], true, false);
+                let _one = super::super::host::GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                run(&device(false).expect("a device"), &shader, &cases, None).expect("a run")
+            });
+            assert!(sums[0].windows(2).all(|w| w[0] != w[1]), "{name}: {:x?}", sums[0]);
+            for k in 0..64 {
+                assert_eq!(sums[0][k], sums[1][k], "{name}: among the inputs from {:#010x}", k << 26);
+            }
+        }
     }
 
     mod bfe_tests {
