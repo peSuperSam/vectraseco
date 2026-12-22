@@ -897,9 +897,7 @@ impl HostHeap {
         // of its card buffer, from the heap's title buffer's start. Its
         // callers ask only for bytes of a fed copy, so the card buffer is
         // made; none if it is not (a later ask makes the view).
-        let Some((buffer, from, len)) = crate::heapfeed::card_buffer() else {
-            return None;
-        };
+        let (buffer, from, len) = crate::heapfeed::card_buffer()?;
         *tried = true;
         let len = len.min(vectraseco_shader::emit::CONSTANTS_REACH);
         self.raw_at(self.dynamic_base, &buffer, 0, len);

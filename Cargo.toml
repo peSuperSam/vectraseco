@@ -5,7 +5,7 @@ members = ["crates/*", "apps/*"]
 [workspace.package]
 version = "0.1.1"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.91"
 license = "GPL-3.0-or-later"
 publish = false
 
@@ -60,6 +60,18 @@ manual_clamp = "allow"
 implicit_saturating_sub = "allow"
 min_max = "allow"
 undocumented_unsafe_blocks = "allow"
+# Style, or a shape kept on purpose (branches that say apart why they agree):
+# fixing them would only churn old code. CI refuses every other warning.
+collapsible_if = "allow"
+enum_variant_names = "allow"
+if_same_then_else = "allow"
+manual_is_multiple_of = "allow"
+map_entry = "allow"
+redundant_allocation = "allow"
+result_large_err = "allow"
+should_implement_trait = "allow"
+too_many_arguments = "allow"
+vec_box = "allow"
 
 [profile.dev.package."*"]
 # Dependencies (hashing, parsing) are hot paths when chewing through
@@ -73,13 +85,13 @@ debug = "line-tables-only"
 lto = "thin"
 
 # The development build: release code generation plus the `diagnostics`
-# feature (`cargo build --profile diag -p larp --features diagnostics`),
+# feature (`cargo build --profile diag -p vectraseco --features diagnostics`),
 # kept in its own folder so it does not evict the plain release build.
 [profile.diag]
 inherits = "release"
 
 # The profiling build: release code generation plus the `tracy` feature
-# (`cargo build --profile tracy -p larp --features tracy`), in its own
+# (`cargo build --profile tracy -p vectraseco --features tracy`), in its own
 # folder beside release and diag.
 [profile.tracy]
 inherits = "release"

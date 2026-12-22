@@ -304,10 +304,7 @@ pub fn ask(count: u32) -> u32 {
 /// time; taken at the title's next present.
 pub fn ask_generator(which: Option<u32>) {
     ASKED_GENERATOR.store(
-        match which {
-            Some(n @ (1..=4)) => n,
-            _ => 0,
-        },
+        which.unwrap_or_default(),
         Relaxed,
     );
 }
@@ -2186,7 +2183,7 @@ fn evaluate(list: &ID3D12GraphicsCommandList, e: &Evaluation, index: u32) -> u32
     map.set_resource(
         c"DLSSG.HUDLess",
         e.hudless
-            .map_or(std::ptr::null_mut(), |t| t.as_raw() as *mut c_void),
+            .map_or(std::ptr::null_mut(), |t| t.as_raw()),
     );
     map.set_resource(c"DLSSG.UI", std::ptr::null_mut());
     map.set_resource(c"DLSSG.UIAlpha", std::ptr::null_mut());

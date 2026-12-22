@@ -855,7 +855,7 @@ impl HostPipeline {
                 |cached| unsafe {
                     let d = with_cached(&desc, cached, |d, c| d.CachedPSO = c);
                     compiler_guard::create(
-                        compiler_guard::PipelineDesc::Compute(&host.device, &*d),
+                        compiler_guard::PipelineDesc::Compute(&host.device, &d),
                         &name,
                         "compute",
                     )
@@ -1033,7 +1033,7 @@ impl HostPipeline {
                 |cached| unsafe {
                     let d = with_cached(desc, cached, |d, c| d.CachedPSO = c);
                     compiler_guard::create(
-                        compiler_guard::PipelineDesc::Graphics(&host.device, &*d),
+                        compiler_guard::PipelineDesc::Graphics(&host.device, &d),
                         name,
                         "graphics",
                     )

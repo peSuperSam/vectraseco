@@ -163,6 +163,8 @@ pub(crate) fn submission() -> Opened {
     }
 }
 
+// (Zones have nothing to drop in a build without Tracy.)
+#[allow(clippy::drop_non_drop)]
 impl Drop for Opened {
     fn drop(&mut self) {
         if !vectraseco_tracy::ON {
@@ -178,6 +180,7 @@ impl Drop for Opened {
 }
 
 /// The next stage of a submission (or the next part of a place).
+#[allow(clippy::drop_non_drop)]
 pub(crate) fn to(place: Place) {
     if !vectraseco_tracy::ON {
         return;

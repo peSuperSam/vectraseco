@@ -806,8 +806,7 @@ pub(crate) fn with_alternates(
         .map(|number| {
             let first = exported
                 .iter()
-                .find(|look| look.numbers & (1 << number) != 0)
-                .map_or(None, |look| look.style);
+                .find(|look| look.numbers & (1 << number) != 0).and_then(|look| look.style);
             let class = |style: Option<Style>| {
                 let has = exported
                     .iter()

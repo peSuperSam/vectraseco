@@ -661,6 +661,8 @@ pub(super) static DECLARED: Mutex<Vec<(String, [u64; 3])>> = Mutex::new(Vec::new
 /// Counts `what` for the program with this hash (as logs name it): in [`P`] if it is in the
 /// table, else (diagnostics builds) in [`DECLARED`]: a structure slot outside the table is
 /// one a replacement declares.
+// (The return is needed where the diagnostics part below is built.)
+#[allow(clippy::needless_return)]
 pub(super) fn count(hash: &str, what: usize) {
     if let Some(k) = u64::from_str_radix(hash, 16)
         .ok()

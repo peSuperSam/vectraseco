@@ -70,9 +70,7 @@ pub(in crate::descriptor) fn fed_bytes(
     let base = u64::from(desc[10]) | u64::from(desc[11]) << 32;
     let width = u64::from(resource[4]) | u64::from(resource[5]) << 32;
     let element = element_size(&desc_host);
-    let read = base
-        .checked_add(b.FirstElement.saturating_mul(element))
-        .unwrap_or(u64::MAX);
+    let read = base.saturating_add(b.FirstElement.saturating_mul(element));
     let bytes = u64::from(b.NumElements) * element;
     match u32::try_from(bytes) {
         Ok(len)

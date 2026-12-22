@@ -259,7 +259,7 @@ fn host_ram_floor_from(value: Option<&str>) -> u64 {
 /// physical RAM: always when the floor is off or RAM could not be asked
 /// (an unanswerable host counts as room, as in Kelvaroq's gate).
 fn host_ram_ok_for(avail: Option<u64>, floor_mb: u64) -> bool {
-    floor_mb == 0 || avail.map_or(true, |a| (a >> 20) >= floor_mb)
+    floor_mb == 0 || avail.is_none_or(|a| (a >> 20) >= floor_mb)
 }
 
 /// Whether a new host copy may be made now: [`host_ram_ok_for`] at the
@@ -1661,7 +1661,7 @@ impl Host {
 
     fn submit_locked(
         &self,
-        mut submitted: &mut [u64; 2],
+        submitted: &mut [u64; 2],
         runs: &[&HostList],
         late: bool,
         own: bool,
@@ -1697,7 +1697,7 @@ impl Host {
         }
         crate::submitzones::to(crate::submitzones::Place::Blocked);
         if !late {
-            self.settle(&mut submitted, WHY_SYNC);
+            self.settle(submitted, WHY_SYNC);
         } else if let Some(why) = late_blocked(runs) {
             if why == WHY_READ {
                 #[cfg(feature = "diagnostics")]
@@ -1710,7 +1710,7 @@ impl Host {
                 #[cfg(feature = "diagnostics")]
                 read_settle.end();
             } else {
-                self.settle(&mut submitted, why);
+                self.settle(submitted, why);
             }
         }
         crate::submitzones::to(crate::submitzones::Place::Begin);
@@ -1865,7 +1865,7 @@ impl Host {
                 // title memory, which other copies of it must see.
                 if behind && stale_under_flights(runs) {
                     let settling = std::time::Instant::now();
-                    self.settle(&mut submitted, WHY_STALE);
+                    self.settle(submitted, WHY_STALE);
                     settled += settling.elapsed();
                     crate::watch::ask_once(ranges);
                 }
@@ -1999,7 +1999,7 @@ impl Host {
         let flown = late;
         if flown && self.card_results_low() {
             let settling = std::time::Instant::now();
-            self.settle(&mut submitted, WHY_MOST);
+            self.settle(submitted, WHY_MOST);
             settled += settling.elapsed();
         }
         // Buffer objects (`crate::bufobj`, diagnostics): flush any object a list
@@ -2091,7 +2091,7 @@ impl Host {
         if let Some(check) = card.as_ref().and_then(|c| c.check.clone()) {
             lists.push(Some(check));
         }
-        self.sends_signal(&mut submitted, late);
+        self.sends_signal(submitted, late);
         let prepared = std::time::Instant::now();
         // What the lists touch, kept with the flight for the other queue's
         // work while they may run; the lists behind the other queue's
@@ -2151,7 +2151,7 @@ impl Host {
                 // thread queued it: the lists may read what any of them
                 // copies.
                 self.behind_copies(queue);
-                self.send_groups(&mut submitted, queue, &lists, &ends)
+                self.send_groups(submitted, queue, &lists, &ends)
             });
             self.card_sent(queue);
             crate::submitzones::to(crate::submitzones::Place::After);
@@ -2246,7 +2246,7 @@ impl Host {
             // SAFETY: closed lists; the fence and event are ours.
             unsafe {
                 let waited = self
-                    .send_lists(&mut submitted, crate::queues::GRAPHICS, group)
+                    .send_lists(submitted, crate::queues::GRAPHICS, group)
                     .and_then(|value| {
                         self.card_sent(crate::queues::GRAPHICS);
                         self.fences[crate::queues::GRAPHICS].SetEventOnCompletion(value, self.event)
@@ -2447,7 +2447,7 @@ impl Host {
         // For copies in the card's memory the compare has run there: the
         // pieces that differ are fetched and merged.
         if let Some(card) = &card {
-            self.card_back(card, &mut submitted, &mut FastSet::default());
+            self.card_back(card, submitted, &mut FastSet::default());
         }
         hand_back(&back);
         if let Some(card) = card {

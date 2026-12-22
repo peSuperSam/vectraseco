@@ -467,7 +467,6 @@ fn packed_bc7(t: &Tables) -> impl FnMut(usize, &[u8], &mut [u8]) -> Result<(), E
 /// Decodes the lanes `CHUNK` blocks at a time and makes each block from its
 /// record with `make` (given the block number). An error of the lanes wins
 /// over one of a block, as when all records were decoded first.
-
 fn blocks(
     t: &Tables,
     mut lanes: Lanes,

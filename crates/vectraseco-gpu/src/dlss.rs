@@ -1320,7 +1320,10 @@ fn read<T: Copy>(desc: *const u8, offset: usize) -> T {
 /// own taken (the title took the FidelityFX path itself), for the default.
 /// A context is written whatever the runtime answered: the title does not
 /// test the result (`gctx_ffx_fsr_create_context_q`).
-pub extern "system" fn create_context(
+///
+/// # Safety
+/// Called by the title, as `amd_fidelityfx_dx12.dll`'s: `context` is null or the title's slot for a context, and `desc` null or its description.
+pub unsafe extern "system" fn create_context(
     context: *mut *mut c_void,
     desc: *const u8,
     _alloc: *const c_void,
@@ -1377,7 +1380,10 @@ pub extern "system" fn create_context(
 }
 
 /// `ffxDestroyContext(context, allocator)`.
-pub extern "system" fn destroy_context(context: *mut *mut c_void, _alloc: *const c_void) -> u32 {
+///
+/// # Safety
+/// Called by the title, as `amd_fidelityfx_dx12.dll`'s: `context` is null or the title's slot for a context made by [`create_context`].
+pub unsafe extern "system" fn destroy_context(context: *mut *mut c_void, _alloc: *const c_void) -> u32 {
     if context.is_null() {
         return FFX_PARAMETER;
     }
@@ -1408,7 +1414,11 @@ fn halton(index: i32, base: i32) -> f32 {
 
 /// `ffxQuery(context, description)`: on an FSR context the runtime's
 /// answer ([`crate::fsr::query`]), else answered here.
-pub extern "system" fn query(context: *mut *mut c_void, desc: *mut u8) -> u32 {
+///
+/// # Safety
+/// Called by the title, as `amd_fidelityfx_dx12.dll`'s: `context` is null or the title's slot for a context made by [`create_context`],
+/// and `desc` null or its description.
+pub unsafe extern "system" fn query(context: *mut *mut c_void, desc: *mut u8) -> u32 {
     if desc.is_null() {
         return FFX_PARAMETER;
     }
@@ -1676,7 +1686,11 @@ pub(crate) const CARD_UPSCALING: &str = "layer: DLSS upscaling";
 /// `ffxDispatch(context, description)`: on an FSR context the runtime's
 /// dispatch ([`crate::fsr::dispatch`]), else DLSS evaluated where the
 /// title's list stands.
-pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u32 {
+///
+/// # Safety
+/// Called by the title, as `amd_fidelityfx_dx12.dll`'s: `context` is null or the title's slot for a context made by [`create_context`],
+/// and `desc` null or its description.
+pub unsafe extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u32 {
     let _zone = vectraseco_tracy::zone!("upscaler: evaluate");
     if context.is_null() || desc.is_null() {
         return FFX_PARAMETER;

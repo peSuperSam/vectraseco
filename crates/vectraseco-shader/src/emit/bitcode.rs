@@ -1301,7 +1301,7 @@ impl Module {
                             }
                         }
                         // Round_{ne,ni,pi,z}: always finite iff input finite; grows by <= 1.
-                        Some(26 | 27 | 28 | 29) => self
+                        Some(26..=29) => self
                             .max_abs_f32(args[1], next, visiting)
                             .map(|m| (m + 1.0).min(f64::from(f32::MAX))),
                         _ => None,

@@ -77,10 +77,7 @@ pub(crate) fn on() -> bool {
             .map(|v| v.trim().to_ascii_lowercase());
         let auto = asked.as_deref() == Some("auto");
         // Default ON (benchmarked +6.8% city FPS, 100% GPU util); opt out via `VSECO_DEFER_LISTS=0`/`off`.
-        let enabled = match asked.as_deref() {
-            Some("0" | "off" | "false" | "no") => false,
-            _ => true,
-        };
+        let enabled = !matches!(asked.as_deref(), Some("0" | "off" | "false" | "no"));
         if !enabled {
             return false;
         }

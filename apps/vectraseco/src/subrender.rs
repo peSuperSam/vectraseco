@@ -163,7 +163,7 @@ fn track_cell_slow(entry: usize) -> &'static [std::sync::atomic::AtomicU64; 6] {
         return cells;
     }
     let mut map = shard.write().unwrap_or_else(|e| e.into_inner());
-    *map.get_or_insert_with(Default::default)
+    map.get_or_insert_with(Default::default)
         .entry(entry)
         .or_insert_with(|| {
             Box::leak(Box::new(

@@ -1308,9 +1308,9 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
     {
         with.root_srvs.push(SLOT_SHIFTS);
     }
-    let undeclared = file.bindings.iter().find_map(|b| {
+    let undeclared = file.bindings.iter().find(|b| {
         let unbounded = b.upper < b.lower || b.upper - b.lower >= 256;
-        (unbounded || (b.lower..=b.upper).any(|r| !declared(&with, b, r))).then_some(b)
+        unbounded || (b.lower..=b.upper).any(|r| !declared(&with, b, r))
     });
     if let Some(b) = undeclared {
         REFUSED.fetch_add(1, Relaxed);
@@ -1569,7 +1569,7 @@ mod tests {
         use std::path::Path;
         let repo = Path::new("repo");
         let target = repo.join("target");
-        // `cargo build --release -p larp`: target\release\vectraseco.exe, and build.rs
+        // `cargo build --release -p vectraseco`: target\release\vectraseco.exe, and build.rs
         // writes target\shader-replace, one level up.
         let plain = target.join("release");
         assert_eq!(
