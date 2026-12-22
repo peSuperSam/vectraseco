@@ -139,6 +139,8 @@ cargo test -p vectraseco-launcher
 $env:RUSTFLAGS='-C target-cpu=znver3'; cargo build --profile local -p vectraseco-launcher
 ```
 
+To look at the screens without building Rust, `npm --prefix apps/vectraseco-launcher/ui run dev` and open `http://localhost:1420/` in a browser. Outside Tauri, a development build answers every command with made-up data from `ui/src/dev/preview.ts`; `?scene=cold`, `update`, `no-folder`, `tour` or `crash` picks a situation. `run build` leaves that file out.
+
 Deploy over the existing desktop folder (same filename, never a `v2` copy). Fails if the launcher is still running:
 
 ```powershell
