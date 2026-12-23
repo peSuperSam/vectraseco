@@ -1005,6 +1005,7 @@ impl Host {
         // the signal is sent.)
         if !lists.is_empty() {
             crate::cardzones::sending(self, queue);
+            validation::sent(lists);
             // SAFETY: closed lists and our queue.
             unsafe { self.queues[queue].ExecuteCommandLists(lists) };
         }
@@ -1043,6 +1044,7 @@ impl Host {
         let mut start = 0;
         for &end in ends {
             crate::cardzones::sending(self, queue);
+            validation::sent(&lists[start..end]);
             // SAFETY: closed lists and our queue.
             unsafe { self.queues[queue].ExecuteCommandLists(&lists[start..end]) };
             marks.push(self.signal(submitted, queue)?);
@@ -2607,6 +2609,7 @@ pub(crate) use diag::{
 #[cfg(feature = "diagnostics")]
 pub(crate) use diag::{heap_kind, let_go_at_null, shown_after_let_go, timing_run, watch_shown};
 use diag::*;
+pub(crate) mod validation;
 
 mod present;
 use present::Presenter;

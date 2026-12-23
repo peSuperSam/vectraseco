@@ -497,6 +497,9 @@ pub(super) fn create() -> windows::core::Result<Host> {
         let messages = debug
             .then(|| device.cast::<ID3D12InfoQueue>().ok())
             .flatten();
+        if let Some(messages) = &messages {
+            validation::filter(messages);
+        }
         // With Streamline's frame generation the direct queue is made through
         // its device proxy (the native queue behind it is ours to submit on).
         let queue: ID3D12CommandQueue = match crate::slfg::device_made(&device) {

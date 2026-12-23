@@ -966,6 +966,7 @@ impl Host {
                         severity = m.Severity.0,
                         "D3D12 debug layer: {text}"
                     );
+                    validation::explain(m.ID.0, text);
                     if m.Severity.0 <= D3D12_MESSAGE_SEVERITY_ERROR.0 && first_error.is_none() {
                         first_error = Some(text.to_owned());
                     }
@@ -973,6 +974,7 @@ impl Host {
             }
             queue.ClearStoredMessages();
         }
+        validation::lost(queue);
         first_error
     }
 }

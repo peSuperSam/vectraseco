@@ -277,6 +277,7 @@ fn take(kind: usize, taken: bool) -> windows::core::Result<Arc<Pooled>> {
 /// thread's allocators: the lease it holds until its recording is done
 /// with. The list's earlier submission need not have finished.
 pub(crate) fn open(kind: usize, list: &ID3D12GraphicsCommandList) -> windows::core::Result<Lease> {
+    crate::host::validation::opened(list);
     // SAFETY: a closed list of ours, onto an allocator of its type no other
     // list is recording on.
     open_with(kind, |allocator| unsafe { list.Reset(allocator, None) }).map(|(lease, ())| lease)
@@ -290,9 +291,12 @@ pub(crate) fn create(
 ) -> windows::core::Result<(Lease, ID3D12GraphicsCommandList)> {
     // SAFETY: plain object creation, on an allocator of its type no other
     // list is recording on.
-    open_with(kind, |allocator| unsafe {
+    let made: (Lease, ID3D12GraphicsCommandList) = open_with(kind, |allocator| unsafe {
         device.CreateCommandList(0, KINDS[kind], allocator, None)
-    })
+    })?;
+    // (Its address may be that of a list that is gone.)
+    crate::host::validation::opened(&made.1);
+    Ok(made)
 }
 
 /// A new list of `kind`, closed, on no allocator ([`open`] opens it).

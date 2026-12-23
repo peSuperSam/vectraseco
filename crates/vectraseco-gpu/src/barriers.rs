@@ -528,6 +528,7 @@ pub(crate) fn read_first(texture: &ID3D12Resource, last: u32, depth: bool) -> Op
 
 /// One `Barrier` call of the texture barriers `barriers` into `list`, a
 /// list of the layer's own (nothing for none).
+#[track_caller]
 pub(crate) fn record_textures(list: &ID3D12GraphicsCommandList, barriers: &[Texture]) {
     if barriers.is_empty() {
         return;
@@ -1690,8 +1691,21 @@ fn sanitize_compute_texture(b: &Texture) -> Texture {
 
 /// One `Barrier` call of the global barriers `globals` and the texture
 /// barriers `textures` (not both empty), a group of each kind there is.
+#[track_caller]
 fn record(list7: &ID3D12GraphicsCommandList7, globals: &[Global], textures: &[Texture]) {
     count_call();
+    let from = std::panic::Location::caller();
+    crate::host::validation::recorded(
+        list7,
+        textures.iter().map(|t| crate::host::validation::Noted {
+            resource: t.resource as usize,
+            sync: t.sync,
+            access: t.access,
+            layout: t.layout,
+            sub: t.sub,
+            from,
+        }),
+    );
     let on_compute = crate::queues::async_compute()
         && unsafe { list7.GetType() }
             == windows::Win32::Graphics::Direct3D12::D3D12_COMMAND_LIST_TYPE_COMPUTE;
