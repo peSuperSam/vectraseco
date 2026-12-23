@@ -1377,13 +1377,13 @@ fn file_id(request: &Request) -> Option<&store::FileId> {
 
 /// A compressed request's source as the last stage takes it: read, and
 /// with zlib before BCPack (the console's order) inflated.
-fn unpacked_source(request: &Request, bc: u8) -> Result<Cow<'static, [u8]>, HRESULT> {
+fn unpacked_source(request: &Request, bc: u8) -> Result<Source, HRESULT> {
     let source = read_source(request).map_err(|hr| fail(request, hr, "reading the source"))?;
     if bc != 0 && request.options & ZLIB != 0 {
         let mut packed = vec![0; request.intermediate_size as usize];
         let n = inflate(&source, &mut packed).map_err(|hr| fail(request, hr, "zlib"))?;
         packed.truncate(n);
-        return Ok(Cow::Owned(packed));
+        return Ok(Source(Cow::Owned(packed)));
     }
     Ok(source)
 }
@@ -1403,51 +1403,24 @@ fn unpack(request: &Request, bc: u8, tables: Option<&Tables>, source: &[u8], out
 /// that ends short of `out` passes: the title's chunks fill it exactly, and
 /// nothing says that is required.
 fn inflate(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
-    let _zone = vectraseco_tracy::zone!("dstorage: inflate");
+    let _zone = vectraseco_tracy::Worked::new(vectraseco_tracy::zone!("dstorage: inflate"));
     stats::timed(Phase::Inflate, || inflate_into(source, out))
 }
 
 fn inflate_into(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
     thread_local! {
-        static INFLATE: std::cell::RefCell<zlib_rs::Inflate> =
-            std::cell::RefCell::new(zlib_rs::Inflate::new(true, 15));
+        static INFLATE: std::cell::RefCell<libdeflater::Decompressor> =
+            std::cell::RefCell::new(libdeflater::Decompressor::new());
     }
+    // The whole source and the whole destination are at hand, which is all
+    // libdeflate takes. It checks the stream's own sum, and refuses one that
+    // is cut short, damaged or longer than `out`. Of a stream that ends short
+    // of `out` it may have written a little past the end, inside `out`.
     INFLATE.with_borrow_mut(|state| {
-        state.reset(true);
-        // `Inflate::decompress` cannot distinguish a valid empty stream from
-        // an insufficient buffer when `avail_out == 0`, so use a 1-byte scratch
-        // destination and verify `written <= out_len` afterward.
-        let out_len = out.len();
-        let mut scratch = [0u8; 1];
-        let dest = if out_len == 0 { &mut scratch[..] } else { out };
-        let (mut in_pos, mut out_pos) = (0usize, 0usize);
-        let status = loop {
-            match state.decompress(
-                &source[in_pos..],
-                &mut dest[out_pos..],
-                zlib_rs::InflateFlush::NoFlush,
-            ) {
-                Ok(zlib_rs::Status::StreamEnd) => break Ok(zlib_rs::Status::StreamEnd),
-                Ok(zlib_rs::Status::Ok) => {
-                    let next_in = state.total_in() as usize;
-                    let next_out = state.total_out() as usize;
-                    if next_in == in_pos && next_out == out_pos {
-                        break Ok(zlib_rs::Status::BufError);
-                    }
-                    in_pos = next_in;
-                    out_pos = next_out;
-                }
-                other => break other,
-            }
-        };
-        let written = state.total_out() as usize;
-        match status {
-            Ok(zlib_rs::Status::StreamEnd) if written <= out_len => Ok(written),
-            other => {
-                tracing::debug!(?other, "dstorage: zlib stream");
-                Err(INVALID_DATA)
-            }
-        }
+        state.zlib_decompress(source, out).map_err(|error| {
+            tracing::debug!(?error, "dstorage: zlib stream");
+            INVALID_DATA
+        })
     })
 }
 
@@ -1474,24 +1447,71 @@ fn load_bcpack_tables() -> Result<Tables, String> {
     Tables::builtin().map_err(|e| format!("the built-in BCPack tables: {e}"))
 }
 
+thread_local! {
+    /// The bytes the thread's last file source was read into, for its next
+    /// ([`Source`]): no memory asked for and cleared at each read.
+    static READ_INTO: std::cell::Cell<Vec<u8>> = const { std::cell::Cell::new(Vec::new()) };
+}
+/// The largest of them kept from one request to the next.
+const READ_INTO_KEPT: usize = 8 << 20;
+
+/// A compressed request's source: borrowed from the title's memory, or our
+/// own bytes, which the thread that lets it go keeps for its next read.
+struct Source(Cow<'static, [u8]>);
+
+impl std::ops::Deref for Source {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl Drop for Source {
+    fn drop(&mut self) {
+        if let Cow::Owned(bytes) = &mut self.0
+            && bytes.capacity() <= READ_INTO_KEPT
+        {
+            let bytes = std::mem::take(bytes);
+            // (Not while the thread ends: they are freed.)
+            let _ = READ_INTO.try_with(|kept| {
+                let was = kept.take();
+                kept.set(if was.capacity() > bytes.capacity() { was } else { bytes });
+            });
+        }
+    }
+}
+
+/// `len` bytes to be written over whole, in the thread's kept memory: they
+/// hold what an earlier read left, zeros past it.
+fn kept_bytes(len: usize) -> Vec<u8> {
+    let mut bytes = READ_INTO.take();
+    if bytes.capacity() < len {
+        // Made anew: growing it would copy what it holds.
+        return vec![0; len];
+    }
+    bytes.resize(len, 0);
+    bytes
+}
+
 /// A compressed request's source: borrowed from memory, or read from the
 /// file.
-fn read_source(request: &Request) -> Result<Cow<'static, [u8]>, HRESULT> {
+fn read_source(request: &Request) -> Result<Source, HRESULT> {
     let _zone = vectraseco_tracy::zone!("dstorage: read the source");
     let size = request.source_size as usize;
     if request.options & MEMORY_SOURCE != 0 {
         // SAFETY: the title's source holds `size` bytes until completion.
         let bytes = unsafe { std::slice::from_raw_parts(request.source.cast(), size) };
-        return Ok(Cow::Borrowed(bytes));
+        return Ok(Source(Cow::Borrowed(bytes)));
     }
-    let mut bytes = vec![0; size];
-    read_into(request, &mut bytes)?;
-    Ok(Cow::Owned(bytes))
+    // A read that fails gives nothing out, and its memory is kept all the same.
+    let mut source = Source(Cow::Owned(kept_bytes(size)));
+    read_into(request, source.0.to_mut())?;
+    Ok(source)
 }
 
 /// Fills `out` (the source size) from the request's file or memory.
 fn read_into(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
-    let _zone = vectraseco_tracy::zone!("dstorage: read");
+    let _zone = vectraseco_tracy::Worked::new(vectraseco_tracy::zone!("dstorage: read"));
     stats::timed(Phase::Read, || read_from(request, out))
 }
 
@@ -1618,6 +1638,122 @@ mod queue_tests {
             hint.contains("requested range") && hint.contains("file size")
         }));
         assert_eq!(failure_hint(E_INVALIDARG), None);
+    }
+
+    /// What zlib-rs, which inflated the title's reads before, makes of a
+    /// stream: its bytes, or `None` if it refuses it.
+    fn inflated_by_zlib_rs(source: &[u8], len: usize) -> Option<Vec<u8>> {
+        // (One byte more, to tell a full destination from a stream too long.)
+        let mut out = vec![0; len + 1];
+        let mut state = zlib_rs::Inflate::new(true, 15);
+        let status = state.decompress(source, &mut out, zlib_rs::InflateFlush::NoFlush);
+        let written = state.total_out() as usize;
+        (matches!(status, Ok(zlib_rs::Status::StreamEnd)) && written <= len).then(|| {
+            out.truncate(written);
+            out
+        })
+    }
+
+    /// Bytes with runs and noise, so a stream has matches and literals.
+    fn sample(len: usize) -> Vec<u8> {
+        let mut x = 0x9e37_79b9_u32;
+        (0..len)
+            .map(|i| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                if (i / 97) % 3 == 0 {
+                    x as u8
+                } else {
+                    (i / 7) as u8 & 0x3f
+                }
+            })
+            .collect()
+    }
+
+    fn deflated(bytes: &[u8], level: i32) -> Vec<u8> {
+        let mut packed = vec![0; zlib_rs::compress_bound(bytes.len())];
+        let (packed, code) =
+            zlib_rs::compress_slice(&mut packed, bytes, zlib_rs::DeflateConfig::new(level));
+        assert_eq!(code, zlib_rs::ReturnCode::Ok);
+        packed.to_vec()
+    }
+
+    #[test]
+    fn a_read_source_leaves_its_memory_for_the_threads_next() {
+        let first = Source(Cow::Owned(kept_bytes(64)));
+        let at = first.as_ptr();
+        assert_eq!(first.len(), 64);
+        drop(first);
+        let mut next = kept_bytes(16);
+        assert_eq!((next.as_ptr(), next.len()), (at, 16));
+        next.fill(7);
+        drop(Source(Cow::Owned(next)));
+        // Longer than the last: zeros past what it left.
+        let longer = kept_bytes(32);
+        assert_eq!(longer.as_ptr(), at);
+        assert_eq!((&longer[..16], &longer[16..]), (&[7; 16][..], &[0; 16][..]));
+        // Longer than its memory: made anew.
+        drop(Source(Cow::Owned(longer)));
+        assert_eq!(kept_bytes(100_000), vec![0; 100_000]);
+        // One too large is not kept, and a borrowed one leaves nothing.
+        drop(Source(Cow::Owned(vec![1; READ_INTO_KEPT + 1])));
+        drop(Source(Cow::Borrowed(b"title")));
+        assert_eq!(READ_INTO.take().capacity(), 0);
+    }
+
+    #[test]
+    fn whole_streams_inflate_to_their_bytes() {
+        for len in [0, 1, 7, 258, 4096, 65_536, 300_000] {
+            for level in [0, 1, 6, 9] {
+                let bytes = sample(len);
+                let mut packed = deflated(&bytes, level);
+                let mut out = vec![0xaa; len];
+                assert_eq!(
+                    inflate_into(&packed, &mut out),
+                    Ok(len),
+                    "{len} bytes, level {level}"
+                );
+                assert_eq!(out, bytes);
+                // A destination with room to spare: the stream's own length.
+                let mut roomy = vec![0xaa; len + 100];
+                assert_eq!(inflate_into(&packed, &mut roomy), Ok(len));
+                assert_eq!(roomy[..len], bytes);
+                // Padding after the stream is not read.
+                packed.extend_from_slice(&[0x5a; 16]);
+                assert_eq!(inflate_into(&packed, &mut out), Ok(len));
+                // One byte too few to hold it.
+                if len > 0 {
+                    assert_eq!(
+                        inflate_into(&packed, &mut out[..len - 1]),
+                        Err(INVALID_DATA)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cut_and_damaged_streams_are_refused_as_zlib_rs_refuses_them() {
+        let bytes = sample(5000);
+        let packed = deflated(&bytes, 6);
+        let mut out = vec![0; bytes.len()];
+        for cut in 0..packed.len() {
+            assert_eq!(
+                inflate_into(&packed[..cut], &mut out),
+                Err(INVALID_DATA),
+                "cut at {cut}"
+            );
+        }
+        for at in 0..packed.len() * 8 {
+            let mut bad = packed.clone();
+            bad[at / 8] ^= 1 << (at % 8);
+            let ours = inflate_into(&bad, &mut out).ok().map(|n| out[..n].to_vec());
+            assert_eq!(ours, inflated_by_zlib_rs(&bad, bytes.len()), "bit {at}");
+        }
+        // A refused stream leaves nothing behind for the next.
+        assert_eq!(inflate_into(&packed, &mut out), Ok(bytes.len()));
+        assert_eq!(out, bytes);
     }
 
     /// The queue's table has spare slots past the 2020 ones, each its own
