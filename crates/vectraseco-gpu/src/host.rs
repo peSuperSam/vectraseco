@@ -600,9 +600,11 @@ mod compare_landing_tests;
 
 mod flights;
 pub(crate) use flights::{
-    CARD_CONSTANTS, CONSTANTS_IN_PLACE, fallback_fetched_mark, flights_write, flights_write_only, late,
-    late_met, late_signal, settle_for_fence, settle_for_suspend,
+    CARD_CONSTANTS, fallback_fetched_mark, flights_write, flights_write_only, late, late_met,
+    late_signal, settle_for_fence, settle_for_suspend,
 };
+#[cfg(feature = "diagnostics")]
+pub(crate) use flights::CONSTANTS_IN_PLACE;
 #[cfg(test)]
 pub(crate) use flights::set_line_landing;
 use flights::*;

@@ -4,6 +4,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::tally::Tally;
 #[cfg(feature = "diagnostics")]
 use crate::object::This;
 
@@ -150,11 +151,11 @@ pub(crate) fn window_report(frames: f64) {
 pub(super) static UPLOAD_VIEWS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
 /// Draws recorded on the host GPU since the last frame line.
-pub(super) static DRAWN: AtomicU64 = AtomicU64::new(0);
+pub(super) static DRAWN: Tally = Tally::new();
 
 /// Draws run on the host so far.
 pub(crate) fn drawn() -> u64 {
-    DRAWN.load(Ordering::Relaxed)
+    DRAWN.total()
 }
 
 /// The draws traced since the last present (diagnostics builds, with
@@ -244,10 +245,10 @@ pub(super) fn dropped(pipeline: usize) {
 }
 
 /// Dispatches run on the host so far.
-pub(super) static DISPATCHED: AtomicU64 = AtomicU64::new(0);
+pub(super) static DISPATCHED: Tally = Tally::new();
 
 pub(crate) fn dispatched() -> u64 {
-    DISPATCHED.load(Ordering::Relaxed)
+    DISPATCHED.total()
 }
 
 /// Diagnostics: indirect dispatches of programs with a group base executed

@@ -1252,6 +1252,9 @@ pub fn written(address: usize, len: usize, event: Event) {
     let mut refused = false;
     loop {
         let mut feed = feed();
+        // For the diagnostics' line alone ([`line`]): no clock is read under
+        // the lock without them.
+        #[cfg(feature = "diagnostics")]
         let held = std::time::Instant::now();
         let Some(heap) = &feed.heap else {
             drop(feed);
@@ -1300,6 +1303,7 @@ pub fn written(address: usize, len: usize, event: Event) {
             }
         }
         drop(feed);
+        #[cfg(feature = "diagnostics")]
         count(HELD_US, held.elapsed().as_micros() as u64);
         // Made for a range that came out otherwise: dropped unlocked.
         drop(made.take());
@@ -2350,8 +2354,9 @@ pub(crate) fn report(frames: f64) {
 
 /// For the frame line, when the heap is fed: per frame, the copies queued
 /// and their megabytes by [`Event`], the ranges refused and dropped, and
-/// the microseconds announcements held the feed's lock. (What the copy
-/// queue was sent, and the submissions put behind it: `crate::host`
+/// the microseconds the feed's lock was held (by announcements only with the
+/// diagnostics feature: [`written`]; else by the submissions alone). (What the
+/// copy queue was sent, and the submissions put behind it: `crate::host`
 /// `copy_line`.)
 pub(crate) fn line(frames: f64) {
     let c: [u64; 2 * EVENTS + 6] = std::array::from_fn(|i| COUNTS[i].swap(0, Ordering::Relaxed));

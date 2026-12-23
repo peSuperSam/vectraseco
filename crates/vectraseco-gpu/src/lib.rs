@@ -134,6 +134,7 @@ mod staging;
 mod stall;
 pub mod streamed;
 pub mod tablefill;
+mod tally;
 mod tdr;
 pub mod texevents;
 #[cfg(feature = "diagnostics")]

@@ -1372,6 +1372,7 @@ fn table_constants(
                 u64::from(size),
                 Ask::sized(Who::TableCbv, u64::from(size)),
             );
+            #[cfg(feature = "diagnostics")]
             crate::host::CONSTANTS_IN_PLACE.fetch_add(1, Ordering::Relaxed);
             #[cfg(feature = "diagnostics")]
             drawstat::add(
@@ -2462,7 +2463,7 @@ impl State {
         crate::passrec::after(list, recorded);
         #[cfg(feature = "diagnostics")]
         self.note_views(list, true, None);
-        DISPATCHED.fetch_add(1, Ordering::Relaxed);
+        DISPATCHED.one();
     }
 
     /// Runs a mesh dispatch of `x` groups on the host (the title's mesh
@@ -2510,7 +2511,7 @@ impl State {
             self.cells_after(list, cells);
             #[cfg(feature = "diagnostics")]
             self.note_views(list, false, None);
-            DRAWN.fetch_add(1, Ordering::Relaxed);
+            DRAWN.one();
             true
         } else {
             false
@@ -4269,7 +4270,7 @@ impl State {
             self.cells_after(list, cells);
             #[cfg(feature = "diagnostics")]
             self.note_views(list, false, None);
-            DRAWN.fetch_add(1, Ordering::Relaxed);
+            DRAWN.one();
         }
         self.queried(list, ran);
         if !ran {
@@ -4365,7 +4366,7 @@ impl State {
             self.cells_after(list, cells);
             #[cfg(feature = "diagnostics")]
             self.note_views(list, false, None);
-            DRAWN.fetch_add(1, Ordering::Relaxed);
+            DRAWN.one();
         }
         self.queried(list, ran);
         if !ran {
@@ -4636,9 +4637,9 @@ impl State {
             }),
         );
         if kind == DISPATCH {
-            DISPATCHED.fetch_add(1, Ordering::Relaxed);
+            DISPATCHED.one();
         } else {
-            DRAWN.fetch_add(1, Ordering::Relaxed);
+            DRAWN.one();
         }
         true
     }

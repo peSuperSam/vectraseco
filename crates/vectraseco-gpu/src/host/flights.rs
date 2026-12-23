@@ -1168,6 +1168,7 @@ pub(super) static FILL_LATE: [std::sync::atomic::AtomicU64; 6] =
 /// Since the last frame-rate line: tables' constant views in the fed
 /// graphics heap read where they are, in the heap view
 /// (`crate::draw`'s `table_constants`).
+#[cfg(feature = "diagnostics")]
 pub(crate) static CONSTANTS_IN_PLACE: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 /// Constant views whose bytes are in a buffer on the card
