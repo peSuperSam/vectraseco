@@ -2024,11 +2024,11 @@ impl Store {
                 "the system reports no budget for the card's memory: nothing is kept, or up to VSECO_KEPT_MIPS_MB if set"
                     .into()
             });
-            self.limit = kept_limit(None, kept_cap());
+            self.limit = kept_limit(None, 0, kept_cap());
             self.trim_to_limit(frame);
             return;
         };
-        self.limit = kept_limit(Some(f.target()), kept_cap());
+        self.limit = kept_limit(Some(f.target()), f.used, kept_cap());
         self.trim_to_limit(frame);
         let going: u64 = self.going.iter().map(|g| g.2).sum();
         let asked = f
@@ -2076,14 +2076,25 @@ impl Store {
 
 /// An explicit launch limit takes precedence over the target-based ceiling,
 /// with a budget for the card's memory (`target`) or without one (then
-/// nothing is kept unless the limit asks for it).
-fn kept_limit(target: Option<u64>, cap: Option<u64>) -> u64 {
+/// nothing is kept unless the limit asks for it). Where the card's use
+/// (`used`) leaves room under the target, a quarter of that room comes on
+/// top, up to [`KEPT_MOST`]: on a 16 GB card the 512 MiB stood full for whole
+/// sessions with 5 GB of the budget free. The room shrinks as the kept
+/// textures and the title's own fill it, and the ceiling with it.
+fn kept_limit(target: Option<u64>, used: u64, cap: Option<u64>) -> u64 {
     match (cap, target) {
         (Some(cap), _) => cap,
-        (None, Some(target)) => (target / 24).clamp(128 << 20, 512 << 20),
+        (None, Some(target)) => {
+            let least = (target / 24).clamp(128 << 20, 512 << 20);
+            (least + target.saturating_sub(used) / 4).min(KEPT_MOST)
+        }
         (None, None) => 0,
     }
 }
+
+/// The most [`kept_limit`] gives by itself: what the card holds counts
+/// towards the system's commit too, short on PCs with 16 GB of memory.
+const KEPT_MOST: u64 = 1 << 30;
 
 /// `VSECO_KEPT_MIPS_MB=<n>`: an optional override of [`kept_limit`], in MiB.
 fn kept_cap() -> Option<u64> {
@@ -2115,19 +2126,35 @@ mod kept_cap_tests {
 
     #[test]
     fn the_mip_ceiling_scales_with_the_target_and_honours_explicit_limits() {
-        assert_eq!(kept_limit(Some(0), None), 128 << 20);
-        assert_eq!(kept_limit(Some(7680 << 20), None), 320 << 20);
-        assert_eq!(kept_limit(Some(u64::MAX), None), 512 << 20);
-        assert_eq!(kept_limit(Some(7680 << 20), Some(0)), 0);
-        assert_eq!(kept_limit(Some(7680 << 20), Some(1024 << 20)), 1024 << 20);
+        let full = |target| kept_limit(Some(target), target, None);
+        assert_eq!(full(0), 128 << 20);
+        assert_eq!(full(7680 << 20), 320 << 20);
+        assert_eq!(full(u64::MAX), 512 << 20);
+        assert_eq!(kept_limit(Some(7680 << 20), 0, Some(0)), 0);
+        assert_eq!(
+            kept_limit(Some(7680 << 20), 0, Some(2048 << 20)),
+            2048 << 20
+        );
+    }
+
+    #[test]
+    fn room_under_the_target_raises_the_mip_ceiling_up_to_its_most() {
+        let at = |target: u64, used: u64| kept_limit(Some(target << 20), used << 20, None) >> 20;
+        // An 8 GB card with its budget nearly used: as good as before.
+        assert_eq!(at(7680, 7600), 320 + 20);
+        // Past the target: no room, never less than the ceiling without it.
+        assert_eq!(at(7680, 9000), 320);
+        // Some room: a quarter of it. Much: no more than the most.
+        assert_eq!(at(14400, 13400), 512 + 250);
+        assert_eq!(at(14400, 9600), 1024);
     }
 
     #[test]
     fn with_no_card_budget_only_an_explicit_limit_keeps_anything() {
-        assert_eq!(kept_limit(None, None), 0);
+        assert_eq!(kept_limit(None, 0, None), 0);
         // VSECO_KEPT_MIPS_MB still takes precedence (#2470 item 7).
-        assert_eq!(kept_limit(None, Some(256 << 20)), 256 << 20);
-        assert_eq!(kept_limit(None, Some(0)), 0);
+        assert_eq!(kept_limit(None, 0, Some(256 << 20)), 256 << 20);
+        assert_eq!(kept_limit(None, 0, Some(0)), 0);
     }
 
     #[test]
