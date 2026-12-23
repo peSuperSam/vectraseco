@@ -205,6 +205,29 @@ select {
   opacity: 0.7;
 }
 
+/* The one thing to do next in a window. */
+.oly-btn-main {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 6px 16px;
+  background: var(--color-gold-soft);
+  color: var(--color-navy);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.oly-btn-main:hover:not(:disabled) {
+  background: #ffd693;
+}
+
+.oly-btn-main:disabled {
+  background: var(--color-elevated);
+  color: var(--color-muted);
+}
+
 .oly-page-enter-active {
   transition:
     opacity 160ms cubic-bezier(0.2, 0.8, 0.2, 1),

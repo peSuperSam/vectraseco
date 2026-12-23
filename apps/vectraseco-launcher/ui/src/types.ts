@@ -132,6 +132,22 @@ export interface SupportInfo {
   checks: { id: string; ok: boolean }[];
 }
 
+/** What a report is about; `idea` carries no files. */
+export type ReportKind = "wont_open" | "crash" | "slow" | "picture" | "other" | "idea";
+/** What the Support guide starts from. */
+export type Trouble = "wont_open" | "crash" | "slow" | "picture";
+
+export interface ReportFile {
+  name: string;
+  bytes: number;
+  on: boolean;
+}
+
+export interface Report {
+  name: string;
+  bytes: number;
+}
+
 export interface GameExited {
   exit_code: number;
 }

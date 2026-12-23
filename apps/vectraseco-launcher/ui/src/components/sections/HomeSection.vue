@@ -197,7 +197,7 @@ const stats = computed(() => {
             class="oly-btn mt-1.5 self-start"
             :disabled="!canPlay"
             :title="t('home.safeHelp')"
-            @click="play(true)"
+            @click="play({ safe: true })"
           >
             {{ t("home.safePlay") }}
           </button>

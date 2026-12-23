@@ -10,6 +10,7 @@ import Icon from "./components/Icon.vue";
 import NoticeBell from "./components/NoticeBell.vue";
 import NoticeToasts from "./components/NoticeToasts.vue";
 import Onboarding from "./components/Onboarding.vue";
+import ReportDialog from "./components/ReportDialog.vue";
 import SplashScreen from "./components/SplashScreen.vue";
 import Wordmark from "./components/Wordmark.vue";
 import HomeSection from "./components/sections/HomeSection.vue";
@@ -24,33 +25,16 @@ import { exitCodeHex, formatBytes } from "./types";
 const launcher = useLauncher();
 provide(launcherKey, launcher);
 const {
-  state, splash, playing, prewarming, confirmCache, busy, tour, section, crash, updateCode, updateLabel,
-  splashLines, sections, notices, crashHint, afterSplash, finishTour, clearCache, openPath,
-  zipLogs, openLink, play, canPlay, newRelease, startError, start,
+  state, splash, playing, prewarming, confirmCache, tour, section, crash, updateCode, updateLabel,
+  splashLines, sections, notices, crashHint, cardLost, reporting, afterSplash, finishTour, clearCache, openPath,
+  openLink, play, canPlay, newRelease, startError, start,
 } = launcher;
 
 const bellOpen = ref(false);
-const crashCopied = ref(false);
 function dismissCrash() {
   crash.value = null;
   const kept = notices.list.value.find((item) => item.id === "crash");
   if (kept) notices.hide(kept, true);
-}
-async function copyCrashSummary() {
-  if (!crash.value) return;
-  const text = [
-    `VectraSeco v${state.value?.version ?? "?"}`,
-    `Exit code: ${crash.value.exit_code} (${exitCodeHex(crash.value.exit_code)})`,
-    state.value?.host.gpu ? `GPU: ${state.value.host.gpu}` : "",
-    crashHint.value ? `Hint: ${crashHint.value}` : "",
-  ].filter(Boolean).join("\n");
-  try {
-    await navigator.clipboard.writeText(text);
-    crashCopied.value = true;
-    window.setTimeout(() => { crashCopied.value = false; }, 2000);
-  } catch (error) {
-    console.warn(error);
-  }
 }
 
 onMounted(loadBackground);
@@ -67,7 +51,7 @@ function onKeydown(event: KeyboardEvent) {
   if (target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
   if (event.ctrlKey && event.key === "Enter" && canPlay.value) {
     event.preventDefault();
-    void play(false);
+    void play();
     return;
   }
   if (!event.ctrlKey && !event.altKey && !event.metaKey) {
@@ -175,10 +159,10 @@ const linkButton =
           </p>
           <p v-if="crashHint" class="mt-2 text-[12px] leading-5 text-warn">{{ crashHint }}</p>
           <div class="mt-3 flex flex-wrap gap-2">
-            <button class="oly-btn" :disabled="!canPlay" :title="t('home.safeHelp')" @click="play(true)">{{ t("home.safePlay") }}</button>
+            <button class="oly-btn" :disabled="!canPlay" :title="t('home.safeHelp')" @click="play({ safe: true })">{{ t("home.safePlay") }}</button>
+            <button v-if="cardLost" class="oly-btn" :disabled="!canPlay" :title="t('crash.detailedHelp')" @click="play({ detailed: true })">{{ t("crash.detailed") }}</button>
+            <button class="oly-btn" @click="reporting = 'crash'">{{ t("report.open") }}</button>
             <button class="oly-btn" @click="openPath('log')">{{ t("crash.openLog") }}</button>
-            <button class="oly-btn" :disabled="busy" @click="zipLogs">{{ t("crash.zipLogs") }}</button>
-            <button class="oly-btn" @click="copyCrashSummary">{{ crashCopied ? t("support.copied") : t("crash.copySummary") }}</button>
             <button class="oly-btn" @click="dismissCrash">{{ t("crash.dismiss") }}</button>
           </div>
         </div>
@@ -222,6 +206,7 @@ const linkButton =
       @cancel="confirmCache = false"
       @confirm="clearCache"
     />
-    <NoticeToasts v-if="!splash && !tour && !bellOpen" />
+    <ReportDialog v-if="reporting !== null && state" @close="reporting = null" />
+    <NoticeToasts v-if="!splash && !tour && !bellOpen && reporting === null" />
   </div>
 </template>

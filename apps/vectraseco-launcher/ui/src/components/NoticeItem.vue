@@ -8,7 +8,7 @@ import Icon, { type IconName } from "./Icon.vue";
 
 const props = defineProps<{ notice: Notice }>();
 const emit = defineEmits<{ close: []; acted: [] }>();
-const { playing, installing, newRelease, section, choose, install, openPath, fixNvHeap, disableDiagnostics } =
+const { playing, installing, newRelease, section, reporting, choose, install, openPath, fixNvHeap, disableDiagnostics } =
   injectLauncher();
 
 const GOOD = [
@@ -72,7 +72,10 @@ const actions = computed((): Action[] => {
     case "diagnostics":
       return [{ label: t("home.disableDiag"), disabled: playing.value, run: disableDiagnostics }];
     case "crash":
-      return [{ label: t("crash.openLog"), run: () => openPath("log") }];
+      return [
+        { label: t("report.open"), run: () => (reporting.value = "crash") },
+        { label: t("crash.openLog"), run: () => openPath("log") },
+      ];
     default:
       return [];
   }

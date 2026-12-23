@@ -17,9 +17,11 @@ import {
   type PrepareDone,
   type PrepareProgress,
   type Release,
+  type ReportKind,
   type Session,
   type SupportInfo,
   type Section,
+  type Trouble,
   type UpdateEvent,
 } from "../types";
 
@@ -57,6 +59,10 @@ export function useLauncher() {
   const advising = ref(false);
   const installingDlss = ref(false);
   const crash = ref<GameExited | null>(null);
+  /** The report window: `null` closed, `""` open and asking what it is about. */
+  const reporting = ref<ReportKind | "" | null>(null);
+  /** The problem open in the Support guide. */
+  const trouble = ref<Trouble | "">("");
   const benches = ref<BenchmarkRow[]>([]);
   const streamCustom = ref("");
   const prewarming = ref(false);
@@ -170,10 +176,11 @@ export function useLauncher() {
   });
   watch(situations, (now) => notices.track(now));
 
+  const cardLost = computed(() => crash.value != null && DXGI_DEVICE_LOST.includes(crash.value.exit_code >>> 0));
   const crashHint = computed(() => {
     if (!crash.value) return "";
     const unsigned = crash.value.exit_code >>> 0;
-    if (DXGI_DEVICE_LOST.includes(unsigned)) return t("crash.deviceHung");
+    if (cardLost.value) return t("crash.deviceHung");
     if (unsigned === STATUS_BREAKPOINT) return t("crash.breakpoint");
     return "";
   });
@@ -341,6 +348,7 @@ export function useLauncher() {
       crash.value = payload.payload;
       // The banner is on the screen until dismissed; this one is for later.
       notices.post("crash", String(payload.payload.exit_code), { shown: true });
+      trouble.value = "crash";
       section.value = "support";
       const window = getCurrentWindow();
       await window.unminimize();
@@ -411,12 +419,13 @@ export function useLauncher() {
     }
   }
 
-  async function play(safe = false) {
+  /** `safe`: without the extras. `detailed`: with DRED, to look into a crash. Both for this time only. */
+  async function play({ safe = false, detailed = false } = {}) {
     if (!canPlay.value || !state.value) return;
     launching.value = true;
     crash.value = null;
     try {
-      const outcome = await invoke<LaunchOutcome>("launch_game", { safe });
+      const outcome = await invoke<LaunchOutcome>("launch_game", { safe, detailed });
       playing.value = true;
       localStorage.setItem(PLAYED_VERSION, state.value.version);
       if (outcome.warning) notices.post(outcome.warning);
@@ -657,6 +666,9 @@ export function useLauncher() {
     checkUpdates,
     recommend,
     crash,
+    cardLost,
+    reporting,
+    trouble,
     benches,
     streamCustom,
     prewarming,

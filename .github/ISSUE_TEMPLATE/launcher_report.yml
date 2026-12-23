@@ -1,0 +1,18 @@
+name: Report from the launcher
+description: Opened by the launcher's "Report a problem" and "Share an idea", with the text already filled in.
+title: "[Launcher] "
+labels: ["triage"]
+body:
+  - type: textarea
+    id: report
+    attributes:
+      label: What happened, or your idea
+      description: The launcher fills this in. If it is empty, paste it here with Ctrl+V.
+    validations:
+      required: true
+
+  - type: textarea
+    id: files
+    attributes:
+      label: ZIP from the launcher
+      description: Drag the `vectraseco-relato-….zip` file here. Not needed for an idea. Everything posted here is public.

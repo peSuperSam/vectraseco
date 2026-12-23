@@ -84,7 +84,7 @@ const support: SupportInfo = {
 
 let playing = false;
 let started = 1_768_939_200;
-let exitCode = scene === "crash" ? 1 : 0;
+let exitCode = 0;
 let background: string | null = null;
 let userEnv = "# Linha de exemplo\n";
 let controls: Record<string, string> = { move_up: "W", move_down: "S", move_left: "A", move_right: "D", sensitivity: "1.0" };
@@ -178,6 +178,20 @@ const commands: Record<string, (args: Args) => unknown> = {
     if (scene === "notices") throw "no_log";
   },
   zip_logs: () => "vectraseco-logs-exemplo.zip",
+  draft_report: () => {
+    if (scene === "no-folder") throw "missing_runtime";
+    return [
+      { name: "logs/vectraseco-play-20260120-200000.log", bytes: 1.4 * MB, on: true },
+      { name: "logs/vectraseco-play-20260119-200000.log", bytes: 0.9 * MB, on: true },
+      { name: "logs/vectraseco-prepare-20260118-200000.log", bytes: 40_000, on: false },
+      { name: "data/7952987A/crashes.log", bytes: 3000, on: true },
+      { name: "options.ini", bytes: 900, on: true },
+      { name: "launcher/vectraseco-launcher.json", bytes: 700, on: true },
+      { name: "launcher/pc.txt", bytes: 120, on: true },
+      { name: "launcher/user.env", bytes: 20, on: false },
+    ];
+  },
+  make_report: () => ({ name: "vectraseco-relato-20260120-210000.zip", bytes: 0.4 * MB }),
   install_dlss: () => void support.checks.forEach((check) => (check.ok = true)),
   import_dlss: () => false,
   recommend: () => "Recomendação de exemplo: Series X, upscaler em Quality.",
@@ -209,5 +223,6 @@ export function installPreview() {
     },
     { shouldMockEvents: true },
   );
-  if (scene === "crash") window.setTimeout(() => endGame(1), 1500);
+  // 0x887A0006: the card was lost.
+  if (scene === "crash") window.setTimeout(() => endGame(-2005270522), 1500);
 }
