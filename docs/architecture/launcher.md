@@ -99,7 +99,7 @@ Each Play creates `<root>\logs\vectraseco-play-YYYYMMDD-HHMMSS.log` (UTC stamp; 
 ## Persistence and cache
 
 - `game-dir.txt`: UTF-8 without BOM. A leading BOM is stripped on read.
-- `vectraseco-launcher.json`: `LauncherConfig` with `#[serde(default)]`. Missing keys keep the defaults (Series X, borderless, skip intro, DRED, Shader Opt 639, trainer, DualSense, minimize after launch, `language: auto`, picture overrides Auto). `onboarding_seen` records whether the first-run tour finished.
+- `vectraseco-launcher.json`: `LauncherConfig` with `#[serde(default)]`. Missing keys keep the defaults (Series X, borderless, skip intro, Shader Opt 639, trainer, DualSense, minimize after launch, `language: auto`, picture overrides Auto; DRED and D3D12 Debug off). `onboarding_seen` records whether the first-run tour finished.
 - Cache delete targets only `<root>\cache`. Junctions and any path that is `data` or `7952987A` are refused. `get_cache_size` uses the same lock.
 - If `<root>\user.env` exists, Home says it is active and Settings → Advanced has a button to open it.
 
@@ -109,7 +109,7 @@ Each Play creates `<root>\logs\vectraseco-play-YYYYMMDD-HHMMSS.log` (UTC stamp; 
 
 Frameless window, 980×700 minimum, resizable and maximizable. Flat sunset look: purple ground `#210A3A`, pink `#FF4A86` for what is selected, yellow `#FFC56B` for Play, orange `#FF8A5C` for the slow-opening notice's icon; Anton for titles. The values are in `ui/src/style.css`. The F10 menu and the F9 panel keep the older "Vice Dusk" palette. The version pill in the title bar opens Versions.
 
-**Notices.** A notice shows in the corner for 8 seconds of the window being in focus (Play minimizes it), then stays behind the bell in the title bar, which counts the unread ones. `useNotices.ts` keeps the last 30 in the window's `localStorage` (`vectraseco.notices`) as codes, translated when drawn. An event (`notices.post`) stays until closed; a few brief ones, such as "folder opened", are not kept. A situation (`situations` in `useLauncher.ts`: slow opening, newer version, low VRAM on Series X, NVIDIA heap, diagnostics, OneDrive) leaves by itself when it ends and, closed by hand, stays away until then. What blocks Play, progress bars, confirmations and the crash banner stay where they are.
+**Notices.** A notice shows in the corner for 8 seconds of the window being in focus (Play minimizes it), then stays behind the bell in the title bar, which counts the unread ones. `useNotices.ts` keeps the last 30 in the window's `localStorage` (`vectraseco.notices`) as codes, translated when drawn. An event (`notices.post`) stays until closed; a few brief ones, such as "folder opened", are not kept. A situation (`situations` in `useLauncher.ts`: slow opening, newer version, low VRAM on Series X, NVIDIA heap, D3D12 Debug, OneDrive) leaves by itself when it ends and, closed by hand, stays away until then. What blocks Play, progress bars, confirmations and the crash banner stay where they are.
 
 A notice warns that the next opening is slow when no `created-pipelines.bin` exists, or until the first game of a new version has ended. The version last played is in the window's `localStorage` (`vectraseco.playedVersion`).
 

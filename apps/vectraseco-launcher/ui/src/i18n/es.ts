@@ -249,8 +249,7 @@ export const es: { [K in keyof typeof ptBR]: string } = {
     "Qué hace la ventana del launcher cuando el juego abre. Minimizar es el valor por defecto; Cerrar cierra solo el launcher, no el juego.",
   "help.language":
     "Idioma del launcher, del overlay F10 y de vectraseco.exe. Auto sigue Windows; una elección explícita escribe VSECO_LANGUAGE.",
-  "help.dred":
-    "Device Removed Extended Data. Cuando la GPU se reinicia (TDR), el log trae más contexto. Déjalo encendido; el coste es bajo.",
+  "help.dred": "Cuando la tarjeta gráfica falla, el registro muestra dónde se detuvo. Actívalo solo para investigar un fallo.",
   "help.shaderOpt":
     "Shader Opt 639 usa una traducción de shaders más agresiva. 127 es más conservador. Cambia solo si un visual concreto se rompe.",
   "help.d3d12":
@@ -438,7 +437,7 @@ export const es: { [K in keyof typeof ptBR]: string } = {
   "versions.all": "Todas",
   "versions.stableOnly": "Estables",
   "versions.pleaseWait": "Espera…",
-  "home.diagActive": "Modo diagnóstico activo (DRED / D3D12 debug puede bajar FPS).",
+  "home.diagActive": "D3D12 Debug está activado: el juego va mucho más lento.",
   "home.nvHeapLow": "Heap de shaders NVIDIA en 512 MiB (puede causar cierre 0x887A0005).",
   "home.fixNvHeap": "Corregir (2048 MiB)",
   "home.lowVramSeriesX": "Una GPU con {vram} GB de VRAM en Series X puede ir mal. Series S es más estable.",

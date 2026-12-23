@@ -144,7 +144,7 @@ export function useLauncher() {
     const cold = last && last.cache_warm === false;
     return [
       { id: "onedrive", detail: current.game_dir ?? "", on: current.on_onedrive },
-      { id: "diagnostics", detail: "", on: chosen.dred || chosen.d3d12_debug },
+      { id: "diagnostics", detail: "", on: chosen.d3d12_debug },
       {
         id: "low_vram", detail: String(host.vram_gb),
         on: host.vram_gb > 0 && host.vram_gb <= 8 && chosen.profile === "SeriesX",
@@ -591,7 +591,6 @@ export function useLauncher() {
   }
 
   async function disableDiagnostics() {
-    if (state.value?.config.dred) await choose("dred", false);
     if (state.value?.config.d3d12_debug) await choose("d3d12_debug", false);
   }
 

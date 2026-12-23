@@ -249,8 +249,7 @@ export const en: { [K in keyof typeof ptBR]: string } = {
     "What the launcher window does after the game starts. Minimize is the default; Close ends only the launcher, not the game.",
   "help.language":
     "Language for the launcher, the F10 overlay, and vectraseco.exe. Auto follows Windows; an explicit pick writes VSECO_LANGUAGE.",
-  "help.dred":
-    "Device Removed Extended Data. When the GPU resets (TDR), the log has more context. Leave it on for daily play; the cost is low.",
+  "help.dred": "When the graphics card crashes, the log shows where it stopped. Turn it on only to look into a crash.",
   "help.shaderOpt":
     "Shader Opt 639 uses more aggressive shader translation. 127 is more conservative. Change it only if a specific look breaks.",
   "help.d3d12":
@@ -438,7 +437,7 @@ export const en: { [K in keyof typeof ptBR]: string } = {
   "versions.all": "All",
   "versions.stableOnly": "Stable",
   "versions.pleaseWait": "Please wait…",
-  "home.diagActive": "Diagnostics mode is on (DRED / D3D12 debug can lower FPS).",
+  "home.diagActive": "D3D12 Debug is on: the game runs much slower.",
   "home.nvHeapLow": "NVIDIA shader heap is at 512 MiB (may cause 0x887A0005 device removal).",
   "home.fixNvHeap": "Fix (2048 MiB)",
   "home.lowVramSeriesX": "GPU with {vram} GB VRAM on Series X may stutter or crash. Series S is steadier.",
