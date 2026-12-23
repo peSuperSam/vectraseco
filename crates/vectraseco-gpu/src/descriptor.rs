@@ -608,13 +608,24 @@ static SHAPE_INDEX: [std::sync::atomic::AtomicU32; SHAPES * 2] =
 
 /// A shape's hash: its low bits place it in a thread's [`SHAPE_NUMBERS`],
 /// its high bits in [`SHAPE_INDEX`].
+///
+/// Two words at a step, and the two halves of the shape beside each other:
+/// the title's creates ask thousands of times a frame, and a step waits for
+/// the one before.
 fn shape_hash(shape: &Shape) -> u64 {
-    let mut h = u64::from(shape.0);
-    for &word in shape.1.iter().chain(&shape.2) {
-        h = (h ^ u64::from(word)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        h ^= h >> 29;
+    const MIX: u64 = 0x9E37_79B9_7F4A_7C15;
+    let step = |h: u64, two: &[u32]| {
+        let h = (h ^ (u64::from(two[0]) | u64::from(two[1]) << 32)).wrapping_mul(MIX);
+        h ^ h >> 29
+    };
+    let (mut a, mut b) = (u64::from(shape.0), MIX);
+    for (one, other) in shape.1.chunks_exact(2).zip(shape.2.chunks_exact(2)) {
+        a = step(a, one);
+        b = step(b, other);
     }
-    h
+    // (Turned, so that equal halves do not cancel each other.)
+    let h = (a.rotate_left(32) ^ b).wrapping_mul(MIX);
+    h ^ h >> 29
 }
 
 /// The number of `shape`, whose hash is `h`, from [`SHAPE_INDEX`]; the
@@ -2068,6 +2079,51 @@ static FUNCTIONS: Table<24> = {
 #[cfg(test)]
 mod tests {
     use super::{SHAPES, due, fill_text, normalize_placed_desc, shape_of};
+
+    /// Shapes that differ as the title's do (a size, a count, a format, one
+    /// bit of either half) meet at a place of either table no more often
+    /// than chance has it.
+    #[test]
+    fn shapes_alike_hash_apart() {
+        use super::{SHAPE_NUMBERS_KEPT, Shape, shape_hash};
+        let mut shapes = std::collections::BTreeSet::new();
+        for size in 0..4_000u32 {
+            for format in [0, 57, 0x1_0000] {
+                let mut shape: Shape = (false, [3; 14], [7; 14]);
+                shape.1[3] = size * 16;
+                shape.2[4] = size;
+                shape.2[1] = format;
+                shapes.insert(shape);
+            }
+        }
+        for bit in 0..14 * 32 {
+            for half in 0..2 {
+                let mut shape: Shape = (true, [5; 14], [5; 14]);
+                let words = if half == 0 {
+                    &mut shape.1
+                } else {
+                    &mut shape.2
+                };
+                words[bit / 32] ^= 1 << (bit % 32);
+                shapes.insert(shape);
+            }
+        }
+        let count = shapes.len();
+        assert_eq!(count, 12_896);
+        let places = |of: fn(u64) -> u64| {
+            let taken: std::collections::BTreeSet<u64> =
+                shapes.iter().map(|s| of(shape_hash(s))).collect();
+            taken.len()
+        };
+        assert_eq!(places(|h| h), count);
+        // By chance some 10 of them meet in 2^23 places...
+        assert!(places(|h| h >> 41) > count - 40);
+        // ...and all of a thread's 512 are taken.
+        assert_eq!(
+            places(|h| h % SHAPE_NUMBERS_KEPT as u64),
+            SHAPE_NUMBERS_KEPT
+        );
+    }
 
     #[test]
     fn fill_line_is_due_once_per_interval() {
