@@ -30,6 +30,7 @@ import {
 const DXGI_DEVICE_LOST = [0x887a0005, 0x887a0006];
 const STATUS_BREAKPOINT = 0x80000003;
 /** The version last played, kept by the window: the first opening of a new one is slow. */
+const SEEN_VERSION = "vectraseco.seen-version";
 const PLAYED_VERSION = "vectraseco.playedVersion";
 /** The session whose log asked for the NVIDIA profile when it was applied. */
 const NV_FIXED = "vectraseco.nvFixed";
@@ -70,6 +71,21 @@ export function useLauncher() {
   const prewarmDone = ref(0);
   const prewarmTotal = ref(0);
   const playedVersion = ref(localStorage.getItem(PLAYED_VERSION));
+  /** The version whose news were closed, or that was already here before there was a card for them. */
+  const seenVersion = ref(localStorage.getItem(SEEN_VERSION));
+  const news = computed(() => {
+    const version = state.value?.version;
+    // The first run has the guide instead.
+    if (!version || seenVersion.value === version || !state.value?.config.onboarding_seen) return null;
+    return releases.value.find((item) => item.is_current && item.notes) ?? null;
+  });
+  function closeNews() {
+    if (!state.value) return;
+    seenVersion.value = state.value.version;
+    localStorage.setItem(SEEN_VERSION, state.value.version);
+  }
+  /** The game closed well while this window was open: Home sums the session up. */
+  const justPlayed = ref(false);
   const nvFixed = ref(Number(localStorage.getItem(NV_FIXED)));
   const session = ref<Session | null>(null);
   /** False until the last session was read again after a game. */
@@ -350,6 +366,8 @@ export function useLauncher() {
       playing.value = false;
       if (payload.payload.exit_code === 0) {
         crash.value = null;
+        await loadSession();
+        justPlayed.value = true;
         return;
       }
       crash.value = payload.payload;
@@ -433,6 +451,7 @@ export function useLauncher() {
     crash.value = null;
     try {
       const outcome = await invoke<LaunchOutcome>("launch_game", { safe, detailed });
+      justPlayed.value = false;
       playing.value = true;
       localStorage.setItem(PLAYED_VERSION, state.value.version);
       if (outcome.warning) notices.post(outcome.warning);
@@ -696,6 +715,9 @@ export function useLauncher() {
     crashHint,
     streamIsCustom,
     persist,
+    news,
+    closeNews,
+    justPlayed,
     choose,
     chooseGoal,
     chooseLanguage,

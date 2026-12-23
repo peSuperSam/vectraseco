@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { invoke } from "@tauri-apps/api/core";
 import { computed } from "vue";
-import { locale } from "../i18n";
+import { notesInLanguage } from "../notes";
 
 /** Headings, list items, inline bold, code spans, links and `<!-- lang:xx -->` blocks. */
 const props = defineProps<{ text: string }>();
@@ -10,24 +10,6 @@ interface Span {
   kind: "text" | "bold" | "code" | "link";
   text: string;
   href?: string;
-}
-
-function selectLanguage(raw: string): string {
-  const blocks = new Map<string, string>();
-  const re = /<!--\s*lang:([a-zA-Z-]+)\s*-->([\s\S]*?)<!--\s*\/lang\s*-->/g;
-  for (const m of raw.matchAll(re)) {
-    blocks.set(m[1].toLowerCase(), m[2].trim());
-  }
-  if (blocks.size === 0) return raw;
-  const active = locale.value.toLowerCase();
-  const short = active.split("-")[0];
-  return (
-    blocks.get(active)
-    ?? blocks.get(short)
-    ?? blocks.get("en")
-    ?? blocks.values().next().value
-    ?? raw
-  );
 }
 
 function openLink(href: string) {
@@ -58,7 +40,7 @@ function parseSpans(raw: string): Span[] {
 }
 
 const lines = computed(() =>
-  selectLanguage(props.text).split(/\r?\n/).map((raw) => {
+  notesInLanguage(props.text).split(/\r?\n/).map((raw) => {
     const heading = /^\s*#{1,6}\s+(.*)$/.exec(raw);
     if (heading) return { kind: "heading" as const, spans: parseSpans(heading[1]) };
     const item = /^\s*[-*+]\s+(.*)$/.exec(raw);

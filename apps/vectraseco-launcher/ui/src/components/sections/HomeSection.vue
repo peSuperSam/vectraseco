@@ -4,6 +4,8 @@ import ReleaseNotes from "../ReleaseNotes.vue";
 import { locale, t, translateCode } from "../../i18n";
 import { injectLauncher } from "../../composables/useLauncher";
 import ConsoleArt from "../ConsoleArt.vue";
+import GaragePopover from "../GaragePopover.vue";
+import HomeNews from "../HomeNews.vue";
 import Icon from "../Icon.vue";
 import QuickSettings from "../QuickSettings.vue";
 import SunsetScene from "../SunsetScene.vue";
@@ -11,7 +13,7 @@ import UpdateProgress from "../UpdateProgress.vue";
 import { background } from "../../composables/useBackground";
 
 const {
-  state, config, section, playing, launching, canPlay, newRelease, releases, benches, session,
+  state, config, section, playing, launching, canPlay, newRelease, releases, benches, session, news, justPlayed,
   prewarming, prewarmDone, prewarmTotal, choose, pickFolder, play, stopPrewarm, openPath,
 } = injectLauncher();
 
@@ -95,6 +97,7 @@ const stats = computed(() => {
       <UpdateProgress class="shrink-0 !px-8" />
       <div class="relative isolate flex min-h-[292px] flex-1 flex-col justify-center overflow-hidden px-8 py-4">
         <SunsetScene v-if="!background" class="-z-10" />
+        <GaragePopover v-if="!background" class="absolute right-6 top-4 z-10" />
         <span
           v-if="session?.build_dev && !playing"
           class="mb-2 self-start bg-warn px-2 py-0.5 text-[13px] font-semibold text-navy"
@@ -166,7 +169,18 @@ const stats = computed(() => {
           </span>
         </button>
 
-        <div class="flex min-w-0 flex-col justify-center gap-0.5 pl-3 text-[13px] leading-5 text-secondary">
+        <div v-if="justPlayed && session" class="flex min-w-0 flex-col justify-center bg-elevated px-4 py-3 text-[13px] leading-5 text-secondary">
+          <div class="flex items-start justify-between gap-2">
+            <h2 class="font-display text-[21px] leading-tight text-ivory">{{ t("home.played", { time: duration }) }}</h2>
+            <button class="shrink-0 p-1 hover:text-ivory" :aria-label="t('header.close')" @click="justPlayed = false"><Icon name="close" :size="14" /></button>
+          </div>
+          <p v-if="session.avg_fps" class="mt-1 text-ivory">
+            <span class="font-display text-[34px] leading-tight text-gold-soft">{{ Math.round(session.avg_fps) }}</span><span class="ml-1.5">{{ t("home.playedFps") }}</span>
+          </p>
+          <p class="mt-1">{{ t(commitHigh ? "home.playedMemory" : "home.playedWell") }}</p>
+        </div>
+        <HomeNews v-else-if="news && !(session && failed)" />
+        <div v-else class="flex min-w-0 flex-col justify-center gap-0.5 pl-3 text-[13px] leading-5 text-secondary">
           <div class="flex items-baseline justify-between gap-3">
             <h2 class="font-display truncate text-[21px] leading-tight text-ivory">{{ t("home.lastSession") }}</h2>
             <button class="shrink-0 font-semibold text-gold-soft hover:text-ivory" @click="openPath('log')">{{ t("footer.viewLogs") }}</button>
