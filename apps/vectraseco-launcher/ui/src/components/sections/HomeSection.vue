@@ -6,6 +6,7 @@ import { injectLauncher } from "../../composables/useLauncher";
 import ConsoleArt from "../ConsoleArt.vue";
 import Icon from "../Icon.vue";
 import SunsetScene from "../SunsetScene.vue";
+import UpdateProgress from "../UpdateProgress.vue";
 import { background } from "../../composables/useBackground";
 
 const {
@@ -99,6 +100,7 @@ const stats = computed(() => {
 <template>
   <section v-if="state">
     <div class="flex min-h-[calc(100vh-92px)] flex-col">
+      <UpdateProgress class="shrink-0 !px-8" />
       <div class="relative isolate flex min-h-[292px] flex-1 flex-col justify-center overflow-hidden px-8 py-4">
         <SunsetScene v-if="!background" class="-z-10" />
         <span

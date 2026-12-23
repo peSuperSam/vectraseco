@@ -130,14 +130,18 @@ const commands: Record<string, (args: Args) => unknown> = {
     return state;
   },
   check_updates: () => {
-    const event: UpdateEvent = { kind: "releases", releases, offline: false };
+    const event: UpdateEvent = { kind: "releases", releases, offline: false, reserve: false };
     send("update-event", event);
   },
   install_release: () => {
-    const steps = ["downloading_update", "verifying_update", "extracting_update"];
-    steps.forEach((progress, i) => window.setTimeout(() => send("update-event", { kind: "downloading", progress }), i * 1500));
-    window.setTimeout(() => send("update-event", { kind: "installed", restart_needed: true }), steps.length * 1500);
+    const step = (at: number, progress: string, percent: number | null) =>
+      window.setTimeout(() => send("update-event", { kind: "downloading", progress, percent }), at);
+    for (let percent = 0; percent <= 100; percent += 5) step(percent * 40, "downloading_update", percent);
+    step(4500, "verifying_update", null);
+    step(5500, "extracting_update", null);
+    window.setTimeout(() => send("update-event", { kind: "installed", restart_needed: true }), 6500);
   },
+  read_update_source: () => null,
   prepare_shaders: () => {
     const total = 4000;
     let done = 0;

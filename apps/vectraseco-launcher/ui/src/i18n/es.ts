@@ -510,4 +510,10 @@ export const es: { [K in keyof typeof ptBR]: string } = {
   "onboard.4.body": "Versiones muestra las notas e instala o vuelve atrás. Rendimiento compara dos pruebas de F10.",
   "onboard.5.title": "Soporte",
   "onboard.5.body": "Registros, ZIP para informar fallos, copia de partidas y caché de shaders.",
+  "versions.reserve": "Dirección de reserva",
+  "versions.reserveHelp": "Si GitHub no responde, el launcher busca las versiones en esta dirección. Usa solo una que anuncie el proyecto. Un paquete sin la firma de VectraSeco nunca se instala.",
+  "versions.reserveSaved": "Dirección de reserva guardada.",
+  "versions.fromReserve": "GitHub no respondió: esta lista vino de la dirección de reserva.",
+  "block.invalid_source": "Dirección no válida. Debe empezar por https://.",
+  "block.source_not_saved": "No se pudo guardar la dirección. Revisa los permisos de la carpeta de instalación.",
 };

@@ -89,7 +89,7 @@ pub fn install_dlss(root: &Path) -> Result<()> {
         if attempt > 0 {
             std::thread::sleep(std::time::Duration::from_secs(attempt));
         }
-        match crate::updater::download_file(DLSS_URL, &part) {
+        match crate::updater::download_file(DLSS_URL, &part, |_, _| {}) {
             Ok(()) => {
                 let done = place_verified(&part, &dir.join("nvngx_dlss.dll"), DLSS_SHA256);
                 if done.is_err() {

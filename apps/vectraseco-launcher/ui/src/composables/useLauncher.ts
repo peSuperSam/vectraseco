@@ -47,6 +47,10 @@ export function useLauncher() {
   const updateTag = ref("");
   const releases = ref<Release[]>([]);
   const releasesOffline = ref(false);
+  /** The list came from the reserve address. */
+  const releasesReserve = ref(false);
+  /** Of the package, while it downloads. */
+  const updatePercent = ref<number | null>(null);
   const updateError = ref("");
   const support = ref<SupportInfo | null>(null);
   const advice = ref("");
@@ -80,7 +84,8 @@ export function useLauncher() {
       && !launching.value
       && !playing.value
       && !prewarming.value
-      && !clearing.value,
+      && !clearing.value
+      && !installing.value,
   );
 
   const canPrewarm = computed(
@@ -90,7 +95,8 @@ export function useLauncher() {
       && !playing.value
       && !prewarming.value
       && !busy.value
-      && !launching.value,
+      && !launching.value
+      && !installing.value,
   );
 
   /** True until the first game of this version has ended, so the notice stays up while it opens. */
@@ -253,12 +259,16 @@ export function useLauncher() {
       releasesKnown.value = !event.offline;
       releases.value = event.releases;
       releasesOffline.value = event.offline;
+      releasesReserve.value = event.reserve;
       updateError.value = "";
       const newer = event.releases.find((item) => item.is_newer && !item.prerelease);
       updateTag.value = newer?.tag ?? "";
       updateCode.value = newer ? "tag" : event.offline ? "offline" : "updated";
     }
-    if (event.kind === "downloading") updateCode.value = event.progress;
+    if (event.kind === "downloading") {
+      updateCode.value = event.progress;
+      updatePercent.value = event.percent;
+    }
     if (event.kind === "installed") {
       updateCode.value = event.restart_needed ? "restart" : "updated";
     }
@@ -634,6 +644,8 @@ export function useLauncher() {
     updateTag,
     releases,
     releasesOffline,
+    releasesReserve,
+    updatePercent,
     updateError,
     newRelease,
     installing,

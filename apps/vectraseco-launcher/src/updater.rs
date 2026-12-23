@@ -21,9 +21,11 @@ use tauri::{AppHandle, Emitter};
 pub const GITHUB_REPO_URL: Option<&str> = Some("https://github.com/peSuperSam/vectraseco");
 /// Owner page.
 pub const GITHUB_ORG_URL: Option<&str> = Some("https://github.com/peSuperSam");
-/// GitHub Releases of the distribution repository.
-pub const GITHUB_RELEASES_API: Option<&str> =
-    Some("https://api.github.com/repos/peSuperSam/vectraseco/releases");
+/// Where the releases are looked for, in this order, before the user's own
+/// address ([`reserve_source`]). Each answers with the array of GitHub's
+/// Releases API: Forgejo and Gitea send the same, and so can a plain file.
+/// None is trusted: a package is installed only with the owner's signature.
+pub const RELEASE_SOURCES: &[&str] = &["https://api.github.com/repos/peSuperSam/vectraseco/releases"];
 /// Ed25519 public key of the release signer, as 64 hex digits. Printed by
 /// `cargo run -p vectraseco-launcher --example sign_release -- keygen <file>`.
 pub const UPDATE_PUBLIC_KEY: Option<&str> =
@@ -65,9 +67,13 @@ pub enum UpdateEvent {
     Releases {
         releases: Vec<Release>,
         offline: bool,
+        /// The list came from a source after the first.
+        reserve: bool,
     },
     Downloading {
         progress: String,
+        /// Of the package, while it downloads and its size is known.
+        percent: Option<u8>,
     },
     Installed {
         restart_needed: bool,
@@ -81,14 +87,65 @@ fn emit(app: &AppHandle, event: UpdateEvent) {
     let _ = app.emit("update-event", event);
 }
 
+fn reserve_file(root: &Path) -> PathBuf {
+    root.join("update-source.txt")
+}
+
+/// The address the user gave for when the built-in ones do not answer.
+pub fn reserve_source(root: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(reserve_file(root)).ok()?;
+    let url = text.trim_start_matches('\u{feff}').trim();
+    is_source(url).then(|| url.to_owned())
+}
+
+/// Keeps `url` as the reserve address; an empty one removes it.
+pub fn set_reserve_source(root: &Path, url: &str) -> Result<()> {
+    let url = url.trim();
+    if url.is_empty() {
+        return match std::fs::remove_file(reserve_file(root)) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
+            _ => Ok(()),
+        };
+    }
+    if !is_source(url) {
+        bail!("invalid_source");
+    }
+    std::fs::write(reserve_file(root), url).context("source_not_saved")
+}
+
+fn is_source(url: &str) -> bool {
+    url.starts_with("https://") && crate::cache::is_web_url(url)
+}
+
+fn sources(root: &Path) -> Vec<String> {
+    let built_in = RELEASE_SOURCES.iter().map(|url| (*url).to_owned());
+    built_in.chain(reserve_source(root)).collect()
+}
+
+fn fetch_list(source: &str) -> Result<Value> {
+    let join = if source.contains('?') { '&' } else { '?' };
+    fetch_json(&format!("{source}{join}per_page=30"))
+}
+
+/// What `attempt` makes of the first source that works, and its place in the
+/// list. When none does, the first one's error is the one to show.
+fn first_working<T>(sources: &[String], mut attempt: impl FnMut(&str) -> Result<T>) -> Result<(usize, T)> {
+    let mut failure = None;
+    for (index, source) in sources.iter().enumerate() {
+        match attempt(source) {
+            Ok(value) => return Ok((index, value)),
+            Err(error) => failure = failure.or(Some(error)),
+        }
+    }
+    Err(failure.unwrap_or_else(|| anyhow::anyhow!("updates_disabled")))
+}
+
 pub fn spawn_update_check(root: PathBuf, app: AppHandle) {
-    let Some(url) = GITHUB_RELEASES_API else {
-        return;
-    };
     std::thread::spawn(move || {
         emit(&app, UpdateEvent::Checking);
         let cached = root.join("updates").join("releases.json");
-        let fetched = fetch_json(&format!("{url}?per_page=30")).and_then(|value| {
+        let fetched = first_working(&sources(&root), |source| {
+            let value = fetch_list(source)?;
             let releases = parse_releases(&value, CURRENT_VERSION)?;
             if std::fs::create_dir_all(root.join("updates")).is_ok() {
                 let _ = std::fs::write(&cached, value.to_string());
@@ -96,11 +153,12 @@ pub fn spawn_update_check(root: PathBuf, app: AppHandle) {
             Ok(releases)
         });
         match fetched {
-            Ok(releases) => emit(
+            Ok((index, releases)) => emit(
                 &app,
                 UpdateEvent::Releases {
                     releases,
                     offline: false,
+                    reserve: index > 0,
                 },
             ),
             Err(error) => {
@@ -114,6 +172,7 @@ pub fn spawn_update_check(root: PathBuf, app: AppHandle) {
                         UpdateEvent::Releases {
                             releases,
                             offline: true,
+                            reserve: false,
                         },
                     ),
                     None => emit(
@@ -211,43 +270,31 @@ fn assets(release: &Value) -> Option<Assets> {
 }
 
 fn install(root: &Path, tag: &str, app: &AppHandle) -> Result<()> {
-    let base = GITHUB_RELEASES_API.context("updates_disabled")?;
     let key = UPDATE_PUBLIC_KEY.context("update_no_key")?;
     if !valid_tag(tag) {
         bail!("invalid_tag");
     }
-    let progress = |code: &str| {
+    let progress = |code: &str, percent: Option<u8>| {
         emit(
             app,
             UpdateEvent::Downloading {
                 progress: code.to_owned(),
+                percent,
             },
         );
     };
-    progress("downloading_update");
-    let release = fetch_json(&format!("{base}/tags/{tag}"))?;
-    let assets = assets(&release).context("update_unsigned")?;
+    progress("downloading_update", None);
 
     let updates = root.join("updates");
     let staging = updates.join("staging");
     remove_tree(&staging)?;
     std::fs::create_dir_all(&staging)?;
 
-    let manifest = fetch_bytes(&assets.manifest)?;
-    let signature = fetch_bytes(&assets.signature)?;
-    verify_signature(key, &manifest, &signature)?;
-    let expected = manifest_hash(&manifest, tag, &assets.zip.0)?;
-
     let package = updates.join("package.zip");
     // A half download or a half extraction is not left on the disk.
     let result = (|| -> Result<()> {
-    download_file(&assets.zip.1, &package)?;
-    progress("verifying_update");
-    if sha256_hex(&package)? != expected {
-        let _ = std::fs::remove_file(&package);
-        bail!("update_hash_mismatch");
-    }
-    progress("extracting_update");
+    first_working(&sources(root), |source| fetch_package(source, tag, key, &package, &progress))?;
+    progress("extracting_update", None);
     stage_package(&package, &staging)?;
     let launcher =
         std::env::current_exe().context("não foi possível localizar o launcher em execução")?;
@@ -256,6 +303,49 @@ fn install(root: &Path, tag: &str, app: &AppHandle) -> Result<()> {
     let _ = std::fs::remove_file(&package);
     let _ = remove_tree(&staging);
     result
+}
+
+/// Downloads `tag` from one source to `package`, checked against the signed
+/// manifest that came with it.
+fn fetch_package(
+    source: &str,
+    tag: &str,
+    key: &str,
+    package: &Path,
+    progress: &dyn Fn(&str, Option<u8>),
+) -> Result<()> {
+    let list = fetch_list(source)?;
+    let release = find_release(&list, tag).context("update_unsigned")?;
+    let assets = assets(release).context("update_unsigned")?;
+    let manifest = fetch_bytes(&assets.manifest)?;
+    let signature = fetch_bytes(&assets.signature)?;
+    verify_signature(key, &manifest, &signature)?;
+    let expected = manifest_hash(&manifest, tag, &assets.zip.0)?;
+
+    let mut shown = None;
+    download_file(&assets.zip.1, package, |done, total| {
+        let percent = percent(done, total);
+        if percent != shown {
+            shown = percent;
+            progress("downloading_update", percent);
+        }
+    })?;
+    progress("verifying_update", None);
+    if sha256_hex(package)? != expected {
+        bail!("update_hash_mismatch");
+    }
+    Ok(())
+}
+
+fn find_release<'a>(list: &'a Value, tag: &str) -> Option<&'a Value> {
+    list.as_array()?
+        .iter()
+        .find(|item| item["draft"] != Value::Bool(true) && item["tag_name"].as_str() == Some(tag))
+}
+
+fn percent(done: u64, total: Option<u64>) -> Option<u8> {
+    let total = total.filter(|total| *total > 0)?;
+    u8::try_from(done.min(total).saturating_mul(100) / total).ok()
 }
 
 /// What an update leaves behind. `rollback` holds the launcher that was running
@@ -477,12 +567,28 @@ fn fetch_bytes(url: &str) -> Result<Vec<u8>> {
         .context("update_bad_manifest")
 }
 
-pub(crate) fn download_file(url: &str, dest: &Path) -> Result<()> {
+/// `progress` gets the bytes written so far and the size, when the server tells it.
+pub(crate) fn download_file(
+    url: &str,
+    dest: &Path,
+    mut progress: impl FnMut(u64, Option<u64>),
+) -> Result<()> {
     let mut response = get(url, Duration::from_secs(30 * 60))?;
+    let total = response.body().content_length();
     let mut file =
         File::create(dest).with_context(|| format!("não foi possível criar {}", dest.display()))?;
-    std::io::copy(&mut response.body_mut().as_reader(), &mut file)
-        .context("falha ao gravar o zip da atualização")?;
+    let mut reader = response.body_mut().as_reader();
+    let mut buffer = vec![0; 64 * 1024];
+    let mut done = 0;
+    loop {
+        let read = reader.read(&mut buffer).context("falha ao baixar o arquivo")?;
+        if read == 0 {
+            break;
+        }
+        file.write_all(&buffer[..read]).context("falha ao gravar o arquivo baixado")?;
+        done += read as u64;
+        progress(done, total);
+    }
     file.flush()?;
     Ok(())
 }
@@ -552,6 +658,44 @@ mod tests {
         assert_eq!(releases.len(), 2);
         assert!(releases[0].installable && releases[0].is_newer);
         assert!(!releases[1].installable && releases[1].is_current);
+    }
+
+    #[test]
+    fn the_next_source_is_used_when_one_fails() {
+        let sources = ["https://a", "https://b", "https://c"].map(str::to_owned);
+        let (index, found) = first_working(&sources, |source| match source {
+            "https://a" => bail!("down"),
+            other => Ok(other.to_owned()),
+        })
+        .unwrap();
+        assert_eq!((index, found.as_str()), (1, "https://b"));
+        let error = first_working(&sources, |source| -> Result<()> { bail!("{source}") });
+        assert_eq!(error.unwrap_err().to_string(), "https://a");
+    }
+
+    #[test]
+    fn the_reserve_address_must_be_https_and_comes_last() {
+        let scratch = Scratch::new("source");
+        assert_eq!(sources(&scratch.0).len(), RELEASE_SOURCES.len());
+        for bad in ["http://a.example/r", "file:///c:/r.json", "https://a b"] {
+            assert!(set_reserve_source(&scratch.0, bad).is_err(), "{bad}");
+        }
+        set_reserve_source(&scratch.0, " https://a.example/r.json ").unwrap();
+        assert_eq!(sources(&scratch.0).last().unwrap(), "https://a.example/r.json");
+        set_reserve_source(&scratch.0, "").unwrap();
+        set_reserve_source(&scratch.0, "").unwrap();
+        assert_eq!(reserve_source(&scratch.0), None);
+    }
+
+    #[test]
+    fn a_release_is_found_by_tag_and_progress_needs_a_size() {
+        let list = serde_json::json!([{"tag_name": "v1", "draft": true}, {"tag_name": "v2"}]);
+        assert!(find_release(&list, "v1").is_none());
+        assert!(find_release(&list, "v2").is_some());
+        assert_eq!(percent(50, None), None);
+        assert_eq!(percent(0, Some(0)), None);
+        assert_eq!(percent(1, Some(3)), Some(33));
+        assert_eq!(percent(9, Some(3)), Some(100));
     }
 
     #[test]

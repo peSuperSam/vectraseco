@@ -510,4 +510,10 @@ export const en: { [K in keyof typeof ptBR]: string } = {
   "onboard.4.body": "Versions shows notes and installs or goes back. Performance compares two F10 benchmarks.",
   "onboard.5.title": "Support",
   "onboard.5.body": "Logs, a ZIP for bug reports, save backups and the shader cache.",
+  "versions.reserve": "Reserve address",
+  "versions.reserveHelp": "If GitHub goes down, the launcher looks for versions at this address. Use only one that the project announces. A package without the VectraSeco signature is never installed.",
+  "versions.reserveSaved": "Reserve address saved.",
+  "versions.fromReserve": "GitHub did not answer: this list came from the reserve address.",
+  "block.invalid_source": "Invalid address. It must start with https://.",
+  "block.source_not_saved": "The address could not be saved. Check the permissions of the installation folder.",
 };

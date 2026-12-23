@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
-import { t } from "../../i18n";
+import { invoke } from "@tauri-apps/api/core";
+import { computed, onMounted, ref } from "vue";
+import { t, translateCode } from "../../i18n";
 import type { Release } from "../../types";
 import { injectLauncher } from "../../composables/useLauncher";
 import ReleaseNotes from "../ReleaseNotes.vue";
+import UpdateProgress from "../UpdateProgress.vue";
 
-const { state, releases, releasesOffline, updateCode, updateLabel, updateError, installing, playing, install, checkUpdates } =
+const { state, releases, releasesOffline, releasesReserve, updateCode, updateLabel, updateError, installing, playing, install, checkUpdates, reportFailure } =
   injectLauncher();
 
 const picked = ref("");
@@ -17,6 +19,22 @@ const shownReleases = computed(() =>
 const release = computed(
   () => shownReleases.value.find((item) => item.tag === picked.value) ?? shownReleases.value[0] ?? null,
 );
+
+/** An address for when the built-in one does not answer. */
+const reserve = ref("");
+const reserveMessage = ref("");
+onMounted(() => {
+  invoke<string | null>("read_update_source").then((url) => (reserve.value = url ?? "")).catch(reportFailure);
+});
+async function saveReserve() {
+  try {
+    await invoke("save_update_source", { url: reserve.value });
+    reserveMessage.value = t("versions.reserveSaved");
+    await checkUpdates();
+  } catch (error) {
+    reserveMessage.value = translateCode(String(error));
+  }
+}
 
 function action(item: Release) {
   if (item.is_current) return t("versions.reinstall");
@@ -37,19 +55,9 @@ function action(item: Release) {
       </button>
     </div>
     <p v-if="releasesOffline" class="text-[12px] text-warn">{{ t("versions.offline") }}</p>
+    <p v-if="releasesReserve" class="text-[13px] text-warn">{{ t("versions.fromReserve") }}</p>
     <p v-if="updateError" class="text-[12px] text-bad">{{ updateError }}</p>
-    <div v-if="installing" class="oly-card flex flex-col gap-2 px-4 py-3">
-      <div class="flex items-center justify-between gap-2 text-[12px] text-ivory">
-        <span>{{ updateLabel }}</span>
-        <span class="text-[11px] text-muted">{{ t("versions.pleaseWait") }}</span>
-      </div>
-      <div class="oly-progress h-1">
-        <div
-          class="oly-progress-fill transition-all duration-300"
-          :class="updateCode === 'downloading_update' ? 'w-1/3 animate-pulse' : updateCode === 'verifying_update' ? 'w-2/3 animate-pulse' : 'w-full animate-pulse'"
-        />
-      </div>
-    </div>
+    <UpdateProgress />
 
     <p v-if="!release" class="oly-card px-4 py-8 text-center text-[13px] text-secondary">{{ t("versions.empty") }}</p>
     <div v-else class="grid min-h-0 flex-1 grid-cols-[210px_1fr] gap-3">
@@ -100,5 +108,22 @@ function action(item: Release) {
         </div>
       </article>
     </div>
+
+    <details class="oly-card shrink-0 px-4 py-2.5 text-[13px]">
+      <summary class="font-semibold text-ivory">{{ t("versions.reserve") }}</summary>
+      <p class="mt-2 max-w-[75ch] leading-5 text-secondary">{{ t("versions.reserveHelp") }}</p>
+      <form class="mt-2 flex items-center gap-2" @submit.prevent="saveReserve">
+        <input
+          v-model="reserve"
+          type="text"
+          spellcheck="false"
+          class="min-w-0 flex-1 border border-line bg-elevated px-3 py-1.5 text-ivory"
+          placeholder="https://"
+          :aria-label="t('versions.reserve')"
+        />
+        <button class="oly-btn" type="submit" :disabled="installing">{{ t("advanced.userEnvSave") }}</button>
+      </form>
+      <p v-if="reserveMessage" class="mt-2 text-secondary">{{ reserveMessage }}</p>
+    </details>
   </section>
 </template>

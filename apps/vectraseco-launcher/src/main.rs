@@ -67,6 +67,8 @@ fn main() {
             commands::open_link,
             commands::check_updates,
             commands::install_release,
+            commands::read_update_source,
+            commands::save_update_source,
             commands::get_benchmarks,
             commands::zip_logs,
             commands::backup_saves,

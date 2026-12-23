@@ -508,4 +508,10 @@ export const ptBR = {
   "onboard.4.body": "Versões mostra as notas e instala ou volta. Desempenho compara dois benchmarks feitos pelo F10.",
   "onboard.5.title": "Suporte",
   "onboard.5.body": "Logs, ZIP para relatar problemas, backup de saves e cache de shaders.",
+  "versions.reserve": "Endereço reserva",
+  "versions.reserveHelp": "Se o GitHub sair do ar, o launcher procura as versões neste endereço. Use só um que o projeto divulgar. Um pacote sem a assinatura do VectraSeco nunca é instalado.",
+  "versions.reserveSaved": "Endereço reserva salvo.",
+  "versions.fromReserve": "O GitHub não respondeu: esta lista veio do endereço reserva.",
+  "block.invalid_source": "Endereço inválido. Ele precisa começar com https://.",
+  "block.source_not_saved": "Não foi possível salvar o endereço. Confira as permissões da pasta de instalação.",
 } as const;

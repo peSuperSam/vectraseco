@@ -129,7 +129,7 @@ A release is installable with three assets: `vectraseco-windows.zip`, `checksums
 cargo run -p vectraseco-launcher --example sign_release -- keygen <keyfile>
 ```
 
-The package is staged under `<root>\updates\staging`; only the launcher, `bin\vectraseco.exe`, `bin\shader-replace\`, `LICENSE` and `NOTICE.md` are accepted. The files replaced move to `updates\rollback`, `shader-replace` as a whole folder, and a failed swap moves them back. Installing is refused while the game or a prewarm runs. The release list is kept in `updates\releases.json` for offline use. The API needs a repository that users can read without a token.
+The package is staged under `<root>\updates\staging`; only the launcher, `bin\vectraseco.exe`, `bin\shader-replace\`, `LICENSE` and `NOTICE.md` are accepted. The files replaced move to `updates\rollback`, `shader-replace` as a whole folder, and a failed swap moves them back. Installing is refused while the game or a prewarm runs. The release list is kept in `updates\releases.json` for offline use. `RELEASE_SOURCES` in `updater.rs` lists where releases are looked for; after them comes the user's reserve address (`update-source.txt`, https only, set in Versions). The first source that answers is used, for the list and again for the package. A source answers with the array of GitHub's Releases API, which Forgejo and Gitea also send and a plain JSON file can hold (`tag_name`, `published_at`, `body`, `prerelease`, `assets[].name` and `.browser_download_url`). No source is trusted: the package must match the signed manifest. The API needs a repository that users can read without a token.
 
 `KOFI_URL`, `DOCS_URL`, `FLUXER_URL` and the repository links are constants in `updater.rs`.
 

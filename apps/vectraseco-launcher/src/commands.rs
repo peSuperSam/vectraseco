@@ -163,7 +163,7 @@ pub fn init_state(state: tauri::State<'_, LauncherState>) -> InitState {
         kofi_url: KOFI_URL.map(str::to_owned),
         docs_url: DOCS_URL.map(str::to_owned),
         fluxer_url: FLUXER_URL.map(str::to_owned),
-        updates_enabled: updater::GITHUB_RELEASES_API.is_some(),
+        updates_enabled: !updater::RELEASE_SOURCES.is_empty(),
         status,
         status_detail,
         playing,
@@ -426,6 +426,16 @@ pub fn open_link(kind: String) -> Result<(), String> {
 #[tauri::command]
 pub fn check_updates(app: AppHandle, state: tauri::State<'_, LauncherState>) {
     updater::spawn_update_check(state.root.clone(), app);
+}
+
+#[tauri::command]
+pub fn read_update_source(state: tauri::State<'_, LauncherState>) -> Option<String> {
+    updater::reserve_source(&state.root)
+}
+
+#[tauri::command]
+pub fn save_update_source(state: tauri::State<'_, LauncherState>, url: String) -> Result<(), String> {
+    updater::set_reserve_source(&state.root, &url).map_err(|error| error.to_string())
 }
 
 #[tauri::command]

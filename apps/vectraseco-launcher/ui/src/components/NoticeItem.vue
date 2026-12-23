@@ -55,9 +55,9 @@ const actions = computed((): Action[] => {
         {
           label: t("versions.install"),
           disabled: installing.value || playing.value || newRelease.value == null,
-          // The progress is drawn there.
+          // Home and Versions draw the progress.
           run: () => {
-            section.value = "versions";
+            if (section.value !== "home") section.value = "versions";
             if (newRelease.value) void install(newRelease.value.tag);
           },
         },

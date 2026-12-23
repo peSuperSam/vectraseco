@@ -148,8 +148,8 @@ export interface PrepareDone {
 
 export type UpdateEvent =
   | { kind: "checking" }
-  | { kind: "releases"; releases: Release[]; offline: boolean }
-  | { kind: "downloading"; progress: string }
+  | { kind: "releases"; releases: Release[]; offline: boolean; reserve: boolean }
+  | { kind: "downloading"; progress: string; percent: number | null }
   | { kind: "installed"; restart_needed: boolean }
   | { kind: "error"; message: string };
 
