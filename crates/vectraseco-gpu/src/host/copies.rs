@@ -1203,6 +1203,14 @@ impl Host {
             let Some((lease, list)) = self.small_list() else {
                 fail(format_args!("no host list for the texture events' uploads"));
             };
+            let recording = vectraseco_tracy::zone!("texture events: record the uploads");
+            let copies: Vec<_> = drained.uploads.iter().map(|u| u.copies()).collect();
+            let mut early = Early::default();
+            for (upload, copies) in drained.uploads.iter().zip(&copies) {
+                let levels = copies.iter().flat_map(|(_, c)| c).map(|c| c.0);
+                early.upload(&upload.hosted, levels);
+            }
+            let (first, ahead) = early.open(self);
             crate::cardzones::layer(&list, true, "layer: texture uploads");
             // Each texture moves once to the copy state and once out of it,
             // however many uploads of it the drain has.
@@ -1217,14 +1225,35 @@ impl Host {
                 .filter(|h| seen.insert(std::ptr::from_ref(*h) as usize))
                 .filter_map(|h| Some((h, h.texture(crate::texevents::Maker::Drain)?)))
                 .collect();
+            // Those this list copies into. The others are in the common
+            // state, as they were made and as the copy queue leaves them.
+            let here: FastSet<usize> = drained
+                .uploads
+                .iter()
+                .zip(&ahead)
+                .filter(|(u, ahead)| !**ahead || u.hosted.ready())
+                .map(|(u, _)| std::ptr::from_ref(&*u.hosted) as usize)
+                .collect();
+            let copied =
+                |h: &crate::texevents::Hosted| here.contains(&(std::ptr::from_ref(h) as usize));
             let to_copy: Vec<D3D12_RESOURCE_BARRIER> = textures
                 .iter()
-                .filter(|(h, _)| h.ready())
-                .map(|(_, texture)| transition(texture, read, D3D12_RESOURCE_STATE_COPY_DEST))
+                .filter(|(h, _)| copied(h))
+                .map(|(h, texture)| {
+                    let from = if h.ready() { read } else { D3D12_RESOURCE_STATE_COMMON };
+                    transition(texture, from, D3D12_RESOURCE_STATE_COPY_DEST)
+                })
                 .collect();
             let to_read: Vec<D3D12_RESOURCE_BARRIER> = textures
                 .iter()
-                .map(|(_, texture)| transition(texture, D3D12_RESOURCE_STATE_COPY_DEST, read))
+                .map(|(h, texture)| {
+                    let from = if copied(h) {
+                        D3D12_RESOURCE_STATE_COPY_DEST
+                    } else {
+                        D3D12_RESOURCE_STATE_COMMON
+                    };
+                    transition(texture, from, read)
+                })
                 .collect();
             // SAFETY: the list's last submission finished; live textures and
             // upload buffers (retired below, held by the drain until then),
@@ -1234,33 +1263,27 @@ impl Host {
                     if !to_copy.is_empty() {
                         list.ResourceBarrier(&to_copy);
                     }
-                    for upload in &drained.uploads {
-                        let Some((buffer, copies)) = upload.copies() else {
+                    for ((upload, copies), ahead) in drained.uploads.iter().zip(&copies).zip(&ahead) {
+                        let Some((buffer, copies)) = copies else {
                             continue;
                         };
                         let Some(texture) = upload.hosted.made() else {
                             continue;
                         };
-                        for (subresource, footprint) in copies {
-                            let to = D3D12_TEXTURE_COPY_LOCATION {
-                                pResource: std::mem::transmute_copy(texture),
-                                Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-                                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
-                                    SubresourceIndex: subresource,
-                                },
-                            };
-                            let from = D3D12_TEXTURE_COPY_LOCATION {
-                                pResource: std::mem::transmute_copy(buffer),
-                                Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-                                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
-                                    PlacedFootprint: footprint,
-                                },
-                            };
-                            list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
+                        let onto = match &first {
+                            Some((_, first)) if *ahead => first,
+                            _ => &list,
+                        };
+                        for &copy in copies {
+                            upload_level(onto, texture, buffer, copy);
                         }
                     }
                     if !to_read.is_empty() {
                         list.ResourceBarrier(&to_read);
+                    }
+                    drop(recording);
+                    if let Some(first) = first {
+                        self.early_send(number, first);
                     }
                     crate::cardzones::layer_close(&list);
                     crate::submitzones::host(|| -> windows::core::Result<()> {
@@ -1290,6 +1313,11 @@ impl Host {
                 .into_iter()
                 .filter_map(|upload| upload.buffer()),
         );
+        let _slots = vectraseco_tracy::Worked::new(vectraseco_tracy::zone!(
+            "texture events: make the slots",
+            "{} slots",
+            drained.mirrors.len()
+        ));
         for handle in drained.mirrors {
             crate::descriptor::mirror_now(handle);
         }
@@ -1297,9 +1325,10 @@ impl Host {
 
     /// [`Host::texture_send`]'s part for the mip handles (`crate::mips`):
     /// one list makes their queued uploads and card copies in the order
-    /// they were queued, each texture moved to the copy state it needs
+    /// they were queued (but for new textures' uploads, which may go ahead
+    /// on the copy queue: [`Early`]), each texture moved to the copy state it needs
     /// (destination, or source for a card copy) from the state the last op
-    /// left it in (one never drained is in the copy-destination state, one
+    /// left it in (one never drained is in the common state, one
     /// drained in its resting state, `crate::texevents::Hosted::rest`), and
     /// every texture of the list to its resting state at its end. A texture
     /// that became a handle's
@@ -1342,7 +1371,7 @@ impl Host {
             let state = if hosted.ready() {
                 hosted.rest()
             } else {
-                D3D12_RESOURCE_STATE_COPY_DEST
+                D3D12_RESOURCE_STATE_COMMON
             };
             seen.push(Seen {
                 hosted: hosted.clone(),
@@ -1378,6 +1407,23 @@ impl Host {
             fail(format_args!("no host list for the mip handles' copies"));
         };
         crate::cardzones::layer(&list, true, "layer: mip handles' copies");
+        let mut early = Early::default();
+        for op in &ops {
+            match op {
+                Op::Upload { into, copies, .. } => early.upload(into, copies.iter().map(|c| c.0)),
+                Op::Copy {
+                    from,
+                    into,
+                    subresources,
+                } => {
+                    early.copy(from, subresources.iter().map(|s| s.0));
+                    early.copy(into, subresources.iter().map(|s| s.1));
+                }
+                Op::Shows { .. } => {}
+            }
+        }
+        let (first, ahead) = early.open(self);
+        let mut ahead = ahead.into_iter();
         let mut seen: Vec<Seen> = Vec::new();
         let mut places = FastMap::default();
         let mut groups = CopyGroups::default();
@@ -1400,10 +1446,17 @@ impl Host {
                             copies,
                         } => {
                             buffers.push(buffer.clone());
+                            let ahead = ahead.next() == Some(true);
                             let Some(i) = find(&mut seen, &mut places, &mut groups, into)
                             else {
                                 continue;
                             };
+                            if let Some((_, first)) = first.as_ref().filter(|_| ahead) {
+                                for &copy in copies {
+                                    upload_level(first, &seen[i].texture, buffer, copy);
+                                }
+                                continue;
+                            }
                             let needs = [(i, D3D12_RESOURCE_STATE_COPY_DEST)];
                             if groups.closes(&needs) {
                                 record(&list, &seen, &mut moves, &mut waiting);
@@ -1477,6 +1530,9 @@ impl Host {
                 }
                 record(&list, &seen, &mut moves, &mut waiting);
                 drop(recording);
+                if let Some(first) = first {
+                    self.early_send(number, first);
+                }
                 crate::cardzones::layer_close(&list);
                 crate::submitzones::host(|| -> windows::core::Result<()> {
                     list.Close()?;

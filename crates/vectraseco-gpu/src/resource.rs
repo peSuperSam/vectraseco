@@ -1007,10 +1007,11 @@ pub(crate) fn placed_host_desc(
 pub(crate) fn placed_host_texture(
     desc: &[u32; 14],
 ) -> Option<(windows::Win32::Graphics::Direct3D12::ID3D12Resource, u64)> {
-    const COPY_DEST: u32 = 0x400;
+    // The copy queue takes it in no other (`crate::host`'s `early`).
+    const COMMON: u32 = 0;
     // SAFETY: 56 bytes in the description's layout.
     let d = unsafe { desc.as_ptr().cast::<ResourceDesc>().read_unaligned() };
-    host_texture(&d, COPY_DEST, std::ptr::null(), None, 0).map(|(t, _, bytes)| (t, bytes))
+    host_texture(&d, COMMON, std::ptr::null(), None, 0).map(|(t, _, bytes)| (t, bytes))
 }
 
 pub(crate) extern "system" fn create_placed(

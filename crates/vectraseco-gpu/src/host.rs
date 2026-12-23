@@ -2629,6 +2629,9 @@ mod copies;
 pub(crate) use copies::{CopyClass, CopyRef, CopyUp};
 use copies::*;
 
+mod early;
+use early::*;
+
 mod deferred;
 pub(crate) use deferred::{FastHash, FastMap, FastSet, Reuse, StepFrom};
 use deferred::*;
