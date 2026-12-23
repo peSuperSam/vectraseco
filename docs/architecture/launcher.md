@@ -34,10 +34,11 @@ apps/vectraseco-launcher/
     └── src/
         ├── App.vue          # window shell: title bar with section tabs, section outlet, crash banner, footer, modals
         ├── composables/
-        │   └── useLauncher.ts   # reactive state, Tauri listeners, invoke actions
+        │   ├── useLauncher.ts   # reactive state, Tauri listeners, invoke actions
+        │   └── useNotices.ts    # what the bell keeps
         ├── components/
         │   ├── sections/    # Home, Settings, Versions, Performance, Support
-        │   └── *.vue        # Icon, ConsoleArt, SunsetScene, Segmented, ReleaseNotes, SettingRow, ToggleSwitch, modal, splash, onboarding, logos
+        │   └── *.vue        # Icon, NoticeBell, NoticeToasts, NoticeItem, ConsoleArt, SunsetScene, Segmented, ReleaseNotes, SettingRow, ToggleSwitch, modal, splash, onboarding, logos
         ├── i18n/            # pt-BR, en, es
         └── types.ts         # IPC contracts
 ```
@@ -106,13 +107,15 @@ Each Play creates `<root>\logs\vectraseco-play-YYYYMMDD-HHMMSS.log` (UTC stamp; 
 
 ## Window and identity
 
-Frameless window, 980×700 minimum, resizable and maximizable. Flat sunset look: purple ground `#210A3A`, pink `#FF4A86` for what is selected, yellow `#FFC56B` for Play, orange `#FF8A5C` for the slow-opening notice; Anton for titles. The values are in `ui/src/style.css`. The F10 menu and the F9 panel keep the older "Vice Dusk" palette. The version pill in the title bar opens Versions.
+Frameless window, 980×700 minimum, resizable and maximizable. Flat sunset look: purple ground `#210A3A`, pink `#FF4A86` for what is selected, yellow `#FFC56B` for Play, orange `#FF8A5C` for the slow-opening notice's icon; Anton for titles. The values are in `ui/src/style.css`. The F10 menu and the F9 panel keep the older "Vice Dusk" palette. The version pill in the title bar opens Versions.
 
-Home warns that the next opening is slow when no `created-pipelines.bin` exists, or until the first game of a new version has ended. The version last played is in the window's `localStorage` (`vectraseco.playedVersion`).
+**Notices.** A notice shows in the corner for 8 seconds of the window being in focus (Play minimizes it), then stays behind the bell in the title bar, which counts the unread ones. `useNotices.ts` keeps the last 30 in the window's `localStorage` (`vectraseco.notices`) as codes, translated when drawn. An event (`notices.post`) stays until closed; a few brief ones, such as "folder opened", are not kept. A situation (`situations` in `useLauncher.ts`: slow opening, newer version, low VRAM on Series X, NVIDIA heap, diagnostics, OneDrive) leaves by itself when it ends and, closed by hand, stays away until then. What blocks Play, progress bars, confirmations and the crash banner stay where they are.
+
+A notice warns that the next opening is slow when no `created-pipelines.bin` exists, or until the first game of a new version has ended. The version last played is in the window's `localStorage` (`vectraseco.playedVersion`).
 
 | Section | Contents |
 | --- | --- |
-| Home | Game folder, Play, Series X / S, slow-opening notice, newer-version banner and dot, release notes, last session (`last-session.json`); after a crash, a one-time safe mode |
+| Home | Game folder, Play, Series X / S, release notes, last session (`last-session.json`); after a crash, a one-time safe mode |
 | Settings | Display, controls, keys (`controls.ini`, saved as Custom), profiles (`profiles.json`) and reset, switches for documented `user.env` variables, upscaler, frame generation, the `vectraseco recommend` output; Advanced (closed by default) holds frame generator, FSR FG version, Anti-Lag 2, stream budget, DRED, Shader Opt, D3D12 Debug |
 | Versions | Published releases with notes; install or go back |
 | Performance | Two benchmark runs compared: numbers, FPS per second, settings that differ; runs can be named (`names.json`) and deleted |
@@ -141,7 +144,7 @@ cargo test -p vectraseco-launcher
 $env:RUSTFLAGS='-C target-cpu=znver3'; cargo build --profile local -p vectraseco-launcher
 ```
 
-To look at the screens without building Rust, `npm --prefix apps/vectraseco-launcher/ui run dev` and open `http://localhost:1420/` in a browser. Outside Tauri, a development build answers every command with made-up data from `ui/src/dev/preview.ts`; `?scene=cold`, `update`, `no-folder`, `tour` or `crash` picks a situation. `run build` leaves that file out.
+To look at the screens without building Rust, `npm --prefix apps/vectraseco-launcher/ui run dev` and open `http://localhost:1420/` in a browser. Outside Tauri, a development build answers every command with made-up data from `ui/src/dev/preview.ts`; `?scene=cold`, `update`, `notices`, `no-folder`, `tour` or `crash` picks a situation. `run build` leaves that file out.
 
 Deploy over the existing desktop folder (same filename, never a `v2` copy). Fails if the launcher is still running:
 

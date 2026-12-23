@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import { invoke } from "@tauri-apps/api/core";
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import ReleaseNotes from "../ReleaseNotes.vue";
 import { locale, t, translateCode } from "../../i18n";
 import { injectLauncher } from "../../composables/useLauncher";
@@ -10,35 +9,10 @@ import SunsetScene from "../SunsetScene.vue";
 import { background } from "../../composables/useBackground";
 
 const {
-  state, config, section, playing, launching, canPlay, newRelease, releases, benches,
-  installing, prewarming, prewarmDone, prewarmTotal, firstOpen,
-  choose, pickFolder, play, install, stopPrewarm, openPath,
+  state, config, section, playing, launching, canPlay, newRelease, releases, benches, session,
+  prewarming, prewarmDone, prewarmTotal, choose, pickFolder, play, stopPrewarm, openPath,
 } = injectLauncher();
 
-interface Session {
-  started: number;
-  seconds: number | null;
-  exit_code: number | null;
-  safe: boolean;
-  estimated: boolean;
-  avg_fps?: number | null;
-  worst_hitch_ms?: number | null;
-  peak_commit_mb?: number | null;
-  commit_limit_mb?: number | null;
-  cache_warm?: boolean;
-  nvidia_heap_low?: boolean;
-  build_dev?: boolean;
-}
-const nvProfileSent = ref(false);
-async function fixNvHeap() {
-  try {
-    await invoke("apply_nv_profile");
-    nvProfileSent.value = true;
-  } catch (error) {
-    console.warn(error);
-  }
-}
-const session = ref<Session | null>(null);
 const commitHigh = computed(() => {
   const s = session.value;
   return Boolean(s?.peak_commit_mb && s.commit_limit_mb && s.peak_commit_mb >= s.commit_limit_mb * 0.9);
@@ -50,18 +24,6 @@ async function playUnified() {
   }
   await play();
 }
-async function loadSession() {
-  try {
-    session.value = await invoke<Session | null>("last_session");
-  } catch (error) {
-    // Only the "last session" card goes without.
-    console.warn(error);
-    session.value = null;
-  }
-}
-onMounted(loadSession);
-watch(playing, loadSession);
-
 const failed = computed(() => (session.value?.exit_code ?? 0) !== 0);
 const duration = computed(() => {
   const seconds = session.value?.seconds;
@@ -91,12 +53,6 @@ const prewarmMeta = computed(() => {
   return `${Math.round(rate)}/s${left > 0 ? ` · ${etaText}` : ""}`;
 });
 
-const diagActive = computed(() => Boolean(state.value?.config.dred || state.value?.config.d3d12_debug));
-async function disableDiagnostics() {
-  if (state.value?.config.dred) await choose("dred", false);
-  if (state.value?.config.d3d12_debug) await choose("d3d12_debug", false);
-}
-
 const profiles = [
   { id: "SeriesX", model: "x", name: "play.seriesX", feature: "play.featureX", memory: "play.memX", help: "help.seriesX" },
   { id: "SeriesS", model: "s", name: "play.seriesS", feature: "play.featureS", memory: "play.memS", help: "help.seriesS" },
@@ -117,18 +73,6 @@ const summary = computed(() => {
     current.fps_cap === "Unset" ? t("home.fpsUnlocked") : t("home.fpsCap", { fps: current.fps_cap.slice(3) }),
   ].join(", ");
 });
-/** The next opening has shaders and pipelines to make, which can look like a freeze. */
-const slowOpen = computed(() => firstOpen.value || session.value?.cache_warm === false);
-const lowVramSeriesX = computed(() =>
-  Boolean(
-    state.value &&
-    state.value.host.vram_gb &&
-    state.value.host.vram_gb <= 8 &&
-    config.value?.profile === "SeriesX" &&
-    !playing.value,
-  ),
-);
-
 const sessionDate = computed(() => {
   if (!session.value) return "";
   const date = new Date(session.value.started * 1000).toLocaleString(locale.value, { dateStyle: "short", timeStyle: "short" });
@@ -150,25 +94,6 @@ const stats = computed(() => {
   }
   return rows;
 });
-
-const warnings = computed(() => {
-  const current = state.value;
-  if (!current) return [];
-  return [
-    {
-      id: "vram", on: lowVramSeriesX.value, text: t("home.lowVramSeriesX", { vram: String(current.host.vram_gb) }),
-      action: t("home.switchSeriesS"), disabled: false, run: () => choose("profile", "SeriesS"),
-    },
-    {
-      id: "heap", on: Boolean(session.value?.nvidia_heap_low) && !nvProfileSent.value && !playing.value,
-      text: t("home.nvHeapLow"), action: t("home.fixNvHeap"), disabled: false, run: fixNvHeap,
-    },
-    {
-      id: "diagnostics", on: diagActive.value, text: t("home.diagActive"),
-      action: t("home.disableDiag"), disabled: playing.value, run: disableDiagnostics,
-    },
-  ].filter((item) => item.on);
-});
 </script>
 
 <template>
@@ -185,7 +110,6 @@ const warnings = computed(() => {
         </span>
         <h1 class="font-display max-w-[440px] text-[64px] leading-[1.08] text-ivory">{{ title }}</h1>
         <p class="mt-2.5 max-w-[420px] text-[15px] font-medium leading-6 text-ivory">{{ summary }}</p>
-        <p v-if="state.on_onedrive" class="mt-2 max-w-[420px] text-[13px] leading-5 text-warn">{{ t("play.onedrive") }}</p>
 
         <button
           class="oly-btn-play mt-5 flex h-[68px] w-[264px] shrink-0 items-center justify-center gap-3 text-[30px]"
@@ -223,27 +147,6 @@ const warnings = computed(() => {
             </button>
           </div>
         </div>
-      </div>
-
-      <div v-if="slowOpen && state.game_ready" class="flex items-center gap-3.5 bg-notice px-8 py-2.5 text-navy" role="status">
-        <Icon name="clock" :size="26" />
-        <p class="min-w-0 text-[14px] font-medium leading-5">
-          <strong class="block font-bold">{{ t(firstOpen ? "home.firstOpen" : "home.coldOpen") }}</strong>
-          {{ t("home.slowOpen") }}
-        </p>
-      </div>
-
-      <div v-if="newRelease" class="flex items-center gap-3 bg-gold-soft px-8 py-2.5 text-navy">
-        <Icon name="bolt" :size="20" />
-        <p class="min-w-0 flex-1 text-[14px] font-bold">{{ t("home.newVersion", { tag: newRelease.tag }) }}</p>
-        <button class="oly-btn" @click="section = 'versions'">{{ t("home.seeNotes") }}</button>
-        <button class="oly-btn" :disabled="installing || playing" @click="install(newRelease.tag)">{{ t("versions.install") }}</button>
-      </div>
-
-      <div v-for="item in warnings" :key="item.id" class="flex items-center gap-3 border-b border-line bg-elevated px-8 py-2">
-        <Icon name="alert" :size="18" class="text-warn" />
-        <p class="min-w-0 flex-1 text-[13px] leading-5 text-ivory">{{ item.text }}</p>
-        <button class="oly-btn" :disabled="item.disabled" @click="item.run">{{ item.action }}</button>
       </div>
 
       <div class="grid grid-cols-[1fr_1fr_1.1fr] gap-3.5 px-8 py-5" :class="background ? '' : 'bg-navy'">

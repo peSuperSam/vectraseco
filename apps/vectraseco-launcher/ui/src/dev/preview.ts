@@ -7,7 +7,7 @@ import type { BenchmarkRow, InitState, LauncherConfig, Release, SupportInfo, Upd
  * http://localhost:1420/. Every value is made up. `main.ts` loads this file only in
  * development and outside Tauri, so the built launcher does not have it.
  *
- * `?scene=` picks a situation: `cold`, `update`, `no-folder`, `tour`, `crash`.
+ * `?scene=` picks a situation: `cold`, `update`, `notices`, `no-folder`, `tour`, `crash`.
  */
 const scene = new URLSearchParams(location.search).get("scene") ?? "";
 const LINK = "https://example.com";
@@ -45,6 +45,11 @@ const state: InitState = {
     is_amd: true, is_nvidia: false,
   },
 };
+if (scene === "notices") {
+  state.on_onedrive = true;
+  state.host.vram_gb = 8;
+  state.config.dred = true;
+}
 if (scene === "no-folder") {
   Object.assign(state, { game_dir: null, game_name: null, game_ready: false, play_block_reason: "missing_game_dir" });
 }
@@ -54,7 +59,7 @@ const release = (tag: string, date: string, extra: Partial<Release> = {}): Relea
   tag, date, notes, prerelease: false, installable: true, is_newer: false, is_current: false, ...extra,
 });
 const releases: Release[] = [
-  ...(scene === "update" ? [release("v0.0.1", "2026-02-01T12:00:00Z", { is_newer: true })] : []),
+  ...(scene === "update" || scene === "notices" ? [release("v0.0.1", "2026-02-01T12:00:00Z", { is_newer: true })] : []),
   release("v0.0.0", "2026-01-15T12:00:00Z", { is_current: true }),
   release("v0.0.0-beta", "2026-01-01T12:00:00Z", { prerelease: true }),
 ];
@@ -110,13 +115,14 @@ const commands: Record<string, (args: Args) => unknown> = {
   game_status: () => playing,
   last_session: () => ({
     started, seconds: playing ? null : 2700, exit_code: playing ? null : exitCode, safe: false, estimated: false,
-    avg_fps: 48.2, worst_hitch_ms: 90, peak_commit_mb: 12_000, commit_limit_mb: 32_000, cache_warm: scene !== "cold",
+    avg_fps: 48.2, worst_hitch_ms: 90, peak_commit_mb: 12_000, commit_limit_mb: 32_000, cache_warm: scene !== "cold" && scene !== "notices",
+    nvidia_heap_low: scene === "notices",
   }),
   launch_game: () => {
     playing = true;
     started = Math.floor(Date.now() / 1000);
     window.setTimeout(() => endGame(0), 8000);
-    return { warning: null, post_launch: state.config.post_launch };
+    return { warning: scene === "notices" ? "auto_backup_failed" : null, post_launch: state.config.post_launch };
   },
   pick_game_dir: () => {
     Object.assign(state, { game_dir: "D:\\Exemplo\\Jogo", game_name: "Jogo", game_ready: true, play_block_reason: null });

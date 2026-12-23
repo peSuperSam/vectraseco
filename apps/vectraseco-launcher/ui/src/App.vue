@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { onBeforeUnmount, onMounted, ref } from "vue";
 import { background, loadBackground } from "./composables/useBackground";
 import { startGamepad } from "./composables/useGamepad";
 import { provide } from "vue";
@@ -7,6 +7,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import CacheConfirmModal from "./components/CacheConfirmModal.vue";
 import Icon from "./components/Icon.vue";
+import NoticeBell from "./components/NoticeBell.vue";
+import NoticeToasts from "./components/NoticeToasts.vue";
 import Onboarding from "./components/Onboarding.vue";
 import SplashScreen from "./components/SplashScreen.vue";
 import Wordmark from "./components/Wordmark.vue";
@@ -23,27 +25,16 @@ const launcher = useLauncher();
 provide(launcherKey, launcher);
 const {
   state, splash, playing, prewarming, confirmCache, busy, tour, section, crash, updateCode, updateLabel,
-  splashLines, sections, statusText, crashHint, afterSplash, finishTour, clearCache, openPath,
+  splashLines, sections, notices, crashHint, afterSplash, finishTour, clearCache, openPath,
   zipLogs, openLink, play, canPlay, newRelease, startError, start,
 } = launcher;
 
-const toastVisible = ref(false);
-const toastText = ref("");
+const bellOpen = ref(false);
 const crashCopied = ref(false);
-let toastTimer: number | null = null;
-watch(statusText, (msg) => {
-  if (!msg) return;
-  toastText.value = msg;
-  toastVisible.value = true;
-  if (toastTimer != null) window.clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => { toastVisible.value = false; }, 5000);
-});
-function hideToast() {
-  toastVisible.value = false;
-  if (toastTimer != null) {
-    window.clearTimeout(toastTimer);
-    toastTimer = null;
-  }
+function dismissCrash() {
+  crash.value = null;
+  const kept = notices.list.value.find((item) => item.id === "crash");
+  if (kept) notices.hide(kept, true);
 }
 async function copyCrashSummary() {
   if (!crash.value) return;
@@ -135,6 +126,7 @@ const linkButton =
           </button>
         </nav>
         <span class="ml-auto flex shrink-0 items-center gap-1">
+          <NoticeBell v-model="bellOpen" />
           <button
             class="mr-1 whitespace-nowrap px-2 py-1 text-[13px] tabular-nums"
             :class="updateCode === 'tag' || updateCode === 'restart' ? 'bg-gold-soft font-semibold text-navy' : 'text-secondary hover:text-ivory'"
@@ -171,7 +163,7 @@ const linkButton =
             <button class="oly-btn" @click="openPath('log')">{{ t("crash.openLog") }}</button>
             <button class="oly-btn" :disabled="busy" @click="zipLogs">{{ t("crash.zipLogs") }}</button>
             <button class="oly-btn" @click="copyCrashSummary">{{ crashCopied ? t("support.copied") : t("crash.copySummary") }}</button>
-            <button class="oly-btn" @click="crash = null">{{ t("crash.dismiss") }}</button>
+            <button class="oly-btn" @click="dismissCrash">{{ t("crash.dismiss") }}</button>
           </div>
         </div>
         <Transition name="oly-page" mode="out-in">
@@ -223,18 +215,6 @@ const linkButton =
       @cancel="confirmCache = false"
       @confirm="clearCache"
     />
-    <Transition name="oly-page">
-      <div
-        v-if="toastVisible && toastText"
-        class="fixed bottom-14 right-5 z-50 flex max-w-sm items-center gap-2.5 rounded-xl border border-line bg-elevated/95 px-3.5 py-2.5 text-[12px] text-ivory shadow-xl backdrop-blur-md"
-        role="status"
-      >
-        <span class="size-1.5 shrink-0 rounded-full bg-gold" />
-        <span class="min-w-0 flex-1 leading-4">{{ toastText }}</span>
-        <button class="shrink-0 text-muted hover:text-ivory" @click="hideToast" :aria-label="t('header.close')">
-          <Icon name="close" :size="13" />
-        </button>
-      </div>
-    </Transition>
+    <NoticeToasts v-if="!splash && !tour && !bellOpen" />
   </div>
 </template>

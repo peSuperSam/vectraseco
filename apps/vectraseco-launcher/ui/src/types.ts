@@ -70,6 +70,22 @@ export interface LaunchOutcome {
   post_launch: LauncherConfig["post_launch"];
 }
 
+/** `last-session.json`, with what its log showed. */
+export interface Session {
+  started: number;
+  seconds: number | null;
+  exit_code: number | null;
+  safe: boolean;
+  estimated: boolean;
+  avg_fps?: number | null;
+  worst_hitch_ms?: number | null;
+  peak_commit_mb?: number | null;
+  commit_limit_mb?: number | null;
+  cache_warm?: boolean;
+  nvidia_heap_low?: boolean;
+  build_dev?: boolean;
+}
+
 export interface CacheReport {
   freed_bytes: number;
   cache_bytes: number;

@@ -20,6 +20,7 @@ const paths = {
   check: "M5 12.500l4.500 4.500L19 7.500",
   alert: "M12 8v5M12 16.500h.01M12 3 2.500 20h19z",
   clock: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5.500l3.500 2",
+  bell: "M6 16.500V11a6 6 0 0 1 12 0v5.500l1.500 1.500h-15zM10 21h4",
   info: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7.5v6M12 16.5h.01",
   external: "M10 5H5v14h14v-5M14 4h6v6M20 4l-9 9",
   windows: "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z",
