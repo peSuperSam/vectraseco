@@ -235,13 +235,13 @@ const size = (bytes: number) => formatBytes(bytes);
       <div class="flex flex-wrap items-center gap-2 px-6 pb-5 pt-3">
         <button v-if="step > 1 && !sent" class="oly-btn" :disabled="sending" @click="step -= 1">{{ t("onboard.back") }}</button>
         <span class="flex-1" />
-        <button v-if="sent" class="oly-btn-main" @click="emit('close')">{{ t("header.close") }}</button>
-        <button v-else-if="step === 2" class="oly-btn-main" :disabled="!words.trim()" @click="review">{{ t("onboard.continue") }}</button>
+        <button v-if="sent" data-first class="oly-btn-main" @click="emit('close')">{{ t("header.close") }}</button>
+        <button v-else-if="step === 2" data-first class="oly-btn-main" :disabled="!words.trim()" @click="review">{{ t("onboard.continue") }}</button>
         <template v-else-if="step === 3">
           <button class="oly-btn" :disabled="sending || loading || !state?.fluxer_url" @click="send('fluxer')">
             <Icon name="users" :size="15" />{{ t("report.toFluxer") }}
           </button>
-          <button class="oly-btn-main" :disabled="sending || loading || !state?.github_url" @click="send('github')">
+          <button data-first class="oly-btn-main" :disabled="sending || loading || !state?.github_url" @click="send('github')">
             <Icon name="github" :size="15" />{{ t("report.toGithub") }}
           </button>
         </template>

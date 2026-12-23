@@ -103,7 +103,7 @@ After the card is lost, the crash banner offers one Play with DRED on (`launch_g
 ## Persistence and cache
 
 - `game-dir.txt`: UTF-8 without BOM. A leading BOM is stripped on read.
-- `vectraseco-launcher.json`: `LauncherConfig` with `#[serde(default)]`. Missing keys keep the defaults (Series X, borderless, skip intro, Shader Opt 639, trainer, DualSense, minimize after launch, `language: auto`, picture overrides Auto; DRED and D3D12 Debug off). `onboarding_seen` records whether the first-run tour finished.
+- `vectraseco-launcher.json`: `LauncherConfig` with `#[serde(default)]`. Missing keys keep the defaults (Series X, borderless, skip intro, Shader Opt 639, trainer, DualSense, minimize after launch, `language: auto`, picture overrides Auto; DRED and D3D12 Debug off). `onboarding_seen` records whether the first-run guide (`Onboarding.vue`: folder, goal, shaders, ready) finished; the footer opens it again.
 - Cache delete targets only `<root>\cache`. Junctions and any path that is `data` or `7952987A` are refused. `get_cache_size` uses the same lock.
 - If `<root>\user.env` exists, Home says it is active and Settings → Advanced has a button to open it.
 
@@ -119,7 +119,7 @@ A notice warns that the next opening is slow when no `created-pipelines.bin` exi
 
 | Section | Contents |
 | --- | --- |
-| Home | Game folder, Play, Series X / S, release notes, last session (`last-session.json`); after a crash, a one-time safe mode |
+| Home | Game folder, Play with the FPS limit, screen mode and frame generation under it, Series X / S, release notes, last session (`last-session.json`); after a crash, a one-time safe mode |
 | Settings | A goal (`goals.ts`: more FPS, balanced, prettier; each sets the console profile and the upscaler's quality), then Customize: display, controls, keys (`controls.ini`, saved as Custom), profiles (`profiles.json`) and reset, switches for documented `user.env` variables, upscaler, frame generation, the `vectraseco recommend` output; Advanced (closed by default) holds frame generator, FSR FG version, Anti-Lag 2, stream budget, DRED, Shader Opt, D3D12 Debug |
 | Versions | Published releases with notes; install or go back |
 | Performance | Two benchmark runs compared: numbers, FPS per second, settings that differ; runs can be named (`names.json`) and deleted |

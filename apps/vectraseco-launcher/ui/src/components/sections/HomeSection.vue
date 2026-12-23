@@ -5,6 +5,7 @@ import { locale, t, translateCode } from "../../i18n";
 import { injectLauncher } from "../../composables/useLauncher";
 import ConsoleArt from "../ConsoleArt.vue";
 import Icon from "../Icon.vue";
+import QuickSettings from "../QuickSettings.vue";
 import SunsetScene from "../SunsetScene.vue";
 import UpdateProgress from "../UpdateProgress.vue";
 import { background } from "../../composables/useBackground";
@@ -65,15 +66,6 @@ const title = computed(() => {
   if (playing.value) return t("home.playing");
   return state.value.play_block_reason ? t("home.blocked") : t("home.ready");
 });
-const summary = computed(() => {
-  const current = config.value;
-  if (!current) return "";
-  return [
-    t(current.profile === "SeriesX" ? "play.seriesX" : "play.seriesS"),
-    t(current.display_mode === "Borderless" ? "home.borderless" : "home.windowed"),
-    current.fps_cap === "Unset" ? t("home.fpsUnlocked") : t("home.fpsCap", { fps: current.fps_cap.slice(3) }),
-  ].join(", ");
-});
 const sessionDate = computed(() => {
   if (!session.value) return "";
   const date = new Date(session.value.started * 1000).toLocaleString(locale.value, { dateStyle: "short", timeStyle: "short" });
@@ -105,16 +97,15 @@ const stats = computed(() => {
         <SunsetScene v-if="!background" class="-z-10" />
         <span
           v-if="session?.build_dev && !playing"
-          class="mb-2 self-start bg-warn px-2 py-0.5 text-[12px] font-semibold text-navy"
+          class="mb-2 self-start bg-warn px-2 py-0.5 text-[13px] font-semibold text-navy"
           :title="t('home.devBuildHint')"
         >
           {{ t("home.devBuild") }}
         </span>
         <h1 class="font-display max-w-[440px] text-[64px] leading-[1.08] text-ivory">{{ title }}</h1>
-        <p class="mt-2.5 max-w-[420px] text-[15px] font-medium leading-6 text-ivory">{{ summary }}</p>
-
         <button
-          class="oly-btn-play mt-5 flex h-[68px] w-[264px] shrink-0 items-center justify-center gap-3 text-[30px]"
+          data-first
+          class="oly-btn-play mt-4 flex h-[68px] w-[264px] shrink-0 items-center justify-center gap-3 text-[30px]"
           :disabled="!canPlay && state.game_ready"
           @click="playUnified"
         >
@@ -134,6 +125,8 @@ const stats = computed(() => {
         <p v-if="state.play_block_reason" class="mt-2 max-w-[420px] text-[13px] leading-5 text-warn">
           {{ translateCode(state.play_block_reason) }}
         </p>
+
+        <QuickSettings v-else-if="state.game_ready && !prewarming" class="mt-4 self-start" />
 
         <div v-if="prewarming" class="mt-4 w-[400px]">
           <div v-if="prewarmTotal > 0" class="oly-progress h-1.5">
