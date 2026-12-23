@@ -6,8 +6,21 @@ Shaders are compiled again once after this update, so the first start takes long
 
 ### In the game
 
-- Compute shaders are about 5% smaller on AMD RDNA 4 cards, with about 7% fewer vector instructions: fewer tests around the console's multiply, cheaper buffer addresses and, on AMD only, the card's own conversion to 16-bit floats. The effect on FPS has not been measured yet.
-- Pixel shaders are about 11% smaller on the same cards, with about 11% fewer vector instructions, from the changes above and, on AMD under Windows, a cheaper form of the guard before each texture. Not yet checked in the game.
+- Compute shaders are about 5% smaller on AMD RDNA 4 cards, with about 7% fewer vector instructions: fewer tests around the console's multiply, cheaper buffer addresses and, on AMD only, the card's own conversion to 16-bit floats.
+- Pixel shaders are about 11% smaller on the same cards, with about 11% fewer vector instructions, from the changes above and, on AMD under Windows, a cheaper form of the guard before each texture.
+- Less stutter and less work for the processor. On the test PC, the same three benchmark routes went from 34.3 to 36.6 FPS on average and from 14.5 to 19.4 in the 1% low, against 0.1.2 (all the changes of this version together; the method is in the README). Results on other PCs will differ.
+  - On AMD under Windows, new textures are uploaded on the card's copy queue, where the driver takes less time to record them.
+  - On cards with video memory to spare, more of the textures the game let go are kept, so an area seen again reads fewer of them.
+  - Room for new geometry is found through an index, not by walking thousands of small gaps.
+  - Small buffer copies are cut from larger blocks of video memory, not created one by one.
+  - The game's compressed files are unpacked with libdeflate, 1.2 to 1.4 times as fast on them as the library before it.
+  - The performance panel and the benchmark's notice are drawn on a thread of their own, so a frame no longer waits for them.
+- Known issue: rare long frames, of about 0.4 seconds in the test runs, can still happen. Their cause is not known yet.
+
+### Diagnostics
+
+- The D3D12 debug layer no longer fills the log with five kinds of harmless warning, and names the barriers behind one kind of error. The game is playable with it on, but still slower.
+- A pipeline that takes long to make during play is logged with the step it waited at.
 
 ## 0.1.2 (2026-12-22)
 
