@@ -147,6 +147,11 @@ impl<V> Counted<V> {
         }
     }
 
+    /// The entry of `handle`, to write over: one entry before and after.
+    pub(super) fn get_mut(&mut self, handle: u64) -> Option<&mut V> {
+        self.map.get_mut(&handle)
+    }
+
     pub(super) fn remove(&mut self, handle: &u64) -> Option<V> {
         let old = self.map.remove(handle);
         if old.is_some() {

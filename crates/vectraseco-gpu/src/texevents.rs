@@ -488,20 +488,20 @@ static SHOWN: shown::Filter = shown::Filter::new();
 struct Registry {
     entries: BTreeMap<u64, Entry>,
     /// Title slots whose host slot shows a texture of the registry: by
-    /// handle the view it was made from, and by address the handles and
-    /// textures.
+    /// handle the view it was made from and the texture, and by address the
+    /// handles.
     by_handle: Counted<Shown>,
     /// Title slots whose record a texture event wrote (device 0x230 through
     /// [`placed`]: the title's own view slot of the texture), with that
     /// record's key (`descriptor::record_key`). A record copied into a slot
     /// is not the slot's own ([`hold`]).
-    written: BTreeMap<u64, u64>,
-    by_address: BTreeMap<u64, Vec<(u64, Arc<Hosted>)>>,
+    written: crate::host::FastMap<u64, u64>,
+    by_address: BTreeMap<u64, Vec<u64>>,
     /// Title slots whose host slot still shows a texture whose memory the
     /// title released ([`release`]): the view it was made from and the
     /// texture, until the slot is made again or made null ([`linger`]). The
     /// console's slot names the released memory until the title writes it.
-    lingering: Counted<(Shown, Arc<Hosted>)>,
+    lingering: Counted<Shown>,
     /// By mip handle, in the order exchanged: the entries that wait behind
     /// the handle's entry until a drain has sent their texture's copies
     /// ([`handle_shows`], [`handle_sent`]).
@@ -517,7 +517,7 @@ impl Registry {
         Registry {
             entries: BTreeMap::new(),
             by_handle: Counted::new(filter),
-            written: BTreeMap::new(),
+            written: Default::default(),
             by_address: BTreeMap::new(),
             lingering: Counted::new(filter),
             waiting: BTreeMap::new(),
@@ -530,28 +530,34 @@ impl Registry {
     ///
     /// The one way a slot comes to the registry, and not in one step: it
     /// leaves before it comes back. The claim keeps [`forget_shown`] from
-    /// taking it for absent meanwhile.
+    /// taking it for absent meanwhile. One made again at the address it is
+    /// at (a mip handle's at each change of its levels, thousands in a frame
+    /// that loads much) stays where it is and is only written over.
     fn show(&mut self, claim: &shown::Claim<'_>, view: &View, found: &Found) {
         let handle = claim.handle();
-        self.forget_slot(handle);
         let (Ok((hosted, _)), View::Placed(_, resource, desc)) = (&found.texture, view) else {
+            self.forget_slot(handle);
             return;
         };
         let at = address(desc);
         let mut words = [0; 10];
         words.copy_from_slice(&desc[..10]);
-        self.by_handle.insert(
-            handle,
-            Shown {
-                address: at,
-                key: crate::resource::placed_desc_key(resource),
-                view: words,
-            },
-        );
-        self.by_address
-            .entry(at)
-            .or_default()
-            .push((handle, hosted.clone()));
+        let shown = Shown {
+            address: at,
+            key: crate::resource::placed_desc_key(resource),
+            view: words,
+            hosted: hosted.clone(),
+        };
+        if let Some(there) = self.by_handle.get_mut(handle)
+            && there.address == at
+        {
+            // (A slot in `by_handle` is not in `lingering`.)
+            *there = shown;
+            return;
+        }
+        self.forget_slot(handle);
+        self.by_handle.insert(handle, shown);
+        self.by_address.entry(at).or_default().push(handle);
     }
 
     fn forget_slot(&mut self, handle: u64) {
@@ -560,7 +566,7 @@ impl Registry {
             return;
         };
         if let Some(slots) = self.by_address.get_mut(&at) {
-            slots.retain(|(h, _)| *h != handle);
+            slots.retain(|h| *h != handle);
             if slots.is_empty() {
                 self.by_address.remove(&at);
             }
@@ -573,10 +579,12 @@ impl Registry {
         let addresses: Vec<u64> = self.by_address.range(start..end).map(|(a, _)| *a).collect();
         let mut unbind = Vec::new();
         for a in addresses {
-            for (handle, hosted) in self.by_address.remove(&a).unwrap_or_default() {
+            for handle in self.by_address.remove(&a).unwrap_or_default() {
                 self.by_handle
-                    .hand_over(handle, &mut self.lingering, |shown| (shown, hosted.clone()));
-                unbind.push((handle, hosted));
+                    .hand_over(handle, &mut self.lingering, |shown| {
+                        unbind.push((handle, shown.hosted.clone()));
+                        shown
+                    });
             }
         }
         unbind
@@ -622,8 +630,27 @@ impl Registry {
 
 static REGISTRY: Mutex<Option<Registry>> = Mutex::new(None);
 
+/// [`REGISTRY`]'s lock. In a Tracy build a wait for it is a zone, whose
+/// number is the line of this file that held it.
+#[track_caller]
+fn registry_lock() -> std::sync::MutexGuard<'static, Option<Registry>> {
+    if !vectraseco_tracy::ON {
+        return REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+    }
+    static HOLDER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let line = std::panic::Location::caller().line();
+    let g = REGISTRY.try_lock().unwrap_or_else(|_| {
+        let zone = vectraseco_tracy::zone!("texture registry: wait for its lock");
+        zone.value(HOLDER.load(Relaxed).into());
+        REGISTRY.lock().unwrap_or_else(|e| e.into_inner())
+    });
+    HOLDER.store(line, Relaxed);
+    g
+}
+
+#[track_caller]
 fn with_registry<R>(f: impl FnOnce(&mut Registry) -> R) -> R {
-    let mut g = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+    let mut g = registry_lock();
     f(g.get_or_insert_with(|| Registry::counted(&SHOWN)))
 }
 
@@ -1064,6 +1091,15 @@ impl Found {
 
 /// [`lookup`], in the registry as it stands under its lock.
 fn find(r: &Registry, view: &View) -> Found {
+    let entry = match view {
+        View::Placed(false, _, desc) => r.entries.get(&address(desc)),
+        _ => None,
+    };
+    find_in(entry, view)
+}
+
+/// [`find`] in `entry`, the registry's at the view's address.
+fn find_in(entry: Option<&Entry>, view: &View) -> Found {
     let View::Placed(false, resource, desc) = view else {
         return Found::none(Miss::Other, None);
     };
@@ -1072,7 +1108,7 @@ fn find(r: &Registry, view: &View) -> Found {
         return Found::none(Miss::NoMemory, None);
     }
     let key = crate::resource::placed_desc_key(resource);
-    let e = match r.entries.get(&address) {
+    let e = match entry {
         Some(e) if e.key == key => e,
         Some(_) => return Found::none(Miss::Other, Some(NO_TEXTURE_OTHER)),
         None if crate::mips::is_handle(address) => {
@@ -1182,11 +1218,12 @@ pub(crate) fn not_held(handle: u64) {
 
 /// The view a title slot's host slot was made from, when it shows a
 /// texture of the registry: the view's address, its resource description
-/// key and its view description words.
+/// key and its view description words; and the texture.
 struct Shown {
     address: u64,
     key: [u32; 14],
     view: [u32; 10],
+    hosted: Arc<Hosted>,
 }
 
 /// What a slot showed when its host slot is to be made from a record of the
@@ -1490,23 +1527,16 @@ pub(crate) fn hold(handle: u64, key: u64, view: &View, for_draw: bool) -> Hold {
     let (texture, found) = with_registry(|r| {
         // What the slot is made of if it is made: read under the lock the
         // decision is taken under.
-        let texture = find(r, view);
+        let entry = r.entries.get(&address);
+        let texture = find_in(entry, view);
         // What the slot shows: a texture of the registry, or one whose
         // memory the title released since (`released`), which the slot
         // shows until it is made again or its lists have finished.
         let (showing, released) = match r.by_handle.get(&handle) {
-            Some(s) => (
-                r.by_address
-                    .get(&s.address)
-                    .and_then(|v| v.iter().find(|(h, _)| *h == handle))
-                    .map(|(_, old)| (s, old)),
-                false,
-            ),
-            None => (r.lingering.get(&handle).map(|(s, old)| (s, old)), true),
+            Some(s) => (Some((s, &s.hosted)), false),
+            None => (r.lingering.get(&handle).map(|s| (s, &s.hosted)), true),
         };
-        let Some(new) = r
-            .entries
-            .get(&address)
+        let Some(new) = entry
             .filter(|e| e.key == new_key)
             .map(|e| e.hosted.clone())
         else {
@@ -1838,7 +1868,7 @@ pub(crate) fn lingered(finished: u64) -> Vec<(u64, Arc<Hosted>)> {
         over.retain(|(handle, hosted)| {
             if r.lingering
                 .get(handle)
-                .is_some_and(|(_, h)| Arc::ptr_eq(h, hosted))
+                .is_some_and(|s| Arc::ptr_eq(&s.hosted, hosted))
             {
                 r.lingering.remove(handle);
             }
@@ -1944,14 +1974,8 @@ pub(crate) fn slot_freed(handle: u64) {
     let claim = SHOWN.claim(handle);
     let showed = with_registry(|r| {
         r.written.remove(&handle);
-        let lingering = r.lingering.get(&handle).map(|(_, hosted)| hosted.clone());
-        let shows = r.by_handle.get(&handle).and_then(|s| {
-            let slots = r.by_address.get(&s.address)?;
-            slots
-                .iter()
-                .find(|(h, _)| *h == handle)
-                .map(|(_, hosted)| hosted.clone())
-        });
+        let lingering = r.lingering.get(&handle).map(|s| s.hosted.clone());
+        let shows = r.by_handle.get(&handle).map(|s| s.hosted.clone());
         r.forget_slot(handle);
         // (One released before is with the drain or lingers already.)
         if let Some(hosted) = &shows {
@@ -2204,10 +2228,7 @@ pub(crate) fn handle_sent(handle: u64, hosted: &Arc<Hosted>) {
 
 /// Collects every distinct title slot showing a texture at any of `addresses`,
 /// preserving first-seen order without repeating duplicate addresses or slots.
-fn collect_slots_showing<T>(
-    addresses: &[u64],
-    by_address: &BTreeMap<u64, Vec<(u64, T)>>,
-) -> Vec<u64> {
+fn collect_slots_showing(addresses: &[u64], by_address: &BTreeMap<u64, Vec<u64>>) -> Vec<u64> {
     let mut seen_addrs = crate::host::FastSet::default();
     let mut seen_slots = crate::host::FastSet::default();
     let mut out = Vec::new();
@@ -2216,7 +2237,7 @@ fn collect_slots_showing<T>(
             continue;
         }
         if let Some(entries) = by_address.get(&address) {
-            for &(slot, _) in entries {
+            for &slot in entries {
                 if seen_slots.insert(slot) {
                     out.push(slot);
                 }

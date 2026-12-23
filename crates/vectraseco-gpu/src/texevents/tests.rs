@@ -4,10 +4,10 @@ use super::collect_slots_showing;
 
 #[test]
 fn collects_distinct_slots_across_addresses_and_skips_duplicates() {
-    let mut by_address: BTreeMap<u64, Vec<(u64, ())>> = BTreeMap::new();
-    by_address.insert(0x1000, vec![(11, ()), (12, ())]);
-    by_address.insert(0x2000, vec![(12, ()), (13, ())]);
-    by_address.insert(0x3000, vec![(14, ())]);
+    let mut by_address: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    by_address.insert(0x1000, vec![11, 12]);
+    by_address.insert(0x2000, vec![12, 13]);
+    by_address.insert(0x3000, vec![14]);
 
     // Duplicate address 0x1000 and shared slot 12 are each emitted once,
     // preserving first-seen order; missing address 0x9999 is ignored.
@@ -178,4 +178,32 @@ fn the_filter_agrees_with_the_maps_after_any_order_of_changes() {
         r.forget_slot(slot);
     }
     assert!(r.by_address.is_empty() && filter.matches(&r.by_handle, &r.lingering));
+}
+
+/// A slot made again at its address is written over where it is; its
+/// address still names it, and a release finds the newer texture.
+#[test]
+fn a_slot_made_again_at_its_address_shows_the_newer_texture() {
+    let (mut r, filter) = counted();
+    let (slot, other, a, b) = (0x1_0000_0040u64, 0x1_0000_0060u64, unmade(), unmade());
+    show(&mut r, filter, slot, 4096, &a);
+    show(&mut r, filter, other, 4096, &a);
+    show(&mut r, filter, slot, 4096, &b);
+    assert_eq!(r.by_address.get(&4096), Some(&vec![slot, other]));
+    assert!(std::sync::Arc::ptr_eq(
+        &r.by_handle.get(&slot).unwrap().hosted,
+        &b
+    ));
+    assert!(filter.matches(&r.by_handle, &r.lingering));
+    let released = r.release_slots(4096, 4097);
+    assert_eq!(released.len(), 2);
+    assert!(released[0].0 == slot && std::sync::Arc::ptr_eq(&released[0].1, &b));
+    assert!(released[1].0 == other && std::sync::Arc::ptr_eq(&released[1].1, &a));
+    // A record with no texture there takes it out of both maps.
+    show(&mut r, filter, slot, 4096, &a);
+    let none = super::Found::none(super::Miss::Other, None);
+    r.show(&filter.claim(slot), &placed_view(false, 0, 4096), &none);
+    assert!(r.by_address.is_empty() && !r.by_handle.contains_key(&slot));
+    r.forget_slot(other);
+    assert!(!filter.may_have(slot) && filter.matches(&r.by_handle, &r.lingering));
 }
