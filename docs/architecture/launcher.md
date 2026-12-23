@@ -120,7 +120,7 @@ A notice warns that the next opening is slow when no `created-pipelines.bin` exi
 | Section | Contents |
 | --- | --- |
 | Home | Game folder, Play, Series X / S, release notes, last session (`last-session.json`); after a crash, a one-time safe mode |
-| Settings | Display, controls, keys (`controls.ini`, saved as Custom), profiles (`profiles.json`) and reset, switches for documented `user.env` variables, upscaler, frame generation, the `vectraseco recommend` output; Advanced (closed by default) holds frame generator, FSR FG version, Anti-Lag 2, stream budget, DRED, Shader Opt, D3D12 Debug |
+| Settings | A goal (`goals.ts`: more FPS, balanced, prettier; each sets the console profile and the upscaler's quality), then Customize: display, controls, keys (`controls.ini`, saved as Custom), profiles (`profiles.json`) and reset, switches for documented `user.env` variables, upscaler, frame generation, the `vectraseco recommend` output; Advanced (closed by default) holds frame generator, FSR FG version, Anti-Lag 2, stream budget, DRED, Shader Opt, D3D12 Debug |
 | Versions | Published releases with notes; install or go back |
 | Performance | Two benchmark runs compared: numbers, FPS per second, settings that differ; runs can be named (`names.json`) and deleted |
 | Support | What to try for each problem (`TroubleGuide.vue`), the report window, Fluxer and Ko-fi; below, recent logs, diagnostics ZIP (logs, settings, PC), save backups and restore (automatic `auto-` copy before each Play, newest 10), old `antigo-` folders (their `data\` is never removed), cache and shader prewarm, file checks, PC details |

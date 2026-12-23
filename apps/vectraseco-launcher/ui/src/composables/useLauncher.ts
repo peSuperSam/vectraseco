@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { setLanguagePreference, t, translateCode } from "../i18n";
+import { goalSettings, type Goal } from "../goals";
 import { useNotices, type Situation } from "./useNotices";
 import {
   exitCodeHex,
@@ -231,6 +232,12 @@ export function useLauncher() {
   async function choose<T extends keyof LauncherConfig>(key: T, value: LauncherConfig[T]) {
     if (!state.value) return;
     state.value.config[key] = value;
+    await persist();
+  }
+
+  async function chooseGoal(goal: Goal) {
+    if (!state.value) return;
+    Object.assign(state.value.config, goalSettings(goal, state.value.host));
     await persist();
   }
 
@@ -690,6 +697,7 @@ export function useLauncher() {
     streamIsCustom,
     persist,
     choose,
+    chooseGoal,
     chooseLanguage,
     chooseStream,
     applyCustomStream,

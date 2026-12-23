@@ -3,6 +3,8 @@ import { computed, ref } from "vue";
 import { languageOptions, t, translateCode } from "../../i18n";
 import type { LauncherConfig } from "../../types";
 import { injectLauncher } from "../../composables/useLauncher";
+import { currentGoal } from "../../goals";
+import GoalCards from "../GoalCards.vue";
 import Icon from "../Icon.vue";
 import Segmented from "../Segmented.vue";
 import SettingRow from "../SettingRow.vue";
@@ -63,6 +65,11 @@ const generators = computed(() => {
   return list;
 });
 
+/** Rows for something that is off are left out. */
+const upscaling = computed(() => state.value?.config.upscaler !== "Off");
+const generating = computed(() => state.value?.config.frame_generation !== "Off");
+const fsrFrames = computed(() => generating.value && ["Auto", "Fsr"].includes(state.value?.config.frame_generator ?? ""));
+
 const tools = [
   { key: "shader_opt_639", title: "advanced.shaderOpt", help: "help.shaderOpt", diag: false },
   { key: "dred", title: "advanced.dred", help: "help.dred", diag: true },
@@ -77,9 +84,14 @@ const card = "oly-card divide-y divide-line/60 px-4";
 <template>
   <section v-if="state">
     <h1 class="font-display text-[28px] font-bold uppercase leading-none tracking-[0.02em] text-ivory">{{ t("settings.title") }}</h1>
-    <p class="mt-1 text-[12.5px] text-secondary">{{ t("settings.lead") }}</p>
+    <h2 class="font-display mt-4 text-[21px] text-ivory">{{ t("goal.title") }}</h2>
+    <GoalCards class="mt-2.5" />
 
-    <div class="mt-4 flex flex-wrap gap-1.5 rounded-xl border border-line bg-elevated/50 p-1">
+    <div class="mt-6 flex items-baseline gap-3">
+      <h2 class="font-display text-[21px] text-ivory">{{ t("goal.customize") }}</h2>
+      <p v-if="!currentGoal(state.config, state.host)" class="text-[13px] text-secondary">{{ t("goal.custom") }}</p>
+    </div>
+    <div class="mt-2.5 flex flex-wrap gap-1.5 rounded-xl border border-line bg-elevated/50 p-1">
       <button
         v-for="item in tabs"
         :key="item.id"
@@ -162,7 +174,7 @@ const card = "oly-card divide-y divide-line/60 px-4";
         <SettingRow :title="t('settings.upscaler')" :body="t('help.upscaler')">
           <Segmented :model-value="state.config.upscaler" :options="upscalers" @update:model-value="choose('upscaler', $event)" />
         </SettingRow>
-        <SettingRow :title="t('settings.upscalerScale')" :body="t('help.upscalerScale')">
+        <SettingRow v-if="upscaling" :title="t('settings.upscalerScale')" :body="t('help.upscalerScale')">
           <select
             :class="select"
             :value="state.config.upscaler_scale"
@@ -183,10 +195,10 @@ const card = "oly-card divide-y divide-line/60 px-4";
             @update:model-value="choose('frame_generation', $event)"
           />
         </SettingRow>
-        <SettingRow :title="t('settings.frameGenerator')" :body="t('help.frameGenerator')">
+        <SettingRow v-if="generating" :title="t('settings.frameGenerator')" :body="t('help.frameGenerator')">
           <Segmented :model-value="state.config.frame_generator" :options="generators" @update:model-value="choose('frame_generator', $event)" />
         </SettingRow>
-        <SettingRow :title="t('settings.fsrFg')" :body="t('help.fsrFg')">
+        <SettingRow v-if="fsrFrames" :title="t('settings.fsrFg')" :body="t('help.fsrFg')">
           <Segmented
             :model-value="state.config.fsr_fg_version"
             :options="options<LauncherConfig['fsr_fg_version']>(['Default', '.fsrDefault'], ['3.1', '3.1'], ['4.0', '4.0'])"

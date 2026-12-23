@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { t } from "../i18n";
+import { currentGoal } from "../goals";
 import type { Trouble } from "../types";
 import { injectLauncher } from "../composables/useLauncher";
 import Icon, { type IconName } from "./Icon.vue";
 
 const {
   state, config, support, session, trouble, reporting, section, playing, canPlay, canPrewarm, busy, prewarming, confirmCache,
-  choose, pickFolder, play, prewarm, fixNvHeap, disableDiagnostics,
+  choose, chooseGoal, pickFolder, play, prewarm, fixNvHeap, disableDiagnostics,
 } = injectLauncher();
 
 const TROUBLES: { id: Trouble; icon: IconName }[] = [
@@ -65,8 +66,9 @@ const steps = computed((): Step[] => {
       list.push({ text: t("home.diagActive"), label: t("home.disableDiag"), disabled: playing.value, run: disableDiagnostics });
     }
     list.push({ text: t("trouble.prewarm"), label: t("system.prewarm"), disabled: !canPrewarm.value, run: prewarm });
-    if (chosen.profile === "SeriesX") list.push(seriesS(t("trouble.seriesSSlow", { vram: host.vram_gb })));
-    list.push({ text: t("trouble.goal"), label: t("nav.settings"), run: () => (section.value = "settings") });
+    if (currentGoal(chosen, host) !== "fps") {
+      list.push({ text: t("trouble.goal"), label: t("goal.fps"), disabled: playing.value, run: () => chooseGoal("fps") });
+    }
   }
   if (trouble.value === "picture") {
     list.push(safe());
