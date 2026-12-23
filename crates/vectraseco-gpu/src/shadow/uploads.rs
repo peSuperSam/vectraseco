@@ -427,7 +427,8 @@ pub(super) fn no_upload(shadow: &Shadow) {
 
 /// [`owned_upload`] with [`OWNED_SENDS`] held already (`sends`) and the
 /// piece of upload memory cut in that same section (`piece`, of
-/// `shadow.len` bytes at least).
+/// `shadow.len` bytes at least; for its first upload, of
+/// [`Shadow::first_upload`]).
 pub(super) fn owned_upload_held(
     mut sends: std::sync::MutexGuard<'static, Sends>,
     piece: crate::staging::Piece,
@@ -441,6 +442,13 @@ pub(super) fn owned_upload_held(
         data,
         arena,
     } = piece;
+    let sent = match why {
+        Upload::First => shadow.first_upload(),
+        Upload::Written | Upload::Readback => len,
+    };
+    // SAFETY: the upload memory's mapping, `sent` bytes at least, and
+    // `sent` is no less than `len`.
+    unsafe { std::ptr::write_bytes(data.add(len as usize), 0, (sent - len) as usize) };
     // SAFETY: the upload memory's mapping, `len` bytes at least.
     let into = unsafe { std::slice::from_raw_parts_mut(data, len as usize) };
     match &shadow.uploaded {
@@ -493,7 +501,7 @@ pub(super) fn owned_upload_held(
         copy: shadow.clone(),
         upload,
         offset,
-        len,
+        len: sent,
         arena,
     });
     OWNED_WAITING.store(true, Ordering::Release);

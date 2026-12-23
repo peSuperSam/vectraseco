@@ -3,6 +3,17 @@
 use super::*;
 
 #[test]
+fn a_buffer_objects_first_upload_reaches_where_a_view_may_end() {
+    for (len, sent) in [(1, 256), (255, 256), (256, 256), (257, 512), (65536, 65536)] {
+        assert_eq!(first_upload_len(len, true), sent);
+        // Never past the host buffer, which is made on 64 KiB.
+        assert!(sent <= len.next_multiple_of(1 << 16));
+    }
+    // The other copies are made zeroed: only title memory's bytes go up.
+    assert_eq!(first_upload_len(257, false), 257);
+}
+
+#[test]
 fn snapshot_pool_caps_at_kept_and_rejects_oversized_single_buffers() {
     let _drain = std::mem::take(&mut *POOL.lock().unwrap_or_else(|e| e.into_inner()));
     // Single buffer > 64 MiB must be refused, not kept.

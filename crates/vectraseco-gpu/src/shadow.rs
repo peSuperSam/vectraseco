@@ -47,7 +47,9 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
+use windows::Win32::Graphics::Direct3D12::{
+    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON, ID3D12Resource,
+};
 
 use crate::host::{HostList, host};
 use crate::watch::PAGE;
@@ -647,6 +649,19 @@ static UPLOADED_LIVE: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
 pub(crate) fn uploaded_copies() -> [u64; 2] {
     std::array::from_fn(|i| UPLOADED_LIVE[i].load(Ordering::Relaxed))
+}
+
+/// The largest buffer object whose copy is a piece of a heap of ours
+/// ([`Shadow::uploaded_copy`]); larger ones are few and stay committed.
+const UPLOADED_PLACED: u64 = 1 << 20;
+
+/// [`Shadow::first_upload`] of a copy of `len` bytes.
+fn first_upload_len(len: u64, object: bool) -> u64 {
+    if object {
+        len.next_multiple_of(256)
+    } else {
+        len
+    }
 }
 
 impl Drop for Shadow {
@@ -1553,13 +1568,34 @@ impl Shadow {
 
     /// The copy of the buffer object `object` (`crate::bufobj`): as
     /// [`Shadow::owned_copy`]'s, a buffer in the card's memory of the
-    /// object's size on 64 KiB, made zeroed, that no CPU maps; counted
-    /// apart from the copies of memory the GPU owns.
+    /// object's size on 64 KiB that no CPU maps; counted apart from the
+    /// copies of memory the GPU owns.
+    ///
+    /// Up to [`UPLOADED_PLACED`] bytes it is a piece of a heap of ours
+    /// (`crate::heaps`): the title makes such objects by the hundred in one
+    /// frame, and a committed buffer each held the recording thread for tens
+    /// of milliseconds. A piece holds what the buffer before it left there,
+    /// so the first upload also writes what a view may read past the
+    /// object's last byte ([`Shadow::first_upload`]).
     fn uploaded_copy(object: Arc<crate::bufobj::Object>) -> Option<Shadow> {
         let (start, len) = (object.start as u64, object.len as u64);
         let size = len.next_multiple_of(1 << 16);
         let buffer = crate::copyheaps::buffer(size, |heap, offset| {
             host()?.uav_buffer_from(heap, offset, size)
+        })
+        .or_else(|| {
+            // A card short of memory keeps to its own way (packed above).
+            if size > UPLOADED_PLACED || crate::cardmem::pack_copies() {
+                return None;
+            }
+            crate::heaps::buffer(
+                &host()?.device,
+                crate::heaps::Kind::Card,
+                crate::hostmem::Pool::Copies,
+                size,
+                D3D12_RESOURCE_STATE_COMMON,
+                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            )
         })
         .or_else(|| host()?.uav_buffer(crate::hostmem::Pool::Copies, size))?;
         crate::host::name(&buffer, || {
@@ -1574,6 +1610,13 @@ impl Shadow {
         UPLOADED_LIVE[0].fetch_add(1, Ordering::Relaxed);
         UPLOADED_LIVE[1].fetch_add(size, Ordering::Relaxed);
         Some(shadow)
+    }
+
+    /// Bytes the copy's first upload writes: title memory's, and of a buffer
+    /// object's copy zeros after them up to where a view may end (on 256
+    /// bytes, [`Shadow::room`]).
+    fn first_upload(&self) -> u64 {
+        first_upload_len(self.len, self.uploaded.is_some())
     }
 
     /// `[address, address + len)` cut to the buffer, as offsets in the copy.
@@ -3399,7 +3442,7 @@ fn lookup(address: u64, len: u64, end: u64) -> Option<Arc<Shadow>> {
             // ([`first_sends`]).
             let first = copy.uploaded.is_some() || (entry.taken && entry.upload && copy.taken);
             let sends = if first && !no_memory {
-                match first_sends(copy.len, &mut upload) {
+                match first_sends(copy.first_upload(), &mut upload) {
                     Ok(sends) => Some(sends),
                     Err(want) => {
                         // Nothing stored: both locks let go while it is made.

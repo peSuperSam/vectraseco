@@ -19,8 +19,10 @@
 //! buffers whose taker writes every byte it reads later are cut here: upload
 //! memory the CPU fills, read-back buffers a copy fills, ray tracing's
 //! structures, scratch, decoded inputs, instance arrays and compacted sizes
-//! (zeroed by their maker), and a list's indirect arguments. Host copies of
-//! title memory, which are read where nothing was written, stay committed
+//! (zeroed by their maker), a list's indirect arguments, and the copies of
+//! buffer objects of up to 1 MiB, whose first upload writes all a view may
+//! read (`crate::shadow`'s `uploaded_copy`). The other host copies of title
+//! memory, which are read where nothing was written, stay committed
 //! (the fed graphics heap's is placed over a heap of its own, new and
 //! zeroed: `Host::uav_buffer_in_heap`).
 //!
@@ -636,5 +638,73 @@ mod tests {
         free.give_back(at, len);
         assert!(free.empty(HEAP));
         assert_eq!(free.pieces.iter().collect::<Vec<_>>(), [(&0, &HEAP)]);
+    }
+
+    /// What bursts of small buffers cost the thread that makes them, on this
+    /// PC's card, while others are let go: committed each, and cut here.
+    #[test]
+    #[ignore = "microbenchmark"]
+    fn bench_bursts_of_small_buffers() {
+        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
+        let mut device: Option<ID3D12Device> = None;
+        // SAFETY: plain creation.
+        unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device) }.unwrap();
+        let device = device.unwrap();
+        let state = D3D12_RESOURCE_STATE_COMMON;
+        let flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        let committed = |size: u64| {
+            let mut made: Option<ID3D12Resource> = None;
+            // SAFETY: plain creation.
+            unsafe {
+                device.CreateCommittedResource(
+                    &D3D12_HEAP_PROPERTIES {
+                        Type: D3D12_HEAP_TYPE_DEFAULT,
+                        ..Default::default()
+                    },
+                    D3D12_HEAP_FLAG_NONE,
+                    &crate::poolheap::buffer_desc(size),
+                    state,
+                    None,
+                    &mut made,
+                )
+            }
+            .unwrap();
+            made.unwrap()
+        };
+        let cut = |size: u64| {
+            buffer(
+                &device,
+                Kind::Card,
+                crate::hostmem::Pool::Copies,
+                size,
+                state,
+                flags,
+            )
+            .unwrap()
+        };
+        let ways: [(&str, &dyn Fn(u64) -> ID3D12Resource); 2] =
+            [("committed", &committed), ("cut from a heap", &cut)];
+        for (name, make) in ways {
+            let mut alive: Vec<ID3D12Resource> = (0..1500).map(|_| make(STEP)).collect();
+            let mut seed = 1u64;
+            let mut bursts = Vec::new();
+            for _ in 0..40 {
+                for _ in 0..100 {
+                    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    let i = (seed >> 33) as usize % alive.len();
+                    drop(alive.swap_remove(i));
+                }
+                let started = std::time::Instant::now();
+                alive.extend((0..100).map(|n| make(STEP * (1 + n % 8 / 7))));
+                bursts.push(started.elapsed().as_secs_f64() * 1e3);
+            }
+            bursts.sort_by(f64::total_cmp);
+            println!(
+                "{name}: 100 buffers, median {:.2} ms, worst {:.2} ms; heaps {:?}",
+                bursts[20],
+                bursts[39],
+                counts()
+            );
+        }
     }
 }
