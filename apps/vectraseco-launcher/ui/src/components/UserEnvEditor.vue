@@ -78,16 +78,16 @@ async function save() {
     <input
       v-model="query"
       type="search"
-      class="mb-3 w-full rounded-lg border border-line bg-elevated px-3 py-1.5 text-[12px] text-ivory placeholder:text-muted"
+      class="mb-3 w-full rounded-lg border border-line bg-elevated px-3 py-1.5 text-[13px] text-ivory placeholder:text-muted"
       :placeholder="t('env.search')"
     />
     <div v-for="option in filteredOptions" :key="option.name" class="mb-3 flex items-center gap-3">
       <div class="min-w-0 flex-1">
         <p class="text-[13px] text-ivory">{{ t(`env.${option.name}`) }}</p>
-        <p class="text-[11px] leading-5 text-muted">{{ t(`env.${option.name}.help`) }}</p>
+        <p class="text-[13px] leading-5 text-muted">{{ t(`env.${option.name}.help`) }}</p>
       </div>
       <select
-        class="rounded-lg border border-line bg-elevated px-3 py-1.5 text-[12px] text-ivory"
+        class="rounded-lg border border-line bg-elevated px-3 py-1.5 text-[13px] text-ivory"
         :value="current(option.name)"
         :disabled="!loaded"
         :aria-label="t(`env.${option.name}`)"
@@ -102,10 +102,10 @@ async function save() {
     </div>
 
     <p class="mt-4 text-[13px] text-ivory">{{ t("advanced.userEnv") }}</p>
-    <p class="mt-0.5 text-[11px] leading-5 text-muted">{{ t("advanced.userEnvBody") }}</p>
+    <p class="mt-0.5 text-[13px] leading-5 text-muted">{{ t("advanced.userEnvBody") }}</p>
     <textarea
       v-model="text"
-      class="mt-2 h-36 w-full rounded-lg border border-line bg-elevated p-3 font-mono text-[12px] text-ivory"
+      class="mt-2 h-36 w-full rounded-lg border border-line bg-elevated p-3 font-mono text-[13px] text-ivory"
       spellcheck="false"
       placeholder="VSECO_..."
       :aria-label="t('advanced.userEnv')"
@@ -113,7 +113,7 @@ async function save() {
     ></textarea>
     <div class="mt-2 flex items-start gap-3">
       <button class="oly-btn" :disabled="!loaded || !dirty" @click="save">{{ t("advanced.userEnvSave") }}</button>
-      <span class="whitespace-pre-wrap text-[11px] leading-5 text-muted">{{ message }}</span>
+      <span class="whitespace-pre-wrap text-[13px] leading-5 text-muted">{{ message }}</span>
     </div>
   </div>
 </template>

@@ -16,6 +16,7 @@ mod runner;
 mod saves;
 mod controls;
 mod profiles;
+mod report;
 mod session;
 mod support;
 mod updater;
@@ -33,6 +34,7 @@ fn main() {
             prepare_pid: std::sync::Mutex::new(None),
             prepare_canceled: Default::default(),
             installing: Default::default(),
+            report_draft: Default::default(),
             working: Default::default(),
         })
         .invoke_handler(tauri::generate_handler![
@@ -67,8 +69,13 @@ fn main() {
             commands::open_link,
             commands::check_updates,
             commands::install_release,
+            commands::read_update_source,
+            commands::save_update_source,
             commands::get_benchmarks,
             commands::zip_logs,
+            commands::draft_report,
+            commands::make_report,
+            commands::discard_report,
             commands::backup_saves,
             commands::install_dlss,
             commands::import_dlss,

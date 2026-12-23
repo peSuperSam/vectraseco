@@ -127,19 +127,19 @@ onBeforeUnmount(stop);
       <span class="ml-auto text-muted">{{ open ? "−" : "+" }}</span>
     </button>
     <template v-if="open">
-      <p class="mt-1 text-[11px] leading-5 text-muted">{{ t("keys.help") }}</p>
-      <div class="mt-3 flex items-center gap-3 text-[12px] text-secondary">
+      <p class="mt-1 text-[13px] leading-5 text-muted">{{ t("keys.help") }}</p>
+      <div class="mt-3 flex items-center gap-3 text-[13px] text-secondary">
         <label class="flex-1" for="sensitivity">{{ t("keys.sensitivity") }} · {{ sensitivity }}</label>
         <input
           id="sensitivity" type="range" min="0.1" max="3" step="0.01" :value="sensitivity"
           @input="set('sensitivity', ($event.target as HTMLInputElement).value)"
         />
       </div>
-      <label v-for="flag in ['invert_y', 'wheel_invert']" :key="flag" class="mt-2 flex items-center gap-3 text-[12px] text-secondary">
+      <label v-for="flag in ['invert_y', 'wheel_invert']" :key="flag" class="mt-2 flex items-center gap-3 text-[13px] text-secondary">
         <span class="flex-1">{{ t(`keys.${flag}`) }}</span>
         <input type="checkbox" :checked="entries[flag] === '1'" @change="set(flag, ($event.target as HTMLInputElement).checked ? '1' : '0')" />
       </label>
-      <div v-for="action in actions" :key="action" class="mt-1 flex items-center gap-2 text-[12px] text-secondary">
+      <div v-for="action in actions" :key="action" class="mt-1 flex items-center gap-2 text-[13px] text-secondary">
         <span class="min-w-0 flex-1 truncate">{{ t(`bind.${action}`) }}</span>
         <button class="oly-btn min-w-32 justify-center" :class="{ '!border-gold !text-gold': capturing === action }" @click="capture(action, false)">
           {{ capturing === action ? t("keys.press") : entries[action] || "—" }}
@@ -153,7 +153,7 @@ onBeforeUnmount(stop);
           {{ resetAsked ? t("profiles.resetConfirm") : t("keys.reset") }}
         </button>
       </div>
-      <p v-if="message" class="mt-2 text-[11px] text-muted">{{ message }}</p>
+      <p v-if="message" class="mt-2 text-[13px] text-muted">{{ message }}</p>
     </template>
   </div>
 </template>

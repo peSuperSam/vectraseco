@@ -70,6 +70,22 @@ export interface LaunchOutcome {
   post_launch: LauncherConfig["post_launch"];
 }
 
+/** `last-session.json`, with what its log showed. */
+export interface Session {
+  started: number;
+  seconds: number | null;
+  exit_code: number | null;
+  safe: boolean;
+  estimated: boolean;
+  avg_fps?: number | null;
+  worst_hitch_ms?: number | null;
+  peak_commit_mb?: number | null;
+  commit_limit_mb?: number | null;
+  cache_warm?: boolean;
+  nvidia_heap_low?: boolean;
+  build_dev?: boolean;
+}
+
 export interface CacheReport {
   freed_bytes: number;
   cache_bytes: number;
@@ -116,6 +132,22 @@ export interface SupportInfo {
   checks: { id: string; ok: boolean }[];
 }
 
+/** What a report is about; `idea` carries no files. */
+export type ReportKind = "wont_open" | "crash" | "slow" | "picture" | "other" | "idea";
+/** What the Support guide starts from. */
+export type Trouble = "wont_open" | "crash" | "slow" | "picture";
+
+export interface ReportFile {
+  name: string;
+  bytes: number;
+  on: boolean;
+}
+
+export interface Report {
+  name: string;
+  bytes: number;
+}
+
 export interface GameExited {
   exit_code: number;
 }
@@ -132,8 +164,8 @@ export interface PrepareDone {
 
 export type UpdateEvent =
   | { kind: "checking" }
-  | { kind: "releases"; releases: Release[]; offline: boolean }
-  | { kind: "downloading"; progress: string }
+  | { kind: "releases"; releases: Release[]; offline: boolean; reserve: boolean }
+  | { kind: "downloading"; progress: string; percent: number | null }
   | { kind: "installed"; restart_needed: boolean }
   | { kind: "error"; message: string };
 

@@ -3,6 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { setLanguagePreference, t, translateCode } from "../i18n";
+import { goalSettings, type Goal } from "../goals";
+import { useNotices, type Situation } from "./useNotices";
 import {
   exitCodeHex,
   formatBytes,
@@ -16,14 +18,22 @@ import {
   type PrepareDone,
   type PrepareProgress,
   type Release,
+  type ReportKind,
+  type Session,
   type SupportInfo,
   type Section,
+  type Trouble,
   type UpdateEvent,
 } from "../types";
 
 // DEVICE_REMOVED (how the runtime ends when the card is lost) and DEVICE_HUNG.
 const DXGI_DEVICE_LOST = [0x887a0005, 0x887a0006];
 const STATUS_BREAKPOINT = 0x80000003;
+/** The version last played, kept by the window: the first opening of a new one is slow. */
+const SEEN_VERSION = "vectraseco.seen-version";
+const PLAYED_VERSION = "vectraseco.playedVersion";
+/** The session whose log asked for the NVIDIA profile when it was applied. */
+const NV_FIXED = "vectraseco.nvFixed";
 
 export function useLauncher() {
   const state = ref<InitState | null>(null);
@@ -41,17 +51,47 @@ export function useLauncher() {
   const updateTag = ref("");
   const releases = ref<Release[]>([]);
   const releasesOffline = ref(false);
+  /** The list came from the reserve address. */
+  const releasesReserve = ref(false);
+  /** Of the package, while it downloads. */
+  const updatePercent = ref<number | null>(null);
   const updateError = ref("");
   const support = ref<SupportInfo | null>(null);
   const advice = ref("");
   const advising = ref(false);
   const installingDlss = ref(false);
   const crash = ref<GameExited | null>(null);
+  /** The report window: `null` closed, `""` open and asking what it is about. */
+  const reporting = ref<ReportKind | "" | null>(null);
+  /** The problem open in the Support guide. */
+  const trouble = ref<Trouble | "">("");
   const benches = ref<BenchmarkRow[]>([]);
   const streamCustom = ref("");
   const prewarming = ref(false);
   const prewarmDone = ref(0);
   const prewarmTotal = ref(0);
+  const playedVersion = ref(localStorage.getItem(PLAYED_VERSION));
+  /** The version whose news were closed, or that was already here before there was a card for them. */
+  const seenVersion = ref(localStorage.getItem(SEEN_VERSION));
+  const news = computed(() => {
+    const version = state.value?.version;
+    // The first run has the guide instead.
+    if (!version || seenVersion.value === version || !state.value?.config.onboarding_seen) return null;
+    return releases.value.find((item) => item.is_current && item.notes) ?? null;
+  });
+  function closeNews() {
+    if (!state.value) return;
+    seenVersion.value = state.value.version;
+    localStorage.setItem(SEEN_VERSION, state.value.version);
+  }
+  /** The game closed well while this window was open: Home sums the session up. */
+  const justPlayed = ref(false);
+  const nvFixed = ref(Number(localStorage.getItem(NV_FIXED)));
+  const session = ref<Session | null>(null);
+  /** False until the last session was read again after a game. */
+  const sessionKnown = ref(false);
+  const releasesKnown = ref(false);
+  const notices = useNotices();
   let unlistenUpdate: UnlistenFn | null = null;
   let unlistenExit: UnlistenFn | null = null;
   let unlistenPrepareProgress: UnlistenFn | null = null;
@@ -67,7 +107,8 @@ export function useLauncher() {
       && !launching.value
       && !playing.value
       && !prewarming.value
-      && !clearing.value,
+      && !clearing.value
+      && !installing.value,
   );
 
   const canPrewarm = computed(
@@ -77,8 +118,12 @@ export function useLauncher() {
       && !playing.value
       && !prewarming.value
       && !busy.value
-      && !launching.value,
+      && !launching.value
+      && !installing.value,
   );
+
+  /** True until the first game of this version has ended, so the notice stays up while it opens. */
+  const firstOpen = computed(() => state.value != null && playedVersion.value !== state.value.version);
 
   const updateLabel = computed(() => {
     if (updateCode.value === "tag") return updateTag.value;
@@ -118,17 +163,41 @@ export function useLauncher() {
     ["downloading_update", "verifying_update", "extracting_update"].includes(updateCode.value),
   );
 
-  const statusText = computed(() => {
-    if (!state.value) return "";
-    const code = state.value.status;
-    if (!code) return "";
-    return translateCode(code, { detail: state.value.status_detail });
+  /** What the bell says while it lasts; the most important last, so it ends on top. */
+  const situations = computed((): Situation[] => {
+    const current = state.value;
+    if (!current) return [];
+    const { config: chosen, host } = current;
+    const last = sessionKnown.value && !playing.value ? session.value : undefined;
+    const lowHeap = last && Boolean(last.nvidia_heap_low) && last.started > nvFixed.value;
+    const cold = last && last.cache_warm === false;
+    return [
+      { id: "onedrive", detail: current.game_dir ?? "", on: current.on_onedrive },
+      { id: "diagnostics", detail: "", on: chosen.d3d12_debug },
+      {
+        id: "low_vram", detail: String(host.vram_gb),
+        on: host.vram_gb > 0 && host.vram_gb <= 8 && chosen.profile === "SeriesX",
+      },
+      { id: "nv_heap", detail: "", on: last === undefined ? null : Boolean(lowHeap) },
+      {
+        id: "update_ready", detail: newRelease.value?.tag ?? "",
+        on: updateCode.value === "restart" ? false : releasesKnown.value ? newRelease.value != null : null,
+      },
+      { id: "update_restart", detail: "", on: updateCode.value === "restart" },
+      // The next opening has shaders and pipelines to make, which can look like a freeze.
+      {
+        id: "slow_open", detail: firstOpen.value ? current.version : "cold",
+        on: !current.game_ready ? null : firstOpen.value ? true : last === undefined ? null : Boolean(cold),
+      },
+    ];
   });
+  watch(situations, (now) => notices.track(now));
 
+  const cardLost = computed(() => crash.value != null && DXGI_DEVICE_LOST.includes(crash.value.exit_code >>> 0));
   const crashHint = computed(() => {
     if (!crash.value) return "";
     const unsigned = crash.value.exit_code >>> 0;
-    if (DXGI_DEVICE_LOST.includes(unsigned)) return t("crash.deviceHung");
+    if (cardLost.value) return t("crash.deviceHung");
     if (unsigned === STATUS_BREAKPOINT) return t("crash.breakpoint");
     return "";
   });
@@ -145,15 +214,26 @@ export function useLauncher() {
     },
   );
 
-  function setStatus(code: string, detail = "") {
-    if (!state.value) return;
-    state.value.status = code;
-    state.value.status_detail = detail;
+  async function loadSession() {
+    try {
+      session.value = await invoke<Session | null>("last_session");
+      sessionKnown.value = true;
+    } catch (error) {
+      // Only the "last session" card goes without.
+      console.warn(error);
+      session.value = null;
+    }
   }
+  // Before the watchers of what it changes, so none reads the session of the game before.
+  watch(playing, (active) => {
+    sessionKnown.value = false;
+    if (!active) playedVersion.value = localStorage.getItem(PLAYED_VERSION);
+    void loadSession();
+  }, { flush: "sync" });
 
   function reportFailure(error: unknown) {
     console.warn(error);
-    setStatus("action_failed", translateCode(String(error)));
+    notices.post("action_failed", String(error));
   }
 
   async function persist() {
@@ -168,6 +248,12 @@ export function useLauncher() {
   async function choose<T extends keyof LauncherConfig>(key: T, value: LauncherConfig[T]) {
     if (!state.value) return;
     state.value.config[key] = value;
+    await persist();
+  }
+
+  async function chooseGoal(goal: Goal) {
+    if (!state.value) return;
+    Object.assign(state.value.config, goalSettings(goal, state.value.host));
     await persist();
   }
 
@@ -200,18 +286,25 @@ export function useLauncher() {
     if (!state.value) return;
     if (event.kind === "checking") updateCode.value = "checking";
     if (event.kind === "releases") {
+      releasesKnown.value = !event.offline;
       releases.value = event.releases;
       releasesOffline.value = event.offline;
+      releasesReserve.value = event.reserve;
       updateError.value = "";
       const newer = event.releases.find((item) => item.is_newer && !item.prerelease);
       updateTag.value = newer?.tag ?? "";
       updateCode.value = newer ? "tag" : event.offline ? "offline" : "updated";
     }
-    if (event.kind === "downloading") updateCode.value = event.progress;
+    if (event.kind === "downloading") {
+      updateCode.value = event.progress;
+      updatePercent.value = event.percent;
+    }
     if (event.kind === "installed") {
       updateCode.value = event.restart_needed ? "restart" : "updated";
     }
     if (event.kind === "error") {
+      // A failed check already shows in Versions; being offline is no news.
+      if (installing.value) notices.post("update_failed", event.message);
       updateCode.value = "failed";
       updateError.value = translateCode(event.message);
     }
@@ -261,22 +354,26 @@ export function useLauncher() {
           console.warn(error);
         }
       }
+      void loadSession();
       const code = payload.payload.message;
-      if (!payload.payload.ok && code === "prepare_canceled") {
-        setStatus("prepare_canceled");
-      } else if (!payload.payload.ok && (code === "no_shaders" || code === "no_prepare_summary")) {
-        setStatus(code);
+      if (!payload.payload.ok && ["prepare_canceled", "no_shaders", "no_prepare_summary"].includes(code)) {
+        notices.post(code, "", { id: "prewarm" });
       } else {
-        setStatus(payload.payload.ok ? "prewarm_done" : "prewarm_failed", code);
+        notices.post(payload.payload.ok ? "prewarm_done" : "prewarm_failed", code, { id: "prewarm" });
       }
     });
     unlistenExit = await listen<GameExited>("game-exited", async (payload) => {
       playing.value = false;
       if (payload.payload.exit_code === 0) {
         crash.value = null;
+        await loadSession();
+        justPlayed.value = true;
         return;
       }
       crash.value = payload.payload;
+      // The banner is on the screen until dismissed; this one is for later.
+      notices.post("crash", String(payload.payload.exit_code), { shown: true });
+      trouble.value = "crash";
       section.value = "support";
       const window = getCurrentWindow();
       await window.unminimize();
@@ -284,6 +381,11 @@ export function useLauncher() {
     });
     await start();
   });
+
+  /** What reading the settings had to say. */
+  function postStatus() {
+    if (state.value?.status) notices.post(state.value.status, state.value.status_detail);
+  }
 
   /** Reads the state; run again by the splash's "try again". */
   async function start() {
@@ -296,6 +398,8 @@ export function useLauncher() {
     }
     setLanguagePreference(state.value.config.language);
     playing.value = state.value.playing;
+    if (!sessionKnown.value) void loadSession();
+    postStatus();
     if (state.value.config.stream_budget_mb != null) {
       streamCustom.value = String(state.value.config.stream_budget_mb);
     }
@@ -340,19 +444,22 @@ export function useLauncher() {
     }
   }
 
-  async function play(safe = false) {
+  /** `safe`: without the extras. `detailed`: with DRED, to look into a crash. Both for this time only. */
+  async function play({ safe = false, detailed = false } = {}) {
     if (!canPlay.value || !state.value) return;
     launching.value = true;
     crash.value = null;
     try {
-      const outcome = await invoke<LaunchOutcome>("launch_game", { safe });
+      const outcome = await invoke<LaunchOutcome>("launch_game", { safe, detailed });
+      justPlayed.value = false;
       playing.value = true;
-      if (outcome.warning) setStatus(outcome.warning);
+      localStorage.setItem(PLAYED_VERSION, state.value.version);
+      if (outcome.warning) notices.post(outcome.warning);
       const window = getCurrentWindow();
       if (outcome.post_launch === "Minimize") await window.minimize();
       if (outcome.post_launch === "Close") await window.close();
     } catch (error) {
-      setStatus(String(error));
+      notices.post(String(error));
     } finally {
       launching.value = false;
     }
@@ -363,14 +470,15 @@ export function useLauncher() {
     confirmCache.value = false;
     busy.value = true;
     clearing.value = true;
-    setStatus("cache_clearing");
+    notices.post("cache_clearing", "", { id: "cache" });
     try {
       const report = await invoke<CacheReport>("clear_cache");
       state.value.cache_bytes = report.cache_bytes;
       state.value.cache_error = null;
-      setStatus("cache_cleared", formatBytes(report.freed_bytes));
+      void loadSession();
+      notices.post("cache_cleared", formatBytes(report.freed_bytes), { id: "cache" });
     } catch (error) {
-      setStatus(String(error));
+      notices.post(String(error), "", { id: "cache" });
     } finally {
       busy.value = false;
       clearing.value = false;
@@ -381,10 +489,10 @@ export function useLauncher() {
     if (!state.value) return;
     try {
       await invoke("open_paths", { target });
-      if (target === "folder") setStatus("folder_opened");
-      else if (target === "log") setStatus("log_opened");
+      if (target === "folder") notices.post("folder_opened");
+      else if (target === "log") notices.post("log_opened");
     } catch (error) {
-      setStatus(String(error));
+      notices.post(String(error));
     }
   }
 
@@ -393,9 +501,9 @@ export function useLauncher() {
     busy.value = true;
     try {
       await invoke<string>("zip_logs");
-      setStatus("zip_logs_done");
+      notices.post("zip_logs_done");
     } catch (error) {
-      setStatus(String(error));
+      notices.post(String(error));
     } finally {
       busy.value = false;
     }
@@ -408,10 +516,10 @@ export function useLauncher() {
     prewarmTotal.value = 0;
     try {
       await invoke("prepare_shaders");
-      setStatus("prewarm_started");
+      notices.post("prewarm_started", "", { id: "prewarm" });
     } catch (error) {
       prewarming.value = false;
-      setStatus(String(error));
+      notices.post(String(error), "", { id: "prewarm" });
     }
   }
 
@@ -420,7 +528,7 @@ export function useLauncher() {
     try {
       await invoke("stop_prepare_shaders");
     } catch (error) {
-      setStatus(String(error));
+      notices.post(String(error));
     }
   }
 
@@ -432,6 +540,7 @@ export function useLauncher() {
       reportFailure(error);
       return;
     }
+    postStatus();
     const budget = state.value.config.stream_budget_mb;
     streamCustom.value = budget != null ? String(budget) : "";
   }
@@ -440,9 +549,9 @@ export function useLauncher() {
     busy.value = true;
     try {
       await invoke("restore_backup", { name });
-      setStatus(t("status.restored"));
+      notices.post("restored");
     } catch (error) {
-      setStatus(String(error));
+      notices.post(String(error));
     } finally {
       busy.value = false;
     }
@@ -453,7 +562,7 @@ export function useLauncher() {
     try {
       await invoke("clean_old_versions");
     } catch (error) {
-      setStatus(String(error));
+      notices.post(String(error));
     }
     await loadSupport();
   }
@@ -462,7 +571,7 @@ export function useLauncher() {
     try {
       await invoke("delete_backup", { name });
     } catch (error) {
-      setStatus(String(error));
+      notices.post(String(error));
     }
     await loadSupport();
   }
@@ -472,10 +581,10 @@ export function useLauncher() {
     busy.value = true;
     try {
       await invoke<string>("backup_saves");
-      setStatus("saves_backed_up");
+      notices.post("saves_backed_up");
       await loadSupport();
     } catch (error) {
-      setStatus(String(error));
+      notices.post(String(error));
     } finally {
       busy.value = false;
     }
@@ -487,6 +596,7 @@ export function useLauncher() {
     try {
       await invoke("install_release", { tag });
     } catch (error) {
+      notices.post("update_failed", String(error));
       updateError.value = translateCode(String(error));
     }
   }
@@ -512,26 +622,43 @@ export function useLauncher() {
     }
   }
 
+  async function fixNvHeap() {
+    try {
+      await invoke("apply_nv_profile");
+      nvFixed.value = session.value?.started ?? 0;
+      localStorage.setItem(NV_FIXED, String(nvFixed.value));
+      notices.post("nv_profile_sent");
+    } catch (error) {
+      // `nv_profile_failed:<ShellExecute code>`: most often the Windows prompt was refused.
+      if (String(error).startsWith("nv_profile_failed")) notices.post("nv_profile_failed");
+      else reportFailure(error);
+    }
+  }
+
+  async function disableDiagnostics() {
+    if (state.value?.config.d3d12_debug) await choose("d3d12_debug", false);
+  }
+
   async function installDlss() {
     if (installingDlss.value || playing.value) return;
     installingDlss.value = true;
     try {
       await invoke("install_dlss");
-      setStatus("dlss_installed");
+      notices.post("dlss_installed");
       support.value = await invoke<SupportInfo>("support_info");
     } catch (error) {
-      setStatus(String(error));
+      notices.post(String(error));
     } finally {
       installingDlss.value = false;
     }
   }
 
-  async function openLink(kind: "kofi" | "github" | "github_org" | "docs" | "fluxer") {
+  async function openLink(kind: "kofi" | "github" | "github_org" | "docs" | "fluxer" | "dlss") {
     if (!state.value) return;
     try {
       await invoke("open_link", { kind });
     } catch (error) {
-      setStatus(String(error));
+      notices.post(String(error));
     }
   }
 
@@ -552,6 +679,8 @@ export function useLauncher() {
     updateTag,
     releases,
     releasesOffline,
+    releasesReserve,
+    updatePercent,
     updateError,
     newRelease,
     installing,
@@ -563,6 +692,9 @@ export function useLauncher() {
     checkUpdates,
     recommend,
     crash,
+    cardLost,
+    reporting,
+    trouble,
     benches,
     streamCustom,
     prewarming,
@@ -573,14 +705,21 @@ export function useLauncher() {
     showAntiLag,
     canPlay,
     canPrewarm,
+    session,
+    notices,
+    fixNvHeap,
+    disableDiagnostics,
     updateLabel,
     splashLines,
     sections,
-    statusText,
     crashHint,
     streamIsCustom,
     persist,
+    news,
+    closeNews,
+    justPlayed,
     choose,
+    chooseGoal,
     chooseLanguage,
     chooseStream,
     applyCustomStream,

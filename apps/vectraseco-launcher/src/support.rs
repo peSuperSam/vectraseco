@@ -89,7 +89,7 @@ pub fn install_dlss(root: &Path) -> Result<()> {
         if attempt > 0 {
             std::thread::sleep(std::time::Duration::from_secs(attempt));
         }
-        match crate::updater::download_file(DLSS_URL, &part) {
+        match crate::updater::download_file(DLSS_URL, &part, |_, _| {}) {
             Ok(()) => {
                 let done = place_verified(&part, &dir.join("nvngx_dlss.dll"), DLSS_SHA256);
                 if done.is_err() {
@@ -259,11 +259,12 @@ pub fn clean_legacy_images(root: &Path) -> Result<u64> {
 }
 
 /// Adds the settings files and this PC's description to the runtime's log zip.
+/// Not `user.env`: it holds whatever the user wrote there.
 pub fn add_diagnostics(root: &Path, zip_path: &Path, pc: &str) -> Result<()> {
     let file = std::fs::OpenOptions::new().read(true).write(true).open(zip_path)?;
     let mut zip = zip::ZipWriter::new_append(file)?;
     let options = zip::write::SimpleFileOptions::default();
-    for name in ["options.ini", "controls.ini", "vectraseco-launcher.json", "olyport-launcher.json", "user.env"] {
+    for name in ["options.ini", "controls.ini", "vectraseco-launcher.json", "olyport-launcher.json"] {
         if let Ok(bytes) = std::fs::read(root.join(name)) {
             zip.start_file(format!("diagnostic/{name}"), options)?;
             zip.write_all(&bytes)?;

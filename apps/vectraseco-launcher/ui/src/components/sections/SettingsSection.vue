@@ -3,6 +3,8 @@ import { computed, ref } from "vue";
 import { languageOptions, t, translateCode } from "../../i18n";
 import type { LauncherConfig } from "../../types";
 import { injectLauncher } from "../../composables/useLauncher";
+import { currentGoal } from "../../goals";
+import GoalCards from "../GoalCards.vue";
 import Icon from "../Icon.vue";
 import Segmented from "../Segmented.vue";
 import SettingRow from "../SettingRow.vue";
@@ -63,27 +65,37 @@ const generators = computed(() => {
   return list;
 });
 
+/** Rows for something that is off are left out. */
+const upscaling = computed(() => state.value?.config.upscaler !== "Off");
+const generating = computed(() => state.value?.config.frame_generation !== "Off");
+const fsrFrames = computed(() => generating.value && ["Auto", "Fsr"].includes(state.value?.config.frame_generator ?? ""));
+
 const tools = [
   { key: "shader_opt_639", title: "advanced.shaderOpt", help: "help.shaderOpt", diag: false },
   { key: "dred", title: "advanced.dred", help: "help.dred", diag: true },
   { key: "d3d12_debug", title: "advanced.d3d12", help: "help.d3d12", diag: true },
 ] as const;
 
-const select = "rounded-lg border border-line bg-elevated px-3 py-1.5 text-[12px] text-ivory";
-const heading = "mb-2 mt-5 text-[11px] font-semibold uppercase tracking-wider text-muted";
+const select = "rounded-lg border border-line bg-elevated px-3 py-1.5 text-[13px] text-ivory";
+const heading = "mb-2 mt-5 text-[15px] font-semibold text-secondary";
 const card = "oly-card divide-y divide-line/60 px-4";
 </script>
 
 <template>
   <section v-if="state">
-    <h1 class="font-display text-[28px] font-bold uppercase leading-none tracking-[0.02em] text-ivory">{{ t("settings.title") }}</h1>
-    <p class="mt-1 text-[12.5px] text-secondary">{{ t("settings.lead") }}</p>
+    <h1 class="font-display text-[34px] leading-tight text-ivory">{{ t("settings.title") }}</h1>
+    <h2 class="font-display mt-4 text-[21px] text-ivory">{{ t("goal.title") }}</h2>
+    <GoalCards class="mt-2.5" />
 
-    <div class="mt-4 flex flex-wrap gap-1.5 rounded-xl border border-line bg-elevated/50 p-1">
+    <div class="mt-6 flex items-baseline gap-3">
+      <h2 class="font-display text-[21px] text-ivory">{{ t("goal.customize") }}</h2>
+      <p v-if="!currentGoal(state.config, state.host)" class="text-[13px] text-secondary">{{ t("goal.custom") }}</p>
+    </div>
+    <div class="mt-2.5 flex flex-wrap gap-1.5 rounded-xl border border-line bg-elevated/50 p-1">
       <button
         v-for="item in tabs"
         :key="item.id"
-        class="rounded-lg px-3.5 py-1.5 text-[12px] font-medium transition"
+        class="rounded-lg px-3.5 py-1.5 text-[13px] font-medium transition"
         :class="tab === item.id ? 'bg-gold/15 text-ivory' : 'text-muted hover:text-ivory'"
         @click="tab = item.id"
       >
@@ -149,7 +161,7 @@ const card = "oly-card divide-y divide-line/60 px-4";
       <div class="oly-card mt-4 flex items-center gap-3 p-4">
         <div class="min-w-0 flex-1">
           <p class="text-[13px] font-semibold text-ivory">{{ t("background.title") }}</p>
-          <p class="text-[11px] leading-5 text-muted">{{ backgroundError || t("background.help") }}</p>
+          <p class="text-[13px] leading-5 text-muted">{{ backgroundError || t("background.help") }}</p>
         </div>
         <button class="oly-btn" @click="chooseBackground">{{ t("background.pick") }}</button>
         <button v-if="background" class="oly-btn" @click="removeBackground">{{ t("background.remove") }}</button>
@@ -162,7 +174,7 @@ const card = "oly-card divide-y divide-line/60 px-4";
         <SettingRow :title="t('settings.upscaler')" :body="t('help.upscaler')">
           <Segmented :model-value="state.config.upscaler" :options="upscalers" @update:model-value="choose('upscaler', $event)" />
         </SettingRow>
-        <SettingRow :title="t('settings.upscalerScale')" :body="t('help.upscalerScale')">
+        <SettingRow v-if="upscaling" :title="t('settings.upscalerScale')" :body="t('help.upscalerScale')">
           <select
             :class="select"
             :value="state.config.upscaler_scale"
@@ -183,10 +195,10 @@ const card = "oly-card divide-y divide-line/60 px-4";
             @update:model-value="choose('frame_generation', $event)"
           />
         </SettingRow>
-        <SettingRow :title="t('settings.frameGenerator')" :body="t('help.frameGenerator')">
+        <SettingRow v-if="generating" :title="t('settings.frameGenerator')" :body="t('help.frameGenerator')">
           <Segmented :model-value="state.config.frame_generator" :options="generators" @update:model-value="choose('frame_generator', $event)" />
         </SettingRow>
-        <SettingRow :title="t('settings.fsrFg')" :body="t('help.fsrFg')">
+        <SettingRow v-if="fsrFrames" :title="t('settings.fsrFg')" :body="t('help.fsrFg')">
           <Segmented
             :model-value="state.config.fsr_fg_version"
             :options="options<LauncherConfig['fsr_fg_version']>(['Default', '.fsrDefault'], ['3.1', '3.1'], ['4.0', '4.0'])"
@@ -212,8 +224,8 @@ const card = "oly-card divide-y divide-line/60 px-4";
             {{ t("settings.apply") }}
           </button>
         </div>
-        <p class="mt-2 text-[11px] leading-5 text-muted">{{ t("settings.recommendHelp") }}</p>
-        <pre v-if="advice" class="notes mt-2 max-h-56 overflow-auto whitespace-pre-wrap font-mono text-[11px] leading-5 text-secondary">{{ advice }}</pre>
+        <p class="mt-2 text-[13px] leading-5 text-muted">{{ t("settings.recommendHelp") }}</p>
+        <pre v-if="advice" class="notes mt-2 max-h-56 overflow-auto whitespace-pre-wrap font-mono text-[13px] leading-5 text-secondary">{{ advice }}</pre>
       </div>
     </template>
 
@@ -226,13 +238,13 @@ const card = "oly-card divide-y divide-line/60 px-4";
             </button>
             <input
               v-model="streamCustom"
-              class="w-24 rounded-lg border bg-elevated px-3 py-1.5 text-[12px] text-ivory"
+              class="w-24 rounded-lg border bg-elevated px-3 py-1.5 text-[13px] text-ivory"
               :class="state.config.stream_budget_mb == null ? 'border-line' : 'border-gold'"
               inputmode="numeric"
               :aria-label="t('settings.streamCustom')"
               @change="applyCustomStream"
             />
-            <span class="text-[11px] text-muted">MB</span>
+            <span class="text-[13px] text-muted">MB</span>
           </div>
         </SettingRow>
         <SettingRow
@@ -248,10 +260,10 @@ const card = "oly-card divide-y divide-line/60 px-4";
     </template>
 
     <template v-else-if="tab === 'profiles'">
-      <div class="oly-card mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 px-4 py-3 text-[12px] text-secondary">
+      <div class="oly-card mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 px-4 py-3 text-[13px] text-secondary">
         <span class="font-semibold text-ivory">{{ t("settings.inGameKeys") }}</span>
-        <span><kbd class="rounded border border-line bg-elevated px-1.5 py-0.5 font-mono text-[11px] text-ivory">F9</kbd> {{ t("settings.keyF9") }}</span>
-        <span><kbd class="rounded border border-line bg-elevated px-1.5 py-0.5 font-mono text-[11px] text-ivory">F10</kbd> {{ t("settings.keyF10") }}</span>
+        <span><kbd class="rounded border border-line bg-elevated px-1.5 py-0.5 font-mono text-[13px] text-ivory">F9</kbd> {{ t("settings.keyF9") }}</span>
+        <span><kbd class="rounded border border-line bg-elevated px-1.5 py-0.5 font-mono text-[13px] text-ivory">F10</kbd> {{ t("settings.keyF10") }}</span>
       </div>
       <KeysEditor />
       <ProfilesCard @changed="revision++" />

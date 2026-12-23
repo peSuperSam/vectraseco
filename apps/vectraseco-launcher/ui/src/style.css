@@ -1,23 +1,24 @@
 @import "tailwindcss";
 
 @theme {
-  --color-navy: #0b0714;
-  --color-panel: #110b1e;
-  --color-surface: #171029;
-  --color-elevated: #211738;
-  --color-line: #2e224a;
-  --color-gold: #ff6b9d;
-  --color-gold-soft: #ffbe7b;
-  --color-gold-deep: #c43678;
-  --color-dusk: #a855f7;
-  --color-cyan: #38bdf8;
-  --color-ivory: #faf4f8;
-  --color-secondary: #c3b4d1;
-  --color-muted: #847399;
+  --color-navy: #210a3a;
+  --color-panel: #180629;
+  --color-surface: #2a1048;
+  --color-elevated: #321352;
+  --color-line: #4a2a6b;
+  --color-gold: #ff4a86;
+  --color-gold-soft: #ffc56b;
+  --color-notice: #ff8a5c;
+  --color-ivory: #fff3e6;
+  --color-secondary: #d3bfe0;
+  --color-muted: #ac96c0;
   --color-ok: #2ee6a6;
   --color-warn: #ffb347;
-  --color-bad: #ff4d6d;
-  --font-display: "Barlow Condensed", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --color-bad: #ff6b81;
+  --radius-lg: 6px;
+  --radius-xl: 6px;
+  --radius-2xl: 8px;
+  --font-display: Anton, Impact, "Segoe UI", system-ui, sans-serif;
   --font-sans: "Plus Jakarta Sans", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
 }
 
@@ -27,23 +28,19 @@ body,
   height: 100%;
   margin: 0;
   overflow: hidden;
-  background: #0b0714;
-  color: #faf4f8;
+  background: var(--color-navy);
+  color: var(--color-ivory);
   font-family: var(--font-sans);
   color-scheme: dark;
   user-select: none;
   -webkit-font-smoothing: antialiased;
 }
 
+/* Anton has one weight; a made-up bold would smear it. */
 .font-display {
   font-family: var(--font-display);
-}
-
-.vice-gradient-text {
-  background: linear-gradient(95deg, #ff5e9c 0%, #ff9966 55%, #ffd27d 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
+  font-weight: 400;
+  font-synthesis: none;
 }
 
 button,
@@ -72,98 +69,35 @@ select,
 button:focus-visible,
 select:focus-visible,
 input:focus-visible {
-  outline: 1px solid #ff6b9d;
+  outline: 2px solid var(--color-gold-soft);
   outline-offset: 2px;
 }
 
-.oly-hero {
-  position: relative;
-  overflow: hidden;
-  background:
-    radial-gradient(62% 135% at 88% 12%, rgb(255 94 156 / 22%) 0%, rgb(255 153 102 / 12%) 34%, transparent 66%),
-    radial-gradient(50% 115% at 8% 95%, rgb(56 189 248 / 10%) 0%, rgb(168 85 247 / 12%) 38%, transparent 70%),
-    linear-gradient(150deg, #211538 0%, #150e26 54%, #10091e 100%);
-  border: 1px solid rgb(255 130 175 / 18%);
-  border-radius: 16px;
-  box-shadow:
-    inset 0 1px 0 rgb(255 190 123 / 18%),
-    0 16px 40px rgb(0 0 0 / 38%);
-}
-
-.oly-hero::after {
-  content: "";
-  position: absolute;
-  inset: 0 0 auto 0;
-  pointer-events: none;
-  background: linear-gradient(90deg, transparent 0%, #ff5e9c 32%, #ff9966 64%, #ffd27d 85%, transparent 100%);
-  opacity: 0.45;
-  height: 1px;
-}
-
 .oly-btn-play {
-  background: linear-gradient(130deg, #ff4f8b 0%, #ff8657 52%, #ffc86b 100%);
-  color: #12091c;
+  background: var(--color-gold-soft);
+  color: var(--color-navy);
   font-family: var(--font-display);
-  font-weight: 800;
-  letter-spacing: 0.08em;
-  border: 0;
-  box-shadow:
-    inset 0 1px 0 rgb(255 240 220 / 55%),
-    0 10px 28px rgb(255 94 156 / 34%);
+  font-synthesis: none;
 }
 
 .oly-btn-play:hover:not(:disabled) {
-  background: linear-gradient(130deg, #ff6399 0%, #ff986c 54%, #ffd583 100%);
-  box-shadow:
-    inset 0 1px 0 rgb(255 245 230 / 65%),
-    0 0 32px rgb(255 110 155 / 50%);
-  transform: translateY(-1px);
+  background: #ffd693;
 }
 
 .oly-btn-play:active:not(:disabled) {
-  background: linear-gradient(130deg, #d83d78 0%, #de6a42 100%);
-  transform: translateY(0);
+  background: #f0ad48;
 }
 
 .oly-btn-play:disabled {
   background: var(--color-elevated);
-  color: var(--color-muted);
-  border: 1px solid var(--color-line);
-  box-shadow: none;
+  color: var(--color-secondary);
 }
 
-.oly-btn-play.is-running:disabled {
-  background: linear-gradient(130deg, #ff4f8b 0%, #ff8657 52%, #ffc86b 100%);
-  color: #12091c;
-  border: 0;
-  box-shadow: 0 0 24px rgb(255 94 156 / 38%);
-}
-
-.oly-card-active {
-  background:
-    radial-gradient(95% 95% at 18% 50%, rgb(255 94 156 / 18%) 0%, rgb(255 153 102 / 7%) 45%, transparent 72%),
-    linear-gradient(165deg, #24173c 0%, #150e25 75%);
-  box-shadow:
-    0 0 26px rgb(255 94 156 / 22%),
-    inset 0 1px 0 rgb(255 190 123 / 24%);
-}
-
-.oly-nav-active {
-  background: linear-gradient(90deg, rgb(255 94 156 / 18%) 0%, rgb(255 153 102 / 6%) 100%);
-  box-shadow: inset 0 1px 0 rgb(255 130 175 / 16%);
-}
-
+.oly-card,
 .oly-stat-card {
-  background: linear-gradient(180deg, rgb(33 23 56 / 72%) 0%, rgb(19 13 33 / 90%) 100%);
+  background: var(--color-surface);
   border: 1px solid var(--color-line);
-  border-radius: 12px;
-  box-shadow: inset 0 1px 0 rgb(255 210 230 / 4.5%);
-}
-
-.oly-community {
-  background:
-    radial-gradient(120% 90% at 50% 0%, rgb(255 94 156 / 18%), transparent 70%),
-    var(--color-panel);
+  border-radius: 6px;
 }
 
 .oly-progress {
@@ -174,7 +108,7 @@ input:focus-visible {
 
 .oly-progress-fill {
   height: 100%;
-  background: linear-gradient(90deg, #ff4f8b 0%, #ff8657 55%, #ffc86b 100%);
+  background: var(--color-gold-soft);
   transition: width 140ms ease-out;
 }
 
@@ -196,22 +130,22 @@ input[type="checkbox"] {
   width: 14px;
   height: 14px;
   margin: 0;
-  border: 1px solid #2e224a;
-  background: #110b1e;
+  border: 1px solid var(--color-muted);
+  background: var(--color-panel);
   vertical-align: middle;
 }
 
 input[type="checkbox"]:checked {
-  border-color: #ff6b9d;
-  background: linear-gradient(135deg, #ff5e9c 0%, #ff9966 100%);
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath fill='none' stroke='%230B0714' stroke-width='2' d='M2.5 6.2 5 8.6 9.5 3.4'/%3E%3C/svg%3E");
+  border-color: var(--color-gold);
+  background-color: var(--color-gold);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath fill='none' stroke='%23210A3A' stroke-width='2' d='M2.5 6.2 5 8.6 9.5 3.4'/%3E%3C/svg%3E");
   background-size: 10px 10px;
   background-position: center;
   background-repeat: no-repeat;
 }
 
 select {
-  color: #faf4f8;
+  color: var(--color-ivory);
 }
 
 .notes {
@@ -229,11 +163,11 @@ select {
 
 ::-webkit-scrollbar-thumb {
   border-radius: 999px;
-  background: #2e224a;
+  background: var(--color-line);
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #473570;
+  background: #6a4590;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -246,13 +180,6 @@ select {
   }
 }
 
-.oly-card {
-  background: linear-gradient(190deg, #1d1433 0%, var(--color-surface) 58%, #130d22 100%);
-  border: 1px solid var(--color-line);
-  border-radius: 12px;
-  box-shadow: inset 0 1px 0 rgb(255 215 235 / 4%);
-}
-
 .oly-btn {
   display: inline-flex;
   align-items: center;
@@ -260,22 +187,45 @@ select {
   gap: 7px;
   padding: 6px 12px;
   border: 1px solid var(--color-line);
-  border-radius: 8px;
-  background: rgb(33 23 56 / 90%);
-  color: var(--color-secondary);
-  font-size: 12px;
-  font-weight: 500;
+  border-radius: 6px;
+  background: var(--color-elevated);
+  color: var(--color-ivory);
+  font-size: 13px;
+  font-weight: 600;
 }
 
 .oly-btn:hover:not(:disabled) {
-  border-color: rgb(255 107 157 / 60%);
-  background: #2c1f49;
+  border-color: var(--color-gold-soft);
+  background: #40206a;
   color: var(--color-ivory);
 }
 
 .oly-btn:disabled {
   color: var(--color-muted);
   opacity: 0.7;
+}
+
+/* The one thing to do next in a window. */
+.oly-btn-main {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 6px 16px;
+  background: var(--color-gold-soft);
+  color: var(--color-navy);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.oly-btn-main:hover:not(:disabled) {
+  background: #ffd693;
+}
+
+.oly-btn-main:disabled {
+  background: var(--color-elevated);
+  color: var(--color-muted);
 }
 
 .oly-page-enter-active {

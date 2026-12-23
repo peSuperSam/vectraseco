@@ -32,12 +32,13 @@ apps/vectraseco-launcher/
 │   └── host.rs              # OS / CPU / RAM / GPU / VRAM for Sistema
 └── ui/                      # Vue 3 + Vite + Tailwind (node_modules and dist are gitignored)
     └── src/
-        ├── App.vue          # window shell: title bar, sidebar, section outlet, crash banner, footer, modals
+        ├── App.vue          # window shell: title bar with section tabs, section outlet, crash banner, footer, modals
         ├── composables/
-        │   └── useLauncher.ts   # reactive state, Tauri listeners, invoke actions
+        │   ├── useLauncher.ts   # reactive state, Tauri listeners, invoke actions
+        │   └── useNotices.ts    # what the bell keeps
         ├── components/
         │   ├── sections/    # Home, Settings, Versions, Performance, Support
-        │   └── *.vue        # Icon, ConsoleArt, Segmented, ReleaseNotes, SettingRow, ToggleSwitch, modal, splash, onboarding, logos
+        │   └── *.vue        # Icon, NoticeBell, NoticeToasts, NoticeItem, ConsoleArt, SunsetScene, Segmented, ReleaseNotes, SettingRow, ToggleSwitch, modal, splash, onboarding, logos
         ├── i18n/            # pt-BR, en, es
         └── types.ts         # IPC contracts
 ```
@@ -89,7 +90,11 @@ The Play button shows the playing label while `vectraseco.exe` from this install
 
 Each Play creates `<root>\logs\vectraseco-play-YYYYMMDD-HHMMSS.log` (UTC stamp; `-2`, `-3`, … if the same second is taken). **Pré-aquecer shaders** writes `<root>\logs\vectraseco-prepare-YYYYMMDD-HHMMSS.log` the same way. The **Logs** button opens the newest `vectraseco-play-*.log`, or a leftover `play.log`. `vectraseco.exe startup-report` uses the same newest-file rule.
 
-**ZIP de logs** runs `<root>\bin\vectraseco.exe zip-logs` from the install root and selects the newest `vectraseco-logs-*.zip` in Explorer.
+**ZIP de logs** runs `<root>\bin\vectraseco.exe zip-logs` from the install root adds the settings and the PC's description, and selects the ZIP in Explorer.
+
+**Relatar problema** (`report.rs`, `ReportDialog.vue`) asks what happened and for a sentence, then shows the text and the files. It runs `zip-logs` for a draft, offers the last two session logs and the rest, and writes `logs\vectraseco-relato-*.zip` with what stays ticked; `user.env` starts unticked. It opens the GitHub form `launcher_report.yml` with the text in the address (that file must be on the default branch), or copies the text and opens Fluxer. Nothing is sent by the launcher.
+
+After the card is lost, the crash banner offers one Play with DRED on (`launch_game` with `detailed`).
 
 **Backup de saves** zips `<root>\data\7952987A\saves` and `storage` to `<root>\backups\saves-YYYYMMDD-HHMMSS.zip`. The source under `data\` is read-only.
 
@@ -98,7 +103,7 @@ Each Play creates `<root>\logs\vectraseco-play-YYYYMMDD-HHMMSS.log` (UTC stamp; 
 ## Persistence and cache
 
 - `game-dir.txt`: UTF-8 without BOM. A leading BOM is stripped on read.
-- `vectraseco-launcher.json`: `LauncherConfig` with `#[serde(default)]`. Missing keys keep the defaults (Series X, borderless, skip intro, DRED, Shader Opt 639, trainer, DualSense, minimize after launch, `language: auto`, picture overrides Auto). `onboarding_seen` records whether the first-run tour finished.
+- `vectraseco-launcher.json`: `LauncherConfig` with `#[serde(default)]`. Missing keys keep the defaults (Series X, borderless, skip intro, Shader Opt 639, trainer, DualSense, minimize after launch, `language: auto`, picture overrides Auto; DRED and D3D12 Debug off). `onboarding_seen` records whether the first-run guide (`Onboarding.vue`: folder, goal, shaders, ready) finished; the footer opens it again.
 - Cache delete targets only `<root>\cache`. Junctions and any path that is `data` or `7952987A` are refused. `get_cache_size` uses the same lock.
 - If `<root>\user.env` exists, Home says it is active and Settings → Advanced has a button to open it.
 
@@ -106,15 +111,19 @@ Each Play creates `<root>\logs\vectraseco-play-YYYYMMDD-HHMMSS.log` (UTC stamp; 
 
 ## Window and identity
 
-Frameless window, 980×700 minimum, resizable and maximizable. Palette "Vice Dusk" (dark purple, coral `#FF5E9C` to peach `#FFB86C`), shared with the F10 menu and the F9 panel; the values are in `ui/src/style.css`. The version pill in the title bar opens Versions.
+Frameless window, 980×700 minimum, resizable and maximizable. Flat sunset look: purple ground `#210A3A`, pink `#FF4A86` for what is selected, yellow `#FFC56B` for Play, orange `#FF8A5C` for the slow-opening notice's icon; Anton for titles. The values are in `ui/src/style.css`. The F10 menu and the F9 panel keep the older "Vice Dusk" palette. The version in the title bar opens Versions; the Fluxer and Ko-fi buttons sit beside it.
+
+**Notices.** A notice shows in the corner for 8 seconds of the window being in focus (Play minimizes it), then stays behind the bell in the title bar, which counts the unread ones. `useNotices.ts` keeps the last 30 in the window's `localStorage` (`vectraseco.notices`) as codes, translated when drawn. An event (`notices.post`) stays until closed; a few brief ones, such as "folder opened", are not kept. A situation (`situations` in `useLauncher.ts`: slow opening, newer version, low VRAM on Series X, NVIDIA heap, D3D12 Debug, OneDrive) leaves by itself when it ends and, closed by hand, stays away until then. What blocks Play, progress bars, confirmations and the crash banner stay where they are.
+
+A notice warns that the next opening is slow when no `created-pipelines.bin` exists, or until the first game of a new version has ended. The version last played is in the window's `localStorage` (`vectraseco.playedVersion`).
 
 | Section | Contents |
 | --- | --- |
-| Home | Game folder, Play, Series X / S, this PC, newer-version banner and dot, release notes, last session (`last-session.json`); after a crash, a one-time safe mode |
-| Settings | Display, controls, keys (`controls.ini`, saved as Custom), profiles (`profiles.json`) and reset, switches for documented `user.env` variables, upscaler, frame generation, the `vectraseco recommend` output; Advanced (closed by default) holds frame generator, FSR FG version, Anti-Lag 2, stream budget, DRED, Shader Opt, D3D12 Debug |
+| Home | Game folder, Play with the FPS limit, screen mode and frame generation under it, Series X / S, last session (`last-session.json`), in whose place come a summary when the game closes and, after an update, what is new (`HomeNews.vue`); car colour and scenery (`useGarage.ts`, kept in the window's storage); release notes; after a crash, a one-time safe mode |
+| Settings | A goal (`goals.ts`: more FPS, balanced, prettier; each sets the console profile and the upscaler's quality), then Customize: display, controls, keys (`controls.ini`, saved as Custom), profiles (`profiles.json`) and reset, switches for documented `user.env` variables, upscaler, frame generation, the `vectraseco recommend` output; Advanced (closed by default) holds frame generator, FSR FG version, Anti-Lag 2, stream budget, DRED, Shader Opt, D3D12 Debug |
 | Versions | Published releases with notes; install or go back |
-| Performance | Two benchmark runs compared: numbers, FPS per second, settings that differ; runs can be named (`names.json`) and deleted |
-| Support | Recent logs, diagnostics ZIP (logs, settings, PC), save backups and restore (automatic `auto-` copy before each Play, newest 10), old `antigo-` folders (their `data\` is never removed), cache and shader prewarm, file checks, PC details |
+| Performance | Two benchmark runs compared: a sentence with the result (under 2% is a tie; other routes or frame generation are not compared), numbers, FPS per second, settings that differ; runs can be named (`names.json`) and deleted |
+| Support | What to try for each problem (`TroubleGuide.vue`), the report window, Fluxer and Ko-fi; below, recent logs, diagnostics ZIP (logs, settings, PC), save copies by day and restore (`SavesTimeline.vue`; automatic `auto-` copy before each Play, newest 10), old `antigo-` folders (their `data\` is never removed), cache and shader prewarm, file checks, PC details |
 
 ## Releases and updates
 
@@ -124,7 +133,7 @@ A release is installable with three assets: `vectraseco-windows.zip`, `checksums
 cargo run -p vectraseco-launcher --example sign_release -- keygen <keyfile>
 ```
 
-The package is staged under `<root>\updates\staging`; only the launcher, `bin\vectraseco.exe`, `bin\shader-replace\`, `LICENSE` and `NOTICE.md` are accepted. The files replaced move to `updates\rollback`, `shader-replace` as a whole folder, and a failed swap moves them back. Installing is refused while the game or a prewarm runs. The release list is kept in `updates\releases.json` for offline use. The API needs a repository that users can read without a token.
+The package is staged under `<root>\updates\staging`; only the launcher, `bin\vectraseco.exe`, `bin\shader-replace\`, `LICENSE` and `NOTICE.md` are accepted. The files replaced move to `updates\rollback`, `shader-replace` as a whole folder, and a failed swap moves them back. Installing is refused while the game or a prewarm runs. The release list is kept in `updates\releases.json` for offline use. `RELEASE_SOURCES` in `updater.rs` lists where releases are looked for; after them comes the user's reserve address (`update-source.txt`, https only, set in Versions). The first source that answers is used, for the list and again for the package. A source answers with the array of GitHub's Releases API, which Forgejo and Gitea also send and a plain JSON file can hold (`tag_name`, `published_at`, `body`, `prerelease`, `assets[].name` and `.browser_download_url`). No source is trusted: the package must match the signed manifest. The API needs a repository that users can read without a token.
 
 `KOFI_URL`, `DOCS_URL`, `FLUXER_URL` and the repository links are constants in `updater.rs`.
 
@@ -138,6 +147,8 @@ cargo check --workspace --features diagnostics
 cargo test -p vectraseco-launcher
 $env:RUSTFLAGS='-C target-cpu=znver3'; cargo build --profile local -p vectraseco-launcher
 ```
+
+To look at the screens without building Rust, `npm --prefix apps/vectraseco-launcher/ui run dev` and open `http://localhost:1420/` in a browser. Outside Tauri, a development build answers every command with made-up data from `ui/src/dev/preview.ts`; `?scene=cold`, `update`, `notices`, `no-folder`, `tour` or `crash` picks a situation. `run build` leaves that file out.
 
 Deploy over the existing desktop folder (same filename, never a `v2` copy). Fails if the launcher is still running:
 

@@ -68,8 +68,8 @@ onMounted(async () => {
 <template>
   <div class="oly-card mt-4 p-4">
     <p class="text-[13px] font-semibold text-ivory">{{ t("profiles.title") }}</p>
-    <p class="mt-0.5 text-[11px] leading-5 text-muted">{{ t("profiles.help") }}</p>
-    <div v-for="profile in names" :key="profile" class="mt-2 flex items-center gap-2 text-[12px] text-secondary">
+    <p class="mt-0.5 text-[13px] leading-5 text-muted">{{ t("profiles.help") }}</p>
+    <div v-for="profile in names" :key="profile" class="mt-2 flex items-center gap-2 text-[13px] text-secondary">
       <span class="min-w-0 flex-1 truncate">{{ profile }}</span>
       <button class="oly-btn" @click="change('apply_profile', { name: profile })">{{ t("profiles.use") }}</button>
       <button class="oly-btn" @click="update(profile)">{{ t("profiles.update") }}</button>
@@ -85,7 +85,7 @@ onMounted(async () => {
       <input
         v-model="name"
         maxlength="40"
-        class="rounded-lg border border-line bg-elevated px-3 py-1.5 text-[12px] text-ivory"
+        class="rounded-lg border border-line bg-elevated px-3 py-1.5 text-[13px] text-ivory"
         :placeholder="t('profiles.name')"
         :aria-label="t('profiles.name')"
         @keyup.enter="save"
@@ -95,6 +95,6 @@ onMounted(async () => {
         {{ confirmReset ? t("profiles.resetConfirm") : t("profiles.reset") }}
       </button>
     </div>
-    <p v-if="message" class="mt-2 text-[11px] text-muted">{{ message }}</p>
+    <p v-if="message" class="mt-2 text-[13px] text-muted">{{ message }}</p>
   </div>
 </template>

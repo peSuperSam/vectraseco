@@ -22,6 +22,8 @@ pub struct LauncherState {
     /// A slow operation on the install folder or the saves is running. One at a
     /// time, and nothing starts the runtime meanwhile.
     pub working: AtomicBool,
+    /// The ZIP a report is being made from, until it is written or given up.
+    pub report_draft: Mutex<Option<PathBuf>>,
 }
 
 /// Holds [`LauncherState::working`] until dropped.
@@ -163,7 +165,7 @@ pub fn init_state(state: tauri::State<'_, LauncherState>) -> InitState {
         kofi_url: KOFI_URL.map(str::to_owned),
         docs_url: DOCS_URL.map(str::to_owned),
         fluxer_url: FLUXER_URL.map(str::to_owned),
-        updates_enabled: updater::GITHUB_RELEASES_API.is_some(),
+        updates_enabled: !updater::RELEASE_SOURCES.is_empty(),
         status,
         status_detail,
         playing,
@@ -203,6 +205,7 @@ pub fn launch_game(
     app: AppHandle,
     state: tauri::State<'_, LauncherState>,
     safe: Option<bool>,
+    detailed: Option<bool>,
 ) -> Result<LaunchOutcome, String> {
     let safe = safe.unwrap_or(false);
     if playing(&state) {
@@ -215,7 +218,9 @@ pub fn launch_game(
         return Err("already_installing".to_owned());
     }
     let _working = work(&state)?;
-    let config = LauncherConfig::load(&state.root).map_err(|error| error.to_string())?;
+    let mut config = LauncherConfig::load(&state.root).map_err(|error| error.to_string())?;
+    // For this Play only: the log then says where a card that is lost stopped.
+    config.dred |= detailed.unwrap_or(false);
     let game_dir = read_game_dir(&state.root)
         .map_err(|error| error.to_string())?
         .ok_or_else(|| "missing_game_dir".to_owned())?;
@@ -429,6 +434,16 @@ pub fn check_updates(app: AppHandle, state: tauri::State<'_, LauncherState>) {
 }
 
 #[tauri::command]
+pub fn read_update_source(state: tauri::State<'_, LauncherState>) -> Option<String> {
+    updater::reserve_source(&state.root)
+}
+
+#[tauri::command]
+pub fn save_update_source(state: tauri::State<'_, LauncherState>, url: String) -> Result<(), String> {
+    updater::set_reserve_source(&state.root, &url).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 pub fn install_release(
     app: AppHandle,
     state: tauri::State<'_, LauncherState>,
@@ -468,15 +483,63 @@ pub fn get_benchmarks(
 pub fn zip_logs(state: tauri::State<'_, LauncherState>) -> Result<String, String> {
     let _working = work(&state)?;
     let path = crate::cache::run_zip_logs(&state.root).map_err(|error| error.to_string())?;
-    let host = crate::host::collect();
-    let pc = format!(
-        "launcher {}\nwindows {}\ncpu {}\ngpu {}\nram {} GB\nvram {} GB\n",
-        env!("CARGO_PKG_VERSION"), host.os, host.cpu, host.gpu, host.ram_gb, host.vram_gb
-    );
-    crate::support::add_diagnostics(&state.root, &path, &pc).map_err(|error| error.to_string())?;
+    crate::support::add_diagnostics(&state.root, &path, &pc_text()).map_err(|error| error.to_string())?;
     // Shown once complete, so nothing else has the zip open while it is written.
     let _ = crate::cache::open_and_select(&path);
     Ok(path.display().to_string())
+}
+
+fn pc_text() -> String {
+    let host = crate::host::collect();
+    format!(
+        "launcher {}\nwindows {}\ncpu {}\ngpu {}\nram {} GB\nvram {} GB\n",
+        env!("CARGO_PKG_VERSION"), host.os, host.cpu, host.gpu, host.ram_gb, host.vram_gb
+    )
+}
+
+/// Drops the draft of a report, if there is one.
+fn drop_draft(state: &LauncherState) {
+    let draft = state.report_draft.lock().unwrap_or_else(|error| error.into_inner()).take();
+    if let Some(path) = draft {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Gathers what a report could hold, for the user to choose from.
+#[tauri::command(async)]
+pub fn draft_report(state: tauri::State<'_, LauncherState>) -> Result<Vec<crate::report::ReportFile>, String> {
+    let _working = work(&state)?;
+    drop_draft(&state);
+    let path = crate::report::draft(&state.root).map_err(|error| error.to_string())?;
+    let files = crate::report::files(&state.root, &path, &pc_text());
+    *state.report_draft.lock().unwrap_or_else(|error| error.into_inner()) = Some(path);
+    files.map_err(|error| error.to_string())
+}
+
+/// Writes the report's ZIP and shows it in Explorer.
+#[tauri::command(async)]
+pub fn make_report(
+    state: tauri::State<'_, LauncherState>,
+    files: Vec<String>,
+    words: String,
+) -> Result<crate::report::Report, String> {
+    let _working = work(&state)?;
+    let draft = state
+        .report_draft
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone()
+        .ok_or_else(|| "report_failed".to_owned())?;
+    let (path, report) = crate::report::make(&state.root, &draft, &files, &pc_text(), &words)
+        .map_err(|error| error.to_string())?;
+    *state.report_draft.lock().unwrap_or_else(|error| error.into_inner()) = None;
+    let _ = crate::cache::open_and_select(&path);
+    Ok(report)
+}
+
+#[tauri::command(async)]
+pub fn discard_report(state: tauri::State<'_, LauncherState>) {
+    drop_draft(&state);
 }
 
 #[tauri::command(async)]

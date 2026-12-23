@@ -27,7 +27,7 @@ Other upstream references once recorded in source comments: larpcity/larp#2837 (
 
 ## Fonts in the launcher
 
-Barlow Condensed and Plus Jakarta Sans, under the SIL Open Font License 1.1, through the `@fontsource` packages.
+Anton and Plus Jakarta Sans, under the SIL Open Font License 1.1, through the `@fontsource` packages.
 
 ## Not affiliated
 

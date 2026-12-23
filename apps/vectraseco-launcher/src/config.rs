@@ -144,7 +144,7 @@ impl Default for LauncherConfig {
             display_mode: DisplayMode::Borderless,
             fps_cap: FpsCap::Unset,
             skip_intro: true,
-            dred: true,
+            dred: false,
             d3d12_debug: false,
             shader_opt_639: true,
             trainer: true,
@@ -318,7 +318,7 @@ mod tests {
         let loaded = LauncherConfig::load(&scratch.0).unwrap();
         assert_eq!(loaded.profile, ConsoleProfile::SeriesS);
         assert!(loaded.skip_intro);
-        assert!(loaded.dred);
+        assert!(!loaded.dred);
         assert!(!loaded.d3d12_debug);
         assert!(loaded.shader_opt_639);
         assert!(loaded.trainer);
