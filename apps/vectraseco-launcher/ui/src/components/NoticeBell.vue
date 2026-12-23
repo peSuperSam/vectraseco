@@ -70,7 +70,7 @@ function when(notice: Notice) {
       <Icon name="bell" :size="17" />
       <span
         v-if="unread"
-        class="absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-gold px-1 text-[11px] font-bold leading-none tabular-nums text-navy"
+        class="absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-gold px-1 text-[13px] font-bold leading-none tabular-nums text-navy"
       >
         {{ unread > 9 ? "9+" : unread }}
       </span>
@@ -107,7 +107,7 @@ function when(notice: Notice) {
           :class="fresh.has(key(notice)) ? 'bg-elevated' : ''"
           @close="close([notice])"
         >
-          <p class="mt-1.5 text-[12px] tabular-nums text-muted">{{ when(notice) }}</p>
+          <p class="mt-1.5 text-[13px] tabular-nums text-muted">{{ when(notice) }}</p>
         </NoticeItem>
       </div>
     </div>

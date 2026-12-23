@@ -107,32 +107,32 @@ function tags(row: BenchmarkRow) {
 <template>
   <section class="flex flex-col gap-4">
     <div>
-      <h1 class="font-display text-[28px] font-bold uppercase leading-none tracking-[0.02em] text-ivory">{{ t("nav.performance") }}</h1>
-      <p class="mt-1 text-[12.5px] text-secondary">{{ t("performance.lead") }}</p>
+      <h1 class="font-display text-[34px] leading-tight text-ivory">{{ t("nav.performance") }}</h1>
+      <p class="mt-1 text-[13px] text-secondary">{{ t("performance.lead") }}</p>
     </div>
     <p v-if="!benches.length" class="oly-card px-4 py-8 text-center text-[13px] text-secondary">{{ t("bench.empty") }}</p>
     <template v-else>
       <div class="grid grid-cols-4 gap-3">
         <div v-for="metric in metrics" :key="metric.key" class="oly-stat-card px-3.5 py-3 tabular-nums">
-          <p class="text-[11px] font-medium text-muted">{{ t(metric.label) }}</p>
-          <p class="font-display mt-1 text-[28px] font-bold leading-none text-ivory">{{ b?.[metric.key].toFixed(1) }}</p>
-          <p class="mt-1 text-[11px]" :class="delta(metric.key, metric.lower).tone">{{ delta(metric.key, metric.lower).text }}</p>
+          <p class="text-[13px] font-medium text-muted">{{ t(metric.label) }}</p>
+          <p class="font-display mt-1 text-[28px] leading-none text-ivory">{{ b?.[metric.key].toFixed(1) }}</p>
+          <p class="mt-1 text-[13px]" :class="delta(metric.key, metric.lower).tone">{{ delta(metric.key, metric.lower).text }}</p>
         </div>
       </div>
 
-      <div v-if="mismatchWarnings.length" class="flex flex-wrap items-center gap-2 rounded-xl border border-warn/40 bg-warn/10 px-3.5 py-2 text-[12px] text-warn">
+      <div v-if="mismatchWarnings.length" class="flex flex-wrap items-center gap-2 rounded-xl border border-warn/40 bg-warn/10 px-3.5 py-2 text-[13px] text-warn">
         <span>{{ mismatchWarnings.join(" · ") }}</span>
       </div>
 
       <div v-if="a?.curve.length || b?.curve.length" class="oly-card p-4">
-        <div class="flex flex-wrap items-center justify-between gap-2 text-[12px] text-secondary">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-[13px] text-secondary">
           <p>{{ t("performance.curve") }} · <span>A ┄</span> <span class="text-gold">B ─</span></p>
-          <p v-if="hoverIdx !== null" class="tabular-nums text-[11px] text-ivory">
+          <p v-if="hoverIdx !== null" class="tabular-nums text-[13px] text-ivory">
             {{ hoverIdx }}s · A {{ a?.curve[hoverIdx]?.toFixed(1) ?? "—" }} · B {{ b?.curve[hoverIdx]?.toFixed(1) ?? "—" }} FPS
           </p>
         </div>
         <div class="mt-2 flex gap-2">
-          <div class="flex flex-col justify-between text-right text-[10px] tabular-nums text-muted">
+          <div class="flex flex-col justify-between text-right text-[12px] tabular-nums text-muted">
             <span>{{ Math.round(top) }}</span>
             <span>{{ Math.round(top / 2) }}</span>
             <span>0</span>
@@ -162,14 +162,14 @@ function tags(row: BenchmarkRow) {
             />
           </svg>
         </div>
-        <div class="mt-1 flex justify-between pl-6 text-[10px] tabular-nums text-muted">
+        <div class="mt-1 flex justify-between pl-6 text-[12px] tabular-nums text-muted">
           <span>0s</span>
           <span>{{ Math.round((seconds - 1) / 2) }}s</span>
           <span>{{ seconds - 1 }}s</span>
         </div>
       </div>
 
-      <div v-if="routes.length > 1" class="flex flex-wrap items-center gap-1.5 text-[11px]">
+      <div v-if="routes.length > 1" class="flex flex-wrap items-center gap-1.5 text-[13px]">
         <button
           class="rounded-full border px-2.5 py-0.5"
           :class="!routeFilter ? 'border-gold/60 bg-gold/15 text-ivory' : 'border-line text-muted hover:text-ivory'"
@@ -188,7 +188,7 @@ function tags(row: BenchmarkRow) {
         </button>
       </div>
 
-      <div class="oly-card p-4 text-[12px]">
+      <div class="oly-card p-4 text-[13px]">
         <h2 class="font-semibold text-ivory">{{ t("performance.diff") }}</h2>
         <p v-if="changes === null" class="mt-1 text-muted">{{ t("performance.noSettings") }}</p>
         <p v-else-if="!changes.length" class="mt-1 text-muted">{{ t("performance.same") }}</p>
@@ -198,9 +198,9 @@ function tags(row: BenchmarkRow) {
       </div>
 
       <div class="oly-card overflow-x-auto">
-        <table class="w-full border-collapse text-left text-[12px] tabular-nums">
+        <table class="w-full border-collapse text-left text-[13px] tabular-nums">
           <thead>
-            <tr class="border-b border-line text-[11px] uppercase tracking-wider text-muted">
+            <tr class="border-b border-line text-[13px] uppercase tracking-wider text-muted">
               <th class="px-3 py-2 font-normal">A</th>
               <th class="px-1 py-2 font-normal">B</th>
               <th class="px-3 py-2 font-normal">{{ t("bench.time") }}</th>
@@ -228,7 +228,7 @@ function tags(row: BenchmarkRow) {
                   @change="edit('rename_benchmark', { time: row.time_utc, name: ($event.target as HTMLInputElement).value })"
                 />
                 {{ row.time_utc }}
-                <span class="block text-[10px] text-muted">{{ tags(row) }}</span>
+                <span class="block text-[12px] text-muted">{{ tags(row) }}</span>
               </td>
               <td class="px-3 py-2 text-secondary">{{ row.route || "—" }}</td>
               <td class="px-3 py-2">{{ row.average_fps.toFixed(1) }}</td>

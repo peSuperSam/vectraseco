@@ -8,7 +8,7 @@ defineEmits<{ "update:modelValue": [value: T] }>();
     <button
       v-for="option in options"
       :key="String(option.value)"
-      class="rounded-md px-2.5 py-1 text-[12px] tabular-nums"
+      class="rounded-md px-2.5 py-1 text-[13px] tabular-nums"
       :class="option.value === modelValue ? 'bg-gold font-semibold text-navy' : 'text-secondary hover:text-ivory'"
       :aria-pressed="option.value === modelValue"
       @click="$emit('update:modelValue', option.value)"

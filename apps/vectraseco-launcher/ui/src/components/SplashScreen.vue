@@ -45,7 +45,7 @@ onMounted(async () => {
     </div>
     <div v-if="error" class="mt-6 w-96 max-w-[90%] text-center" role="alert">
       <p class="text-[14px] text-ivory">{{ t("splash.failed") }}</p>
-      <p class="mt-1 max-h-24 overflow-y-auto break-words text-[12px] text-warn">{{ error }}</p>
+      <p class="mt-1 max-h-24 overflow-y-auto break-words text-[13px] text-warn">{{ error }}</p>
       <div class="mt-3 flex flex-wrap justify-center gap-2">
         <button class="oly-btn" @click="emit('retry')">{{ t("splash.retry") }}</button>
         <button class="oly-btn" @click="emit('open', 'log')">{{ t("crash.openLog") }}</button>

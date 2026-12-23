@@ -46,17 +46,17 @@ function action(item: Release) {
   <section v-if="state" class="flex h-full min-h-0 flex-col gap-3">
     <div class="flex items-center gap-3">
       <div class="min-w-0 flex-1">
-        <h1 class="font-display text-[28px] font-bold uppercase leading-none tracking-[0.02em] text-ivory">{{ t("nav.versions") }}</h1>
-        <p class="mt-1 text-[12.5px] text-secondary">{{ t("versions.lead") }}</p>
+        <h1 class="font-display text-[34px] leading-tight text-ivory">{{ t("nav.versions") }}</h1>
+        <p class="mt-1 text-[13px] text-secondary">{{ t("versions.lead") }}</p>
       </div>
-      <span class="text-[12px] tabular-nums text-muted">v{{ state.version }} · {{ updateLabel }}</span>
+      <span class="text-[13px] tabular-nums text-muted">v{{ state.version }} · {{ updateLabel }}</span>
       <button class="oly-btn" :disabled="updateCode === 'checking' || installing" @click="checkUpdates">
         {{ t("versions.check") }}
       </button>
     </div>
-    <p v-if="releasesOffline" class="text-[12px] text-warn">{{ t("versions.offline") }}</p>
+    <p v-if="releasesOffline" class="text-[13px] text-warn">{{ t("versions.offline") }}</p>
     <p v-if="releasesReserve" class="text-[13px] text-warn">{{ t("versions.fromReserve") }}</p>
-    <p v-if="updateError" class="text-[12px] text-bad">{{ updateError }}</p>
+    <p v-if="updateError" class="text-[13px] text-bad">{{ updateError }}</p>
     <UpdateProgress />
 
     <p v-if="!release" class="oly-card px-4 py-8 text-center text-[13px] text-secondary">{{ t("versions.empty") }}</p>
@@ -64,14 +64,14 @@ function action(item: Release) {
       <div class="oly-card flex min-h-0 flex-col p-1">
         <div v-if="hasPrereleases" class="mb-1 flex gap-1 p-1">
           <button
-            class="flex-1 rounded-md px-2 py-1 text-[11px]"
+            class="flex-1 rounded-md px-2 py-1 text-[13px]"
             :class="!stableOnly ? 'bg-gold/15 text-ivory' : 'text-muted hover:text-ivory'"
             @click="stableOnly = false"
           >
             {{ t("versions.all") }}
           </button>
           <button
-            class="flex-1 rounded-md px-2 py-1 text-[11px]"
+            class="flex-1 rounded-md px-2 py-1 text-[13px]"
             :class="stableOnly ? 'bg-gold/15 text-ivory' : 'text-muted hover:text-ivory'"
             @click="stableOnly = true"
           >
@@ -87,10 +87,10 @@ function action(item: Release) {
           >
             <span class="flex items-center justify-between gap-2 text-[13px] text-ivory">
               {{ item.tag }}
-              <span v-if="item.is_current" class="text-[10px] text-ok">{{ t("versions.current") }}</span>
-              <span v-else-if="item.prerelease" class="text-[10px] text-warn">{{ t("versions.prerelease") }}</span>
+              <span v-if="item.is_current" class="text-[12px] text-ok">{{ t("versions.current") }}</span>
+              <span v-else-if="item.prerelease" class="text-[12px] text-warn">{{ t("versions.prerelease") }}</span>
             </span>
-            <span class="text-[11px] tabular-nums text-muted">{{ item.date.slice(0, 10) }}</span>
+            <span class="text-[13px] tabular-nums text-muted">{{ item.date.slice(0, 10) }}</span>
           </button>
         </li>
       </ul>
@@ -102,7 +102,7 @@ function action(item: Release) {
             {{ action(release) }}
           </button>
         </div>
-        <p v-if="!release.installable" class="mt-2 text-[12px] text-warn">{{ t("versions.unsigned") }}</p>
+        <p v-if="!release.installable" class="mt-2 text-[13px] text-warn">{{ t("versions.unsigned") }}</p>
         <div class="min-h-0 flex-1 overflow-y-auto pt-2">
           <ReleaseNotes :text="release.notes || t('versions.noNotes')" />
         </div>

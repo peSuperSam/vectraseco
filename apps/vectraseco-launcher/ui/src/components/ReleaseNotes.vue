@@ -71,11 +71,11 @@ const lines = computed(() =>
 </script>
 
 <template>
-  <div class="notes text-[12px] leading-6 text-secondary">
+  <div class="notes text-[13px] leading-6 text-secondary">
     <template v-for="(line, index) in lines" :key="index">
       <h3 v-if="line.kind === 'heading'" class="mt-3 text-[13px] font-semibold text-ivory">
         <template v-for="(s, i) in line.spans" :key="i">
-          <code v-if="s.kind === 'code'" class="rounded bg-elevated px-1 py-0.5 font-mono text-[11px] text-gold-soft">{{ s.text }}</code>
+          <code v-if="s.kind === 'code'" class="rounded bg-elevated px-1 py-0.5 font-mono text-[13px] text-gold-soft">{{ s.text }}</code>
           <a v-else-if="s.kind === 'link' && s.href" class="cursor-pointer text-gold-soft underline decoration-gold/40 hover:text-ivory" @click.prevent="openLink(s.href)">{{ s.text }}</a>
           <template v-else>{{ s.text }}</template>
         </template>
@@ -85,7 +85,7 @@ const lines = computed(() =>
         <span>
           <template v-for="(s, i) in line.spans" :key="i">
             <strong v-if="s.kind === 'bold'" class="font-semibold text-ivory">{{ s.text }}</strong>
-            <code v-else-if="s.kind === 'code'" class="rounded bg-elevated px-1 py-0.5 font-mono text-[11px] text-gold-soft">{{ s.text }}</code>
+            <code v-else-if="s.kind === 'code'" class="rounded bg-elevated px-1 py-0.5 font-mono text-[13px] text-gold-soft">{{ s.text }}</code>
             <a v-else-if="s.kind === 'link' && s.href" class="cursor-pointer text-gold-soft underline decoration-gold/40 hover:text-ivory" @click.prevent="openLink(s.href)">{{ s.text }}</a>
             <template v-else>{{ s.text }}</template>
           </template>
@@ -95,7 +95,7 @@ const lines = computed(() =>
       <p v-else>
         <template v-for="(s, i) in line.spans" :key="i">
           <strong v-if="s.kind === 'bold'" class="font-semibold text-ivory">{{ s.text }}</strong>
-          <code v-else-if="s.kind === 'code'" class="rounded bg-elevated px-1 py-0.5 font-mono text-[11px] text-gold-soft">{{ s.text }}</code>
+          <code v-else-if="s.kind === 'code'" class="rounded bg-elevated px-1 py-0.5 font-mono text-[13px] text-gold-soft">{{ s.text }}</code>
           <a v-else-if="s.kind === 'link' && s.href" class="cursor-pointer text-gold-soft underline decoration-gold/40 hover:text-ivory" @click.prevent="openLink(s.href)">{{ s.text }}</a>
           <template v-else>{{ s.text }}</template>
         </template>
