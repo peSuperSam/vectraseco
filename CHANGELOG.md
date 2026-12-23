@@ -1,8 +1,23 @@
 # Changelog
 
-## 0.1.3 (not released)
+## 0.1.3 (2026-12-23)
 
 Shaders are compiled again once after this update, so the first start takes longer.
+
+### Launcher
+
+- A new look: sunset colors, the sections as tabs on top, and Home redrawn, with a car and a scenery to choose.
+- Notices stay behind a bell in the title bar, where they can be read later or cleared.
+- Settings start from a goal (more FPS, balanced or prettier); the rest is under Customize. FPS limit, screen mode and frame generation can be changed on Home.
+- Support starts from the problem and gives the steps for this PC. A problem report takes three steps: the launcher makes the ZIP and opens the form already filled in, or copies the text for Fluxer. It sends nothing itself.
+- The first run picks the game folder, a goal and whether to prepare the shaders now.
+- Save copies are shown by day, each with a button to go back to it.
+- Performance says in a sentence which of two benchmark runs was faster.
+- The whole launcher works with a gamepad.
+- After an update Home shows what is new, and a notice says when the next opening will be slow.
+- Release notes are shown in the launcher's language when they have it, and the launcher accepts a second address for updates. The signature is checked as before.
+- DRED is off in new installs. A saved setting stays as it is.
+- A Support action that fails now says so.
 
 ### In the game
 

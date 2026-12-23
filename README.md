@@ -6,6 +6,16 @@
 
 **This repository contains no game files, executables, or art, sound and text assets.** The `.hlsl` files in `shaders/replace/` are replacements for shaders of the game: part of them is the translator's output for the game's own programs turned into HLSL, and part is written by hand from it (see `shaders/replace/README.md`). You must supply your own unpacked copy of the game. It is not affiliated with or endorsed by the game's developer or publisher.
 
+## Launcher
+
+![The launcher's Home, with Play, the console profile and what is new](docs/images/launcher-home.png)
+
+| Settings start from a goal | Support starts from the problem |
+| --- | --- |
+| ![Settings](docs/images/launcher-settings.png) | ![Support](docs/images/launcher-support.png) |
+
+The pictures use example data. The launcher speaks English, Spanish and Portuguese.
+
 ---
 
 ## Documentation Hub
@@ -35,7 +45,7 @@ See **[docs/README.md](docs/README.md)** for the full index:
 | --- | --- | --- | --- |
 | 0.1.1 | 34.2 | 13.5 | 8.2 |
 | 0.1.2 | 34.3 | 14.5 | 10.3 |
-| 0.1.3 (not released) | **36.6** | **19.4** | **12.8** |
+| 0.1.3 | **36.6** | **19.4** | **12.8** |
 
 From 0.1.2 to 0.1.3: about 7% more FPS on average and a 33% higher 1% low, which is where stutter shows.
 
