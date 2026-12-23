@@ -13,6 +13,7 @@
 //! - [`zone_fine!`]: the same in paths that run thousands of times a frame
 //!   (a list call, a draw's tables): recorded only with
 //!   `VSECO_TRACY_FINE=1`, read once.
+//! - [`Worked`]: a zone that also says how long its thread ran in it.
 //! - [`location!`] and [`Zone::at`]: a zone whose name is picked at run time
 //!   from a fixed set (one `location!` per name, in a `match`);
 //!   [`Zone::named`]: one whose name is made at run time.
@@ -221,6 +222,53 @@ impl Zone {
         #[cfg(not(feature = "tracy"))]
         let _ = value;
     }
+}
+
+/// A zone whose number, given at its end, is the processor cycles its thread
+/// ran for in it (the processor's constant clock): against the zone's time,
+/// how much of it the thread waited, for a lock, a page of a file or a free
+/// core. Asks Windows twice, so for zones of tens of microseconds and up.
+#[must_use = "a zone ends when it is dropped"]
+pub struct Worked {
+    zone: Zone,
+    #[cfg(feature = "tracy")]
+    from: u64,
+}
+
+impl Worked {
+    /// Times what `zone` spans, from here on.
+    #[inline(always)]
+    pub fn new(zone: Zone) -> Worked {
+        Worked {
+            #[cfg(feature = "tracy")]
+            from: if zone.on() { cycles() } else { 0 },
+            zone,
+        }
+    }
+}
+
+impl Drop for Worked {
+    #[inline(always)]
+    fn drop(&mut self) {
+        #[cfg(feature = "tracy")]
+        if self.zone.on() {
+            self.zone.value(cycles().saturating_sub(self.from));
+        }
+        #[cfg(not(feature = "tracy"))]
+        let _ = &self.zone;
+    }
+}
+
+/// The cycles this thread has run for since it began.
+#[cfg(feature = "tracy")]
+fn cycles() -> u64 {
+    use windows_sys::Win32::System::{
+        Threading::GetCurrentThread, WindowsProgramming::QueryThreadCycleTime,
+    };
+    let mut n = 0;
+    // SAFETY: the current thread's own handle, and a number to write.
+    unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut n) };
+    n
 }
 
 /// A zone's text, formatted on the stack.

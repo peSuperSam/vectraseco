@@ -1535,7 +1535,14 @@ impl HostHeap {
         }
         let stripe = &self.made_locks[self.stripes.at(index)].0;
         #[cfg(not(feature = "diagnostics"))]
-        let _made_guard = stripe.lock().unwrap_or_else(|e| e.into_inner());
+        let _made_guard = if vectraseco_tracy::ON {
+            stripe.try_lock().unwrap_or_else(|_| {
+                let _wait = vectraseco_tracy::zone!("views: wait for a slot's lock");
+                stripe.lock().unwrap_or_else(|e| e.into_inner())
+            })
+        } else {
+            stripe.lock().unwrap_or_else(|e| e.into_inner())
+        };
         // For a draw, the wait is timed only when another thread holds
         // the lock.
         #[cfg(feature = "diagnostics")]
@@ -1819,7 +1826,13 @@ impl HostHeap {
                 // so a mip handle's exchange or a release after the
                 // judgement finds the slot and acts on it once this making
                 // lets the lock go.
+                let zone = if by == By::Drain {
+                    vectraseco_tracy::zone!("views: make a drained slot's view")
+                } else {
+                    vectraseco_tracy::Zone::off()
+                };
                 let event = make_event_found(self.cpu(index), found.take());
+                drop(zone);
                 match (&event, making) {
                     // No entry for it yet: the slot reads null and is not
                     // counted made, so the record's event, which writes
@@ -1882,6 +1895,11 @@ impl HostHeap {
                     .unwrap_or(0),
             );
             if !skip_keep_none {
+                let _zone = if by == By::Drain {
+                    vectraseco_tracy::zone!("views: let a drained slot's old texture go")
+                } else {
+                    vectraseco_tracy::Zone::off()
+                };
                 self.keep(index, kept.flatten());
             }
         }

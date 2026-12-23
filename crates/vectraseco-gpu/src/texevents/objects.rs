@@ -821,7 +821,9 @@ pub fn video_written(
     set: u32,
     planes: &[(u32, usize)],
 ) {
-    let _zone = vectraseco_tracy::zone!("texture events: video planes written back");
+    let _zone = vectraseco_tracy::Worked::new(vectraseco_tracy::zone!(
+        "texture events: video planes written back"
+    ));
     #[cfg(feature = "diagnostics")]
     let began = std::time::Instant::now();
     add(VIDEO_WRITEBACKS, 1);

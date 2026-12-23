@@ -484,6 +484,7 @@ pub(super) fn with_runs<R>(
         let bytes = &mut read[..size];
         #[cfg_attr(not(feature = "diagnostics"), allow(unused_mut))]
         let mut missing = 0;
+        let zone = vectraseco_tracy::zone!("texture events: read the title's memory");
         for &(at, len) in runs {
             let (at, len) = (at as usize, len as usize);
             let Some(piece) = bytes.get_mut(at..at + len) else {
@@ -503,6 +504,7 @@ pub(super) fn with_runs<R>(
                 crate::host::copy_mapped(piece.as_mut_ptr(), from as *const u8, len, false);
             }
         }
+        drop(zone);
         (f(bytes), missing)
     })
 }
