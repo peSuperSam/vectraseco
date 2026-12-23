@@ -159,9 +159,12 @@ const linkButton =
           </p>
           <p v-if="crashHint" class="mt-2 text-[12px] leading-5 text-warn">{{ crashHint }}</p>
           <div class="mt-3 flex flex-wrap gap-2">
+            <!-- Support has these in its guide, open right below. -->
+            <template v-if="section !== 'support'">
             <button class="oly-btn" :disabled="!canPlay" :title="t('home.safeHelp')" @click="play({ safe: true })">{{ t("home.safePlay") }}</button>
             <button v-if="cardLost" class="oly-btn" :disabled="!canPlay" :title="t('crash.detailedHelp')" @click="play({ detailed: true })">{{ t("crash.detailed") }}</button>
             <button class="oly-btn" @click="reporting = 'crash'">{{ t("report.open") }}</button>
+            </template>
             <button class="oly-btn" @click="openPath('log')">{{ t("crash.openLog") }}</button>
             <button class="oly-btn" @click="dismissCrash">{{ t("crash.dismiss") }}</button>
           </div>
