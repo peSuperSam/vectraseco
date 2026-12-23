@@ -73,10 +73,15 @@ const run = (time_utc: string, fps: number, name: string, upscaler: string): Ben
 });
 let benches = [run("2026-01-20T20:00:00Z", 48, "Depois", "fsr"), run("2026-01-19T20:00:00Z", 44, "Antes", "off")];
 
-const file = (name: string, megabytes: number) => ({ name, bytes: megabytes * MB, modified: 1_768_900_000 });
+const file = (name: string, megabytes: number, hoursAgo = 1) => ({
+  name, bytes: megabytes * MB, modified: Math.round(Date.now() / 1000) - hoursAgo * 3600,
+});
 const support: SupportInfo = {
   logs: [file("vectraseco-play-20260120-200000.log", 1.4), file("vectraseco-play-20260119-200000.log", 0.9)],
-  backups: [file("auto-20260120-200000.zip", 3.1), file("saves-20260119-200000.zip", 3)],
+  backups: [
+    file("auto-20260120-200000.zip", 3.1), file("antes-20260120-180000.zip", 3.1, 2), file("auto-20260119-200000.zip", 3, 24),
+    file("saves-20260119-180000.zip", 3, 26), ...[3, 4, 5, 6].map((day) => file(`auto-2026011${9 - day}-200000.zip`, 3, day * 24)),
+  ],
   old_bytes: 420 * MB,
   legacy_images_bytes: scene === "notices" ? 300 * MB : 0,
   checks: ["runtime", "shaders", "agility", "fsr", "dlss"].map((id) => ({ id, ok: id !== "dlss" })),

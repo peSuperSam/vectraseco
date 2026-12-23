@@ -50,7 +50,7 @@ const steps = computed((): Step[] => {
         run: () => (section.value = "versions"),
       });
     }
-    list.push({ text: t("home.slowOpen") }, safe());
+    if (current.game_ready) list.push({ text: t("home.slowOpen") }, safe());
   }
   if (trouble.value === "crash") {
     if (session.value?.nvidia_heap_low) {

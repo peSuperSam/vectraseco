@@ -5,12 +5,13 @@ import { t, translateCode } from "../../i18n";
 import { formatBytes } from "../../types";
 import { injectLauncher } from "../../composables/useLauncher";
 import Icon from "../Icon.vue";
+import SavesTimeline from "../SavesTimeline.vue";
 import TroubleGuide from "../TroubleGuide.vue";
 
 const {
   state, support, busy, clearing, canPrewarm, prewarming, prewarmDone, prewarmTotal, confirmCache,
   installingDlss, installDlss, notices, reportFailure, fixNvHeap, openLink,
-  backupSaves, deleteBackup, restoreBackup, cleanOldVersions, zipLogs, prewarm, stopPrewarm, openPath, playing,
+  cleanOldVersions, zipLogs, prewarm, stopPrewarm, openPath, playing,
 } = injectLauncher();
 
 /** The button pressed once, as "action name"; the second press does it. */
@@ -75,15 +76,6 @@ const specs = computed(() => {
   ];
 });
 
-function formatModified(unixSec: number) {
-  if (!unixSec) return "";
-  return new Date(unixSec * 1000).toLocaleString(undefined, {
-    day: "2-digit",
-    month: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
 const isNvidia = computed(() =>
   Boolean(state.value?.host.gpu && /nvidia|geforce|rtx|gtx/i.test(state.value.host.gpu)),
 );
@@ -130,6 +122,7 @@ const progress = computed(() =>
         <span><span class="font-display block text-[21px] leading-tight">Ko-fi</span><span class="text-[13px] font-semibold">{{ t("nav.kofiSubtitle") }}</span></span>
       </button>
     </div>
+    <SavesTimeline />
     <h2 class="font-display mt-2 text-[21px] text-ivory">{{ t("support.tools") }}</h2>
     <div class="grid grid-cols-2 gap-4">
       <div class="oly-card p-4">
@@ -151,45 +144,6 @@ const progress = computed(() =>
           </button>
           <button class="oly-btn" @click="openPath('folder')"><Icon name="folder" :size="14" />{{ t("footer.openFolder") }}</button>
         </div>
-      </div>
-
-      <div class="oly-card p-4">
-        <h2 class="text-[15px] font-semibold text-ivory">{{ t("support.backups") }}</h2>
-        <p v-if="!support?.backups.length" class="mt-2 text-[13px] text-muted">{{ t("support.none") }}</p>
-        <div class="mt-1 max-h-44 overflow-y-auto pr-1">
-        <p v-for="file in support?.backups" :key="file.name" class="mt-1 flex items-center justify-between gap-2 text-[13px] tabular-nums text-secondary">
-          <span class="min-w-0 flex-1 truncate" :title="file.name">{{ file.name }}</span>
-          <span v-if="file.modified" class="shrink-0 text-[12px] text-muted">{{ formatModified(file.modified) }}</span>
-          <span class="shrink-0 text-muted">{{ formatBytes(file.bytes) }}</span>
-          <button
-            class="shrink-0"
-            :class="asking === `restore ${file.name}` ? 'text-warn' : 'text-muted hover:text-ivory'"
-            :disabled="busy || playing"
-            :aria-label="`${t('support.restoreBackup')} ${file.name}`"
-            :title="t('support.restoreBackup')"
-            @click="confirmed(`restore ${file.name}`, () => restoreBackup(file.name))"
-            @blur="asking = ''"
-          >
-            {{ asking === `restore ${file.name}` ? t("support.restoreConfirm") : t("support.restoreShort") }}
-          </button>
-          <button
-            class="shrink-0"
-            :class="asking === `delete ${file.name}` ? 'text-bad' : 'text-muted hover:text-ivory'"
-            :disabled="busy"
-            :aria-label="`${t('support.deleteBackup')} ${file.name}`"
-            :title="t('support.deleteBackup')"
-            @click="confirmed(`delete ${file.name}`, () => deleteBackup(file.name))"
-            @blur="asking = ''"
-          >
-            <span v-if="asking === `delete ${file.name}`">{{ t("support.deleteConfirm") }}</span>
-            <Icon v-else name="trash" :size="13" />
-          </button>
-        </p>
-        </div>
-        <p class="mt-2 text-[13px] leading-5 text-muted">{{ t("support.autoBackups") }}</p>
-        <button class="oly-btn mt-3" :disabled="busy" :title="t('help.backupSaves')" @click="backupSaves">
-          <Icon name="save" :size="14" />{{ t("system.backupSaves") }}
-        </button>
       </div>
 
       <div class="oly-card p-4">
