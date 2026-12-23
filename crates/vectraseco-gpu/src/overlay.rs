@@ -12,8 +12,10 @@
 //! (`CopyTextureRegion`), on either path a picture reaches the swap chain
 //! by (`Host::present`, and frame generation's own presents). With none
 //! shown, the present reads one flag and nothing else is done; nothing runs
-//! on the recording threads.
+//! on the recording threads. A panel of the corner or the top that changes
+//! while it shows is drawn on a thread beside the present's ([`ahead`]).
 
+mod ahead;
 mod font;
 mod painted;
 pub mod panels;
@@ -1134,8 +1136,8 @@ mod copy {
     use windows::Win32::Graphics::Dxgi::Common::*;
 
     use super::{
-        Look, PLACES, Panel, Place, SLOTS, Texel, encode, picture, raster, scale, size, squeeze,
-        squeeze_of,
+        Look, PLACES, Panel, Picture, Place, SLOTS, Texel, encode, picture, raster, scale, size,
+        squeeze, squeeze_of,
     };
 
     /// A place's drawn panel: an upload buffer laid out as a texture of the
@@ -1151,6 +1153,8 @@ mod copy {
         inset: u32,
         /// The buffer holds RGBA blended over the frame, not a texture copied.
         blend: bool,
+        /// When it was last prepared for a present.
+        shown: Option<std::time::Instant>,
     }
 
     /// Between the corner's panel and the output's edges, before scaling.
@@ -1264,6 +1268,69 @@ mod copy {
         Some(panels.0.into_iter().map(|p| p.buffer).collect())
     }
 
+    /// The number of the panel at `place` now.
+    fn standing(place: Place) -> Option<u64> {
+        SLOTS[place as usize]
+            .panel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|p| p.0)
+    }
+
+    /// `panel` drawn as `place` has it on an output `width` x `height`, and
+    /// how far it stands in from the edges; none if it does not fit.
+    fn drawn_as(
+        place: Place,
+        panel: &Panel,
+        width: u32,
+        height: u32,
+        (fx, fy): (f32, f32),
+    ) -> Option<(Picture, u32)> {
+        let (picture, inset) = match place {
+            Place::Middle => {
+                let s = scale(panel, width, height);
+                (s > 0).then_some(())?;
+                (raster(panel, Look::menu(s)), 0)
+            }
+            Place::Corner | Place::Top => {
+                let mut look = Look::corner(corner_scale(height));
+                if matches!(place, Place::Corner) {
+                    // The colour, how solid and how large, as chosen in the menu.
+                    look.scale *= super::panels::scale();
+                    look.ground = Some((
+                        super::panels::background(),
+                        0.9 * super::panels::opacity(),
+                    ));
+                }
+                let (w, h) = size(panel, &look);
+                (look.px(w + 2 * CORNER_INSET) <= width
+                    && look.px(h + 2 * CORNER_INSET) <= height)
+                    .then_some(())?;
+                (raster(panel, look), look.px(CORNER_INSET))
+            }
+        };
+        Some((squeeze(picture, fx, fy), inset))
+    }
+
+    /// The panel at place `place` drawn for `output`, if it is not the one
+    /// numbered `drawn` ([`super::ahead::Draw`]).
+    fn draw_for(
+        place: usize,
+        (width, height, _, sq): super::ahead::Output,
+        drawn: u64,
+    ) -> Option<(u64, Option<(Picture, u32)>)> {
+        let place = PLACES[place];
+        let by = (sq.0 as f32 / 4096.0, sq.1 as f32 / 4096.0);
+        let number = standing(place).filter(|&number| number != drawn)?;
+        let made = picture(place, drawn, (width, height), by, |panel| {
+            drawn_as(place, panel, width, height, by)
+        });
+        Some(made.map_or((number, None), |(number, picture, inset)| {
+            (number, Some((picture, inset)))
+        }))
+    }
+
     fn prepare_one(
         host: &crate::host::Host,
         format: DXGI_FORMAT,
@@ -1286,37 +1353,36 @@ mod copy {
             number: 0,
             inset: 0,
             blend: false,
+            shown: None,
         });
         let (fx, fy) = (sq.0 as f32 / 4096.0, sq.1 as f32 / 4096.0);
-        let draw = |panel: &Panel| {
-            let (picture, inset) = match place {
-                Place::Middle => {
-                    let s = scale(panel, width, height);
-                    (s > 0).then_some(())?;
-                    (raster(panel, Look::menu(s)), 0)
-                }
-                Place::Corner | Place::Top => {
-                    let mut look = Look::corner(corner_scale(height));
-                    if matches!(place, Place::Corner) {
-                        // The colour, how solid and how large, as chosen in the menu.
-                        look.scale *= super::panels::scale();
-                        look.ground = Some((
-                            super::panels::background(),
-                            0.9 * super::panels::opacity(),
-                        ));
-                    }
-                    let (w, h) = size(panel, &look);
-                    (look.px(w + 2 * CORNER_INSET) <= width
-                        && look.px(h + 2 * CORNER_INSET) <= height)
-                        .then_some(())?;
-                    (raster(panel, look), look.px(CORNER_INSET))
-                }
-            };
-            Some((squeeze(picture, fx, fy), inset))
+        let recent = d
+            .shown
+            .replace(std::time::Instant::now())
+            .is_some_and(|at| at.elapsed() < super::ahead::STALE);
+        // One that stands goes on until its next is drawn beside (`ahead`).
+        let aside = d.buffer.is_some()
+            && recent
+            && place != Place::Middle
+            && standing(place) != Some(d.number);
+        let made = if aside {
+            super::ahead::newer(place as usize, output, d.number, draw_for)
+        } else {
+            Err(())
         };
-        if let Some((number, picture, inset)) =
-            picture(place, d.number, (width, height), (fx, fy), draw)
-        {
+        let made = match made {
+            Ok(Some((number, None))) => {
+                // It does not fit: the one before stands, as when drawn here.
+                d.number = number;
+                None
+            }
+            Ok(Some((number, Some((picture, inset))))) => Some((number, picture, inset)),
+            Ok(None) => None,
+            Err(()) => picture(place, d.number, (width, height), (fx, fy), |panel| {
+                drawn_as(place, panel, width, height, (fx, fy))
+            }),
+        };
+        if let Some((number, picture, inset)) = made {
             if let Some(rgba) = picture
                 .rgba
                 .as_ref()
