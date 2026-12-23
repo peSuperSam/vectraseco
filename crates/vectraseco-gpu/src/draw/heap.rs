@@ -2,6 +2,9 @@
 //! by index, and the diagnostics of the unordered access views a list binds
 //! (moved out of `draw.rs` unchanged).
 
+mod watches;
+
+use self::watches::Watches;
 use super::*;
 
 /// Diagnostics: an unordered access view a command binds, as
@@ -102,7 +105,7 @@ pub(super) struct Picks<T = crate::shadow::Shadow> {
     /// (entry, slot) of the slots whose record names a table entry.
     pub(super) by_entry: std::collections::BTreeSet<(u32, u32)>,
     /// The slots of each watched range.
-    pub(super) by_watch: crate::host::FastMap<(u64, u64), std::collections::BTreeSet<u32>>,
+    pub(super) by_watch: Watches,
     /// Per host copy that slots' views read (by the copy's address): what
     /// they read of it ([`Span`]). Kept as slots are taken and put: a pass
     /// refreshes each copy over the span its views cover, and working the
@@ -224,12 +227,7 @@ impl<T> Picks<T> {
                 self.views -= 1;
             }
         }
-        if let Some(at) = self.by_watch.get_mut(&was.watch) {
-            at.remove(&slot);
-            if at.is_empty() {
-                self.by_watch.remove(&was.watch);
-            }
-        }
+        self.by_watch.remove(was.watch, slot);
         Some(was)
     }
 
@@ -269,7 +267,7 @@ impl<T> Picks<T> {
             }
             self.views += 1;
         }
-        self.by_watch.entry(picked.watch).or_default().insert(slot);
+        self.by_watch.insert(picked.watch, slot);
         self.slots.insert(slot, picked);
     }
 
@@ -338,6 +336,7 @@ pub(super) fn joined(mut ranges: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
 }
 
 /// Whether one of the ranges of [`joined`] meets `[start, end)`.
+#[cfg(any(test, feature = "diagnostics"))]
 fn meets(joined: &[(u64, u64)], (start, end): (u64, u64)) -> bool {
     // The first that ends past `start`: they are apart, so in order by
     // their ends too.
@@ -487,12 +486,7 @@ impl State {
                 }
                 let released = slots.len();
                 if !changes.is_empty() {
-                    let changes = joined(changes);
-                    for (watch, at) in &picks.by_watch {
-                        if meets(&changes, *watch) {
-                            slots.extend(at.iter().copied());
-                        }
-                    }
+                    picks.by_watch.meeting(&joined(changes), &mut slots);
                 }
                 why[0] = written as u64;
                 why[1] = (released - written) as u64;
