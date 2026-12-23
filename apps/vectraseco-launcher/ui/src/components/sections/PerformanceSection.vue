@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { invoke } from "@tauri-apps/api/core";
 import { computed, ref } from "vue";
-import { t, translateCode } from "../../i18n";
+import { locale, t, translateCode } from "../../i18n";
 import type { BenchmarkRow } from "../../types";
 import { injectLauncher } from "../../composables/useLauncher";
 
@@ -53,6 +53,23 @@ const mismatchWarnings = computed(() => {
     warns.push(t("performance.warnFg"));
   }
   return warns;
+});
+
+const clean = (value: number) => value.toLocaleString(locale.value, { maximumFractionDigits: 1 });
+/** Runs of the same setup differ by about this much, so less is no difference. */
+const SAME_PERCENT = 2;
+const verdict = computed(() => {
+  if (!a.value || !b.value) return { text: "", tone: "" };
+  const plain = "text-ivory";
+  if (a.value === b.value) return { text: t("performance.one", { fps: clean(b.value.average_fps) }), tone: plain };
+  if (mismatchWarnings.value.length) return { text: t("performance.cannot"), tone: "text-warn" };
+  const from = a.value.average_fps;
+  const percent = from ? ((b.value.average_fps - from) / from) * 100 : 0;
+  if (Math.abs(percent) < SAME_PERCENT) return { text: t("performance.equal"), tone: plain };
+  const values = { percent: clean(Math.abs(percent)), from: clean(from), to: clean(b.value.average_fps) };
+  return percent > 0
+    ? { text: t("performance.better", values), tone: "text-ok" }
+    : { text: t("performance.worse", values), tone: "text-bad" };
 });
 
 function onChartMove(event: MouseEvent) {
@@ -112,6 +129,7 @@ function tags(row: BenchmarkRow) {
     </div>
     <p v-if="!benches.length" class="oly-card px-4 py-8 text-center text-[13px] text-secondary">{{ t("bench.empty") }}</p>
     <template v-else>
+      <p class="font-display text-[28px] leading-tight" :class="verdict.tone">{{ verdict.text }}</p>
       <div class="grid grid-cols-4 gap-3">
         <div v-for="metric in metrics" :key="metric.key" class="oly-stat-card px-3.5 py-3 tabular-nums">
           <p class="text-[13px] font-medium text-muted">{{ t(metric.label) }}</p>
