@@ -44,6 +44,7 @@ use blake3::hazmat::{
 
 use super::Shader;
 use super::host::{GraphicsState, HostPipeline};
+use super::steps::{self, Step};
 
 /// What a host pipeline is made from, and the host pipeline once made.
 pub(crate) struct Pending {
@@ -269,7 +270,7 @@ impl Pending {
                     _ => true,
                 };
                 if made.is_some() || passed {
-                    super::manifest::note(&self.key, name, super::samplers::take_run_own());
+                    note_manifest(&self.key, name);
                 } else if !checked {
                     super::manifest::forget(&self.key);
                 }
@@ -281,7 +282,7 @@ impl Pending {
                 let made = host();
                 if made.is_some() {
                     let name = super::blobs::take_last_name();
-                    super::manifest::note(&self.key, name, super::samplers::take_run_own());
+                    note_manifest(&self.key, name);
                 }
                 made
             },
@@ -304,12 +305,14 @@ impl Pending {
         // A draw that asked meanwhile still wins under the queue lock in release_if_unasked.
         let keep_finished = always_keep
             || (made.is_some()
-                && retain_built_graphics(
-                    guarded,
-                    &GUARDED_BUILDS,
-                    &DRAWN_COMMIT_LOW,
-                    refresh_drawn_commit_guard,
-                ));
+                && steps::timed(Step::Commit, || {
+                    retain_built_graphics(
+                        guarded,
+                        &GUARDED_BUILDS,
+                        &DRAWN_COMMIT_LOW,
+                        refresh_drawn_commit_guard,
+                    )
+                }));
         if made.is_none() || !self.release_if_unasked(keep_finished) {
             if world && keep_finished && made.is_some() {
                 WORLD_LOAD_KEPT.fetch_add(1, Ordering::Relaxed);
@@ -411,6 +414,14 @@ impl Pending {
             .collect();
         named.join(", ")
     }
+}
+
+/// Keeps the blob's `name` in the warm manifest for the title pipeline with
+/// `key` (`super::manifest::note`), the wait for its lock timed
+/// ([`Step::Manifest`]).
+fn note_manifest(key: &str, name: Option<String>) {
+    let run_own = super::samplers::take_run_own();
+    steps::timed(Step::Manifest, || super::manifest::note(key, name, run_own));
 }
 
 /// What identifies a title pipeline across runs: its shaders, by stage and

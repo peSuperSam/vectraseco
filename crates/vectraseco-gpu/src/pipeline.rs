@@ -363,7 +363,9 @@ fn timed(
         made_here = true;
         init()
     });
-    let ns = u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX);
+    let took = began.elapsed();
+    steps::add(steps::Step::Translate, took);
+    let ns = u64::try_from(took.as_nanos()).unwrap_or(u64::MAX);
     TRANSLATION_NS[usize::from(!made_here)].fetch_add(ns, std::sync::atomic::Ordering::Relaxed);
     t.as_ref()
 }
@@ -1025,6 +1027,7 @@ mod known;
 mod make;
 mod manifest;
 pub(crate) mod samplers;
+mod steps;
 
 /// Has the blobs' writer append to the lists of the title's creations
 /// (`blobs::save_soon`); called by the host's sweep.

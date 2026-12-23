@@ -658,6 +658,7 @@ fn spawn_worker_slot(hold_role: Option<(usize, usize)>) -> bool {
             raised = set_own_priority(lock, mark, raised, want, |normal| {
                 set_own_thread_priority(normal);
             });
+            let ran = steps::processor_time();
             let began = Instant::now();
             BUSY.fetch_add(1, Ordering::Relaxed);
             {
@@ -667,9 +668,15 @@ fn spawn_worker_slot(hold_role: Option<(usize, usize)>) -> bool {
                 let _making = Making::new(&p.maker, worker_id(slot));
                 let _compile = Compile::begin(slot, &p);
                 compiler_guard::take_driver_ns();
+                steps::take();
                 p.make();
             }
-            note_slowest(&p, began.elapsed(), compiler_guard::take_driver_ns());
+            let (took, driver_ns) = (began.elapsed(), compiler_guard::take_driver_ns());
+            note_slowest(&p, took, driver_ns);
+            if took >= LONG_IN_PLAY && !holding_input() {
+                let ran = steps::processor_time().saturating_sub(ran);
+                say_long_in_play(&p, took, driver_ns, ran);
+            }
             BUSY.fetch_sub(1, Ordering::Relaxed);
             // Raised by a waiter: only the worker sets itself back, at its
             // next pipeline ([`after_made`]).
@@ -687,6 +694,39 @@ fn spawn_worker_slot(hold_role: Option<(usize, usize)>) -> bool {
         WORKERS.fetch_add(1, Ordering::Relaxed);
         true
     }
+}
+
+/// A making this long in play is said with its steps ([`say_long_in_play`]).
+const LONG_IN_PLAY: Duration = Duration::from_millis(60);
+
+/// Where the time of one pipeline made in play went: at each step that can
+/// wait, and on the processor (`ran`; far under `took`: the worker waited).
+/// Said for the first 256 a draw or dispatch asked for (the others hold
+/// nothing up) and then at each power of two.
+fn say_long_in_play(p: &Pending, took: Duration, driver_ns: u64, ran: Duration) {
+    static SAID: AtomicU64 = AtomicU64::new(0);
+    if p.asked.load(Ordering::Relaxed) == u64::MAX {
+        return;
+    }
+    let nth = SAID.fetch_add(1, Ordering::Relaxed) + 1;
+    if nth > 256 && !nth.is_power_of_two() {
+        return;
+    }
+    let spent = steps::take();
+    let ms = |step| format!("{:.1}", spent.ms(step));
+    tracing::info!(
+        ms = took.as_millis() as u64,
+        on_the_processor_ms = ran.as_millis() as u64,
+        translation_ms = ms(Step::Translate),
+        root_signature_ms = ms(Step::Root),
+        blob_read_ms = ms(Step::Blob),
+        driver_ms = format_args!("{:.1}", driver_ns as f64 / 1e6),
+        manifest_ms = ms(Step::Manifest),
+        commit_ms = ms(Step::Commit),
+        shaders = ?p.shaders,
+        nth,
+        "pipeline: a worker took long over one in play"
+    );
 }
 
 /// How many of the slowest pipelines are kept ([`SLOWEST`]).

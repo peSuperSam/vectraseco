@@ -652,7 +652,9 @@ fn read(store: &Store, name: &str) -> Found {
             }
         }
     };
-    COUNTS.read.add(began.elapsed());
+    let took = began.elapsed();
+    super::steps::add(super::steps::Step::Blob, took);
+    COUNTS.read.add(took);
     found
 }
 

@@ -1906,7 +1906,9 @@ fn cached_root(device: &ID3D12Device, bytes: &[u8]) -> windows::core::Result<ID3
     }
     // Made outside the lock: the driver may take a while.
     // SAFETY: `bytes` is a whole serialized root signature.
-    let made: ID3D12RootSignature = unsafe { device.CreateRootSignature(0, bytes)? };
+    let made: ID3D12RootSignature = super::steps::timed(super::steps::Step::Root, || unsafe {
+        device.CreateRootSignature(0, bytes)
+    })?;
     let mut roots = ROOTS.write().unwrap_or_else(|e| e.into_inner());
     // Another thread may have made the same one meanwhile: every caller
     // takes the one kept first.
