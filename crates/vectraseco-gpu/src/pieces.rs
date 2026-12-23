@@ -118,6 +118,8 @@ use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 
 use crate::shadow::Shadow;
 
+mod free;
+
 /// A large buffer's bytes, and a slot of the address range.
 pub(crate) const LARGE: u64 = 256 << 20;
 /// The bytes at the end of every buffer no piece takes.
@@ -248,8 +250,8 @@ struct Buffer {
     resource: ID3D12Resource,
     /// The slots it takes.
     slots: u32,
-    /// A large buffer's free units: first unit → units, apart.
-    free: Option<BTreeMap<u32, u32>>,
+    /// A large buffer's free units.
+    free: Option<free::FreeUnits>,
     /// A large buffer that is a reserved one: its memory follows its
     /// pieces' spans.
     sparse: Option<Arc<crate::sparse::Sparse>>,
@@ -371,7 +373,7 @@ impl State {
             match rest {
                 Rest::Units(slot, first, n, span) => {
                     if let Some(free) = self.buffers.get_mut(&slot).and_then(|b| b.free.as_mut()) {
-                        give(free, first, n);
+                        free.give(first, n);
                     }
                     if let Some(span) = span {
                         dropped.push(SettledDrop::Span(span));
@@ -486,7 +488,7 @@ impl State {
             }
             crate::descriptor::stage::changed(start, start + u64::from(slots) * LARGE);
         }
-        let free = large.then(|| BTreeMap::from([(0, UNITS)]));
+        let free = large.then(|| free::FreeUnits::new(UNITS));
         self.buffers.insert(
             slot,
             Buffer {
@@ -521,7 +523,7 @@ impl State {
             let Some(free) = b.free.as_mut() else {
                 continue;
             };
-            if let Some(first) = take_units(free, n) {
+            if let Some(first) = free.take(n) {
                 found = Some((slot, first));
                 break;
             }
@@ -531,7 +533,7 @@ impl State {
             None => {
                 let slot = self.new_buffer(1, LARGE, true)?;
                 let free = self.buffers.get_mut(&slot)?.free.as_mut()?;
-                (slot, take_units(free, n)?)
+                (slot, free.take(n)?)
             }
         };
         let offset = u64::from(first) * UNIT;
@@ -541,7 +543,7 @@ impl State {
                 Some(span) => Some(span),
                 None => {
                     if let Some(free) = b.free.as_mut() {
-                        give(free, first, n);
+                        free.give(first, n);
                     }
                     add(NO_BUFFER, 1);
                     return None;
@@ -678,7 +680,10 @@ fn upload(len: u64) -> Option<Cut> {
             Err(want) => want,
         }
     };
-    let made = make_upload(want)?;
+    let made = {
+        let _zone = vectraseco_tracy::zone!("piece: make upload memory");
+        make_upload(want)?
+    };
     let mut g = state();
     let (cut, spare) = g
         .get_or_insert_with(State::default)
@@ -687,32 +692,6 @@ fn upload(len: u64) -> Option<Cut> {
     drop(g);
     drop(spare);
     Some(cut)
-}
-
-/// `n` units from the first free run that has them.
-fn take_units(free: &mut BTreeMap<u32, u32>, n: u32) -> Option<u32> {
-    let (&first, &len) = free.iter().find(|&(_, &len)| len >= n)?;
-    free.remove(&first);
-    if len > n {
-        free.insert(first + n, len - n);
-    }
-    Some(first)
-}
-
-/// Units `[first, first + n)` free again, joined with their neighbours.
-fn give(free: &mut BTreeMap<u32, u32>, mut first: u32, mut n: u32) {
-    if let Some((&a, &len)) = free.range(..first).next_back()
-        && a + len == first
-    {
-        free.remove(&a);
-        first = a;
-        n += len;
-    }
-    if let Some(&len) = free.get(&(first + n)) {
-        free.remove(&(first + n));
-        n += len;
-    }
-    free.insert(first, n);
 }
 
 static SAID_SLOTS: std::sync::Once = std::sync::Once::new();
@@ -745,16 +724,23 @@ pub fn make(object: usize, vtable: usize, system: usize, len: usize, bind: u16) 
         }
         return None;
     }
-    let _zone = vectraseco_tracy::zone!("pieces: made");
+    let zone = vectraseco_tracy::zone!("pieces: made");
+    zone.value(len as u64);
     #[cfg(feature = "diagnostics")]
     let began = std::time::Instant::now();
     let kind = kind_of(vtable);
     let plen = (len as u64).max(1).next_multiple_of(UNIT);
     let settled_drop;
     let (address, id) = {
-        let mut g = state();
+        let mut g = {
+            let _zone = vectraseco_tracy::zone!("piece: wait for the table");
+            state()
+        };
         let s = g.get_or_insert_with(State::default);
-        settled_drop = s.settle();
+        settled_drop = {
+            let _zone = vectraseco_tracy::zone!("piece: settle");
+            s.settle()
+        };
         // The same object made again with no end between: its piece is
         // not the title's any more.
         if let Some(&old) = s.by_object.get(&object) {
@@ -785,7 +771,11 @@ pub fn make(object: usize, vtable: usize, system: usize, len: usize, bind: u16) 
                 }
             }
         }
-        let Some((slot, offset, span)) = s.room(plen) else {
+        let room = {
+            let _zone = vectraseco_tracy::zone!("piece: room");
+            s.room(plen)
+        };
+        let Some((slot, offset, span)) = room else {
             add(REFUSED, 1);
             return None;
         };
@@ -817,6 +807,7 @@ pub fn make(object: usize, vtable: usize, system: usize, len: usize, bind: u16) 
         (address, id)
     };
     if !settled_drop.is_empty() {
+        let _zone = vectraseco_tracy::zone!("piece: hand to the reaper");
         crate::host::reap_now(0, settled_drop);
     }
     add(MADE + kind as usize, 1);
@@ -865,8 +856,14 @@ fn go_up(address: u64, id: u64, system: usize, len: usize, at: u64) {
     if len == 0 {
         return;
     }
-    wait_for_room(len as u64);
-    let upload = upload(len as u64);
+    {
+        let _zone = vectraseco_tracy::zone!("piece: wait for upload room");
+        wait_for_room(len as u64);
+    }
+    let upload = {
+        let _zone = vectraseco_tracy::zone!("piece: cut upload memory");
+        upload(len as u64)
+    };
     let Some((buffer, offset, data)) = upload else {
         add(NO_UPLOAD, 1);
         said_once(
@@ -878,9 +875,15 @@ fn go_up(address: u64, id: u64, system: usize, len: usize, at: u64) {
     };
     // SAFETY: the upload memory cut for these `len` bytes.
     let into = unsafe { std::slice::from_raw_parts_mut(data, len) };
-    if !crate::host::read_title(system as *const u8, into) {
+    let read = {
+        let zone = vectraseco_tracy::zone!("piece: read the bytes");
+        zone.value(len as u64);
+        crate::host::read_title(system as *const u8, into)
+    };
+    if !read {
         add(UNREADABLE, 1);
     }
+    let _zone = vectraseco_tracy::zone!("piece: queue the copy");
     let mut g = state();
     let s = g.get_or_insert_with(State::default);
     let Some(to) = s
