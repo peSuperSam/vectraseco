@@ -7,16 +7,17 @@ import type { BenchmarkRow, InitState, LauncherConfig, Release, SupportInfo, Upd
  * http://localhost:1420/. Every value is made up. `main.ts` loads this file only in
  * development and outside Tauri, so the built launcher does not have it.
  *
- * `?scene=` picks a situation: `cold`, `update`, `notices`, `no-folder`, `tour`, `crash`.
+ * `?lang=` picks the language and `?scene=` a situation: `cold`, `update`, `notices`, `no-folder`, `tour`, `crash`.
  */
-const scene = new URLSearchParams(location.search).get("scene") ?? "";
+const query = new URLSearchParams(location.search);
+const scene = query.get("scene") ?? "";
 const LINK = "https://example.com";
 const MB = 1024 * 1024;
 
 const defaults: LauncherConfig = {
   profile: "SeriesX", display_mode: "Borderless", fps_cap: "Unset", skip_intro: true, dred: false,
   d3d12_debug: false, shader_opt_639: true, trainer: true, prompts: "Auto", ds_triggers: true,
-  post_launch: "KeepOpen", stream_budget_mb: null, onboarding_seen: scene !== "tour", language: "pt-BR",
+  post_launch: "KeepOpen", stream_budget_mb: null, onboarding_seen: scene !== "tour", language: query.get("lang") ?? "pt-BR",
   upscaler: "Auto", upscaler_scale: "Auto", frame_generator: "Auto", frame_generation: "Auto",
   fsr_fg_version: "Default", anti_lag: "Auto",
 };
@@ -48,7 +49,7 @@ const state: InitState = {
 if (scene === "notices") {
   state.on_onedrive = true;
   state.host.vram_gb = 8;
-  state.config.dred = true;
+  state.config.d3d12_debug = true;
 }
 if (scene === "no-folder") {
   Object.assign(state, { game_dir: null, game_name: null, game_ready: false, play_block_reason: "missing_game_dir" });

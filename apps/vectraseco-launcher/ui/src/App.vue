@@ -110,13 +110,13 @@ const linkButton =
 <template>
   <div class="relative flex h-full flex-col bg-navy text-ivory">
     <template v-if="state">
-      <header data-tauri-drag-region class="flex h-12 shrink-0 items-center gap-5 pl-5 pr-2">
+      <header data-tauri-drag-region class="flex h-12 shrink-0 items-center gap-4 pl-5 pr-2">
         <Wordmark class="pointer-events-none" />
         <nav class="flex h-full">
           <button
             v-for="item in sections"
             :key="item.id"
-            class="relative h-full rounded-none px-3 text-[14px] font-semibold"
+            class="relative h-full rounded-none px-2.5 text-[14px] font-semibold"
             :class="section === item.id ? 'text-white shadow-[inset_0_-4px_0_var(--color-gold)]' : 'text-secondary hover:text-ivory'"
             :aria-current="section === item.id ? 'page' : undefined"
             @click="section = item.id"
@@ -126,14 +126,30 @@ const linkButton =
           </button>
         </nav>
         <span class="ml-auto flex shrink-0 items-center gap-1">
+          <button
+            v-if="state.fluxer_url"
+            class="flex h-8 items-center gap-1.5 whitespace-nowrap bg-gold px-2.5 text-[13px] font-bold text-navy hover:bg-[#ff6f9e]"
+            :title="t('nav.community')"
+            @click="openLink('fluxer')"
+          >
+            <Icon name="users" :size="15" />Fluxer
+          </button>
+          <button
+            v-if="state.kofi_url"
+            class="mr-1 flex h-8 items-center gap-1.5 whitespace-nowrap bg-gold-soft px-2.5 text-[13px] font-bold text-navy hover:bg-[#ffd693]"
+            :title="t('nav.kofiSupport')"
+            @click="openLink('kofi')"
+          >
+            <Icon name="cup" :size="15" />Ko-fi
+          </button>
           <NoticeBell v-model="bellOpen" />
           <button
-            class="mr-1 whitespace-nowrap px-2 py-1 text-[13px] tabular-nums"
-            :class="updateCode === 'tag' || updateCode === 'restart' ? 'bg-gold-soft font-semibold text-navy' : 'text-secondary hover:text-ivory'"
+            class="mr-1 whitespace-nowrap px-2 py-1 text-[13px] tabular-nums hover:text-ivory"
+            :class="updateCode === 'tag' || updateCode === 'restart' ? 'font-bold text-gold-soft' : 'text-secondary'"
             :title="updateLabel"
             @click="section = 'versions'"
           >
-            v{{ state.version }}<template v-if="updateCode === 'tag' || updateCode === 'restart'"> · {{ updateLabel }}</template>
+            v{{ state.version }}<template v-if="updateCode === 'tag'"> → {{ updateLabel }}</template>
           </button>
           <button :class="windowButton" :title="t('header.minimize')" @click="getCurrentWindow().minimize()">
             <Icon name="minimize" :size="14" />
@@ -182,18 +198,9 @@ const linkButton =
           <span class="whitespace-nowrap" :title="t('system.cache')">{{ t("footer.cache", { bytes: formatBytes(state.cache_bytes) }) }}</span>
         </template>
         <div class="-mr-2 ml-auto flex h-full shrink-0">
-          <button :class="linkButton" :disabled="!state.fluxer_url" @click="openLink('fluxer')">{{ t("nav.community") }}</button>
           <button :class="linkButton" :disabled="!state.docs_url" @click="openLink('docs')">{{ t("header.docs") }}</button>
           <button :class="linkButton" :disabled="!state.github_url" @click="openLink('github')">{{ t("header.github") }}</button>
           <button :class="linkButton" @click="tour = true">{{ t("header.tour") }}</button>
-          <button
-            v-if="state.kofi_url"
-            class="flex h-full items-center gap-1.5 whitespace-nowrap px-2 font-bold text-gold-soft hover:text-ivory"
-            :title="t('nav.kofiSubtitle')"
-            @click="openLink('kofi')"
-          >
-            <Icon name="cup" :size="15" />{{ t("nav.kofiSupport") }}
-          </button>
         </div>
       </footer>
     </template>
