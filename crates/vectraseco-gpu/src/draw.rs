@@ -2888,8 +2888,11 @@ impl State {
             // (`slot_views`): each with the class the layout names it as.
             // (None where the program takes no entry so, with no look at
             // each: most stages.)
-            let takes_slots = table_plan.every_slot || table_plan.slot_bits.iter().any(|&w| w != 0);
-            let bytes: &[TableSlot] = if takes_slots { &built.bytes } else { &[] };
+            let bytes: &[TableSlot] = if table_plan.takes_slots {
+                &built.bytes
+            } else {
+                &[]
+            };
             let viewed: Vec<(u32, ResourceType)> = bytes
                 .iter()
                 .filter(|&&k| {
@@ -3289,7 +3292,9 @@ impl State {
                 if from_before {
                     built.found[k as usize / 64] |= 1 << (k % 64);
                 }
-                let entry = match title(k).and_then(|_| bytes_word(list, host, handle(k))) {
+                // (Read once here for both look-ups below.)
+                let staged = title(k).and_then(|_| crate::descriptor::staged_record(handle(k)));
+                let entry = match staged.and_then(|r| bytes_word(list, host, &r)) {
                     Some(word) => {
                         built.bytes.push(slot);
                         Entry {
@@ -3306,6 +3311,7 @@ impl State {
                         heap_key,
                         staged_here,
                         handle(k),
+                        staged,
                         entry_kind(e),
                         reads.has(k),
                         kept,
@@ -3369,6 +3375,7 @@ impl State {
                     heap_key,
                     staged_here,
                     handle(k),
+                    title(k).and_then(|_| crate::descriptor::staged_record(handle(k))),
                     entry_kind(*e),
                     reads.has(k),
                     kept,
@@ -3493,8 +3500,9 @@ impl State {
         was_bytes: bool,
     ) {
         use crate::tablefill::{self, N};
+        let staged = title.and_then(|_| crate::descriptor::staged_record(handle));
         let found = if was_bytes {
-            bytes_word(list, host, handle)
+            staged.and_then(|r| bytes_word(list, host, &r))
         } else {
             self.list_entry(
                 list,
@@ -3503,6 +3511,7 @@ impl State {
                 heap_key,
                 staged_here,
                 handle,
+                staged,
                 entry_kind(old),
                 false,
                 None,
@@ -3719,6 +3728,7 @@ impl State {
         heap_key: usize,
         staged_here: bool,
         handle: u64,
+        record: Option<crate::descriptor::Record>,
         kind: ResourceType,
         read: bool,
         kept: Option<(Own, u32)>,
@@ -3770,7 +3780,6 @@ impl State {
                 own: Own::None,
             });
         }
-        let record = crate::descriptor::staged_record(handle);
         // Named by the list already, with nothing left to make readable (or
         // nothing to make readable now: the stage does not read it).
         if staged_here
@@ -4787,7 +4796,7 @@ fn entry_kind(entry: u32) -> ResourceType {
     }
 }
 
-/// The word of the table entry at `handle` if its record carries bytes of
+/// The word of the table entry whose record is `r` if it carries bytes of
 /// the fed heap (`crate::descriptor::stage::carried_bytes`): their place in
 /// the heap view (`vectraseco_shader::emit::BYTES_IN_HEAP`), and the list's
 /// read of them noted, as for a table's constants ([`table_constants`]):
@@ -4799,10 +4808,9 @@ fn entry_kind(entry: u32) -> ResourceType {
 fn bytes_word(
     list: &HostList,
     host: &crate::descriptor::host::HostHeap,
-    handle: u64,
+    r: &crate::descriptor::Record,
 ) -> Option<u32> {
-    let r = crate::descriptor::staged_record(handle)?;
-    let (at, len) = crate::descriptor::stage::carried_bytes(&r)?;
+    let (at, len) = crate::descriptor::stage::carried_bytes(r)?;
     let units = host.heap_view(at, len)?;
     let copy = crate::heapfeed::copy_holding(at, u64::from(len))?;
     copy.refresh(

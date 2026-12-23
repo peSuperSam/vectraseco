@@ -461,6 +461,8 @@ pub(crate) struct TablePlan {
     /// view's bytes may be named by their place.
     pub(crate) slot_bits: Vec<u64>,
     pub(crate) every_slot: bool,
+    /// Whether it takes any entry so: `every_slot`, or a bit of `slot_bits`.
+    pub(crate) takes_slots: bool,
     /// The constant views in the table the shader reads (`constant_reads`):
     /// dword of the view, end of its reads at fixed offsets, reads at
     /// computed ones. Diagnostics builds.
@@ -541,6 +543,9 @@ impl Plan {
                 let mut halves: Vec<u32> = half_dwords.iter().map(|d| d / 8).collect();
                 halves.sort_unstable();
                 halves.dedup();
+                let every_slot = host
+                    .slot_views
+                    .contains(&(slot, vectraseco_shader::emit::EVERY_ENTRY));
                 TablePlan {
                     slot,
                     used,
@@ -569,9 +574,8 @@ impl Plan {
                         }
                         bits
                     },
-                    every_slot: host
-                        .slot_views
-                        .contains(&(slot, vectraseco_shader::emit::EVERY_ENTRY)),
+                    every_slot,
+                    takes_slots: every_slot || host.slot_views.iter().any(|v| v.0 == slot),
                     #[cfg(feature = "diagnostics")]
                     constant_reads: host
                         .constant_reads

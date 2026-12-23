@@ -146,6 +146,23 @@ struct Had {
     words: Vec<u32>,
 }
 
+/// Asks the processor for the first lines of a table just filled, and of its
+/// layout, ahead of the draw that builds its list: the title's thread wrote
+/// the table on another core, and the build waited at its records.
+fn ahead_of_build(table: u64, layout: u64) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        use core::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+        // Two records a line, about eleven a table: the processor fetches on by itself.
+        for at in [layout, table, table + 64, table + 128, table + 192] {
+            // SAFETY: a prefetch reads nothing and faults at no address.
+            unsafe { _mm_prefetch::<_MM_HINT_T0>(at as *const i8) };
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = (table, layout);
+}
+
 /// The root arguments the host list has, by bind point (graphics, compute)
 /// and root parameter, as the binds sent them under the root signature set
 /// there ([`State::host_roots`]): a bind sends an argument only if it is
@@ -424,6 +441,7 @@ impl State {
         let at = &mut slots[s];
         at.used = true;
         if let Some(layout) = noted {
+            ahead_of_build(handle, layout);
             // (Whether the list of the fill before stands: a build from it.)
             at.built.prior = at.built.made;
             (at.table, at.described, at.built.made) = (handle, Described::Transient(layout), false);

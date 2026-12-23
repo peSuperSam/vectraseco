@@ -60,7 +60,7 @@ FSR FG proxy and HEAP_DIRECT: [AMD RDNA](amd-rdna.md). Env: [environment variabl
 
 ## 5. CPU stability cycle (as-built, 2026-12-19)
 
-Goal: fewer frame-time spikes through small cuts, not a higher peak FPS. **Cache: NONE** for every row. Measurements behind it: [benchmarking](benchmarking-and-profiling.md#6-cpu-and-stability-findings-tracy-2026-12-19). The gain in ms is not measured yet for any row. The first row was checked in one in-game route; the others have passed the tests but not an in-game run.
+Goal: fewer frame-time spikes through small cuts, not a higher peak FPS. **Cache: NONE** for every row. Measurements behind it: [benchmarking](benchmarking-and-profiling.md#6-cpu-and-stability-findings-tracy-2026-12-19). The gain in ms is measured only where the row says so. The first row was checked in one in-game route; the others have passed the tests but not an in-game run.
 
 | Where | What shipped |
 | --- | --- |
@@ -72,6 +72,7 @@ Goal: fewer frame-time spikes through small cuts, not a higher peak FPS. **Cache
 | `texheap.rs` `texture` | Returns the piece's bytes with the texture, so `Hosted::texture` asks the driver for no second `GetResourceAllocationInfo` |
 | `draw/roots.rs` | `Shadow::offset(address)` in place of `gpu(address) - GetGPUVirtualAddress()`: every `Shadow` is built with its buffer's base address |
 | `draw.rs` constant views | The `NAMED` mutex is taken only when the debug log line is enabled |
+| `draw.rs` `stand`, `draw/roots.rs` `ahead_of_build` | An entry's record is read once for `bytes_word` and `list_entry`; the first lines of a table just filled are prefetched when it is bound. In game (one recording each): that read 1.90 -> 0.26 ms a frame of processor time, all of the table lists 35.1 -> 32.0 |
 
 Second round (2026-12-19; tests only, not run in the game). **Cache: NONE** for every row but the last:
 
