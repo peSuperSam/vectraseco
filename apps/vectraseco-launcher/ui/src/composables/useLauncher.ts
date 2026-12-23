@@ -582,8 +582,11 @@ export function useLauncher() {
       await invoke("apply_nv_profile");
       nvFixed.value = session.value?.started ?? 0;
       localStorage.setItem(NV_FIXED, String(nvFixed.value));
+      notices.post("nv_profile_sent");
     } catch (error) {
-      reportFailure(error);
+      // `nv_profile_failed:<ShellExecute code>`: most often the Windows prompt was refused.
+      if (String(error).startsWith("nv_profile_failed")) notices.post("nv_profile_failed");
+      else reportFailure(error);
     }
   }
 
@@ -606,7 +609,7 @@ export function useLauncher() {
     }
   }
 
-  async function openLink(kind: "kofi" | "github" | "github_org" | "docs" | "fluxer") {
+  async function openLink(kind: "kofi" | "github" | "github_org" | "docs" | "fluxer" | "dlss") {
     if (!state.value) return;
     try {
       await invoke("open_link", { kind });

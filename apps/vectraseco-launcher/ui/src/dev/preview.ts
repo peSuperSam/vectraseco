@@ -77,7 +77,7 @@ const support: SupportInfo = {
   logs: [file("vectraseco-play-20260120-200000.log", 1.4), file("vectraseco-play-20260119-200000.log", 0.9)],
   backups: [file("auto-20260120-200000.zip", 3.1), file("saves-20260119-200000.zip", 3)],
   old_bytes: 420 * MB,
-  legacy_images_bytes: 0,
+  legacy_images_bytes: scene === "notices" ? 300 * MB : 0,
   checks: ["runtime", "shaders", "agility", "fsr", "dlss"].map((id) => ({ id, ok: id !== "dlss" })),
 };
 
@@ -161,7 +161,17 @@ const commands: Record<string, (args: Args) => unknown> = {
   backup_saves: () => void support.backups.unshift(file("saves-exemplo.zip", 3)),
   delete_backup: ({ name }) => void (support.backups = support.backups.filter((item) => item.name !== name)),
   clean_old_versions: () => void (support.old_bytes = 0),
-  clean_legacy_images: () => 0,
+  clean_legacy_images: () => {
+    const freed = support.legacy_images_bytes;
+    support.legacy_images_bytes = 0;
+    return freed;
+  },
+  apply_nv_profile: () => {
+    if (state.host.is_amd) throw "nv_profile_failed:5";
+  },
+  open_log: () => {
+    if (scene === "notices") throw "no_log";
+  },
   zip_logs: () => "vectraseco-logs-exemplo.zip",
   install_dlss: () => void support.checks.forEach((check) => (check.ok = true)),
   import_dlss: () => false,

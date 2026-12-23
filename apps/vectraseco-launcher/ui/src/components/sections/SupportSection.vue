@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { invoke } from "@tauri-apps/api/core";
 import { computed, ref } from "vue";
-import { t } from "../../i18n";
+import { t, translateCode } from "../../i18n";
 import { formatBytes } from "../../types";
 import { injectLauncher } from "../../composables/useLauncher";
 import Icon from "../Icon.vue";
 
 const {
   state, support, busy, clearing, canPrewarm, prewarming, prewarmDone, prewarmTotal, confirmCache,
-  installingDlss, installDlss,
+  installingDlss, installDlss, notices, reportFailure, fixNvHeap, openLink,
   backupSaves, deleteBackup, restoreBackup, cleanOldVersions, zipLogs, prewarm, stopPrewarm, openPath, playing,
 } = injectLauncher();
 
@@ -28,16 +28,13 @@ async function importDlssFile() {
       support.value = next as typeof support.value;
     }
   } catch (error) {
-    dlssMsg.value = String(error);
+    dlssMsg.value = translateCode(String(error));
   } finally {
     importingDlss.value = false;
   }
 }
-function openDlssLink() {
-  void invoke("open_link", { kind: "dlss" });
-}
 function openNamedLog(name: string) {
-  void invoke("open_log", { name });
+  invoke("open_log", { name }).catch(reportFailure);
 }
 async function copySpecs() {
   const current = state.value;
@@ -89,22 +86,16 @@ function formatModified(unixSec: number) {
 const isNvidia = computed(() =>
   Boolean(state.value?.host.gpu && /nvidia|geforce|rtx|gtx/i.test(state.value.host.gpu)),
 );
-async function applyNvHeap() {
-  try {
-    await invoke("apply_nv_profile");
-  } catch (error) {
-    console.warn(error);
-  }
-}
 const cleaningLegacy = ref(false);
 async function cleanLegacyImages() {
   cleaningLegacy.value = true;
   try {
-    await invoke<number>("clean_legacy_images");
+    const freed = await invoke<number>("clean_legacy_images");
+    notices.post("legacy_images_cleaned", formatBytes(freed));
     const next = await invoke("support_info");
     support.value = next as typeof support.value;
   } catch (error) {
-    console.warn(error);
+    reportFailure(error);
   } finally {
     cleaningLegacy.value = false;
   }
@@ -235,7 +226,7 @@ const progress = computed(() =>
             <button
               class="oly-btn !px-2 !py-1 !text-[11px]"
               :title="t('support.dlssOpenLink')"
-              @click="openDlssLink"
+              @click="openLink('dlss')"
             >
               <Icon name="external" :size="12" />
             </button>
@@ -243,7 +234,7 @@ const progress = computed(() =>
         </div>
         <p v-if="dlssMsg" class="mt-2 text-[11px] text-secondary">{{ dlssMsg }}</p>
         <div v-if="isNvidia" class="mt-3 border-t border-line/60 pt-2.5">
-          <button class="oly-btn !px-2.5 !py-1 !text-[11px]" @click="applyNvHeap">
+          <button class="oly-btn !px-2.5 !py-1 !text-[11px]" @click="fixNvHeap">
             <Icon name="gpu" :size="13" />
             {{ t("support.applyNvProfile") }}
           </button>

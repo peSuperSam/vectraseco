@@ -13,6 +13,7 @@ const { playing, installing, newRelease, section, choose, install, openPath, fix
 
 const GOOD = [
   "cache_cleared", "zip_logs_done", "saves_backed_up", "restored", "prewarm_done", "dlss_installed", "update_restart",
+  "legacy_images_cleaned",
 ];
 const PLAIN = ["folder_opened", "log_opened", "cache_clearing", "prewarm_started", "prepare_canceled", "nv_profile_sent"];
 
