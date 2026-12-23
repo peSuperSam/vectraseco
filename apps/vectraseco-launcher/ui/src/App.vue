@@ -46,7 +46,7 @@ function openFromSplash(target: "folder" | "log") {
 }
 let stopGamepad = () => {};
 function onKeydown(event: KeyboardEvent) {
-  if (playing.value) return;
+  if (playing.value || confirmCache.value || reporting.value !== null || tour.value) return;
   const target = event.target as HTMLElement | null;
   if (target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
   if (event.ctrlKey && event.key === "Enter" && canPlay.value) {
@@ -69,6 +69,7 @@ onMounted(() => {
       const ids = sections.value.map((item) => item.id);
       section.value = ids[(ids.indexOf(section.value) + step + ids.length) % ids.length];
     },
+    home: () => (section.value = "home"),
   });
 });
 onBeforeUnmount(() => {
@@ -154,10 +155,10 @@ const linkButton =
       >
         <div v-if="crash" class="border border-bad bg-elevated px-4 py-3" :class="section === 'home' ? 'mx-8 my-4' : 'mb-4'">
           <p class="text-[14px] text-ivory">{{ t("crash.title") }}</p>
-          <p class="mt-1 text-[12px] tabular-nums text-secondary">
+          <p class="mt-1 text-[13px] tabular-nums text-secondary">
             {{ t("crash.body", { code: String(crash.exit_code), hex: exitCodeHex(crash.exit_code) }) }}
           </p>
-          <p v-if="crashHint" class="mt-2 text-[12px] leading-5 text-warn">{{ crashHint }}</p>
+          <p v-if="crashHint" class="mt-2 text-[13px] leading-5 text-warn">{{ crashHint }}</p>
           <div class="mt-3 flex flex-wrap gap-2">
             <!-- Support has these in its guide, open right below. -->
             <template v-if="section !== 'support'">
@@ -202,7 +203,7 @@ const linkButton =
       @open="openFromSplash"
       @close="getCurrentWindow().close()"
     />
-    <Onboarding v-if="tour && !splash" @done="finishTour" />
+    <Onboarding v-if="tour && !splash && state" @done="finishTour" />
     <CacheConfirmModal
       v-if="confirmCache && state"
       :bytes="state.cache_bytes"
