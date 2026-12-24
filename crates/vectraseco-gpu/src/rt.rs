@@ -95,7 +95,7 @@
 //! reads them (a build, a structure copy, the passes that write a copy of positions or an
 //! instance array).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -195,7 +195,7 @@ struct Structure {
     /// array (none for a bottom level whose copy was refused, or with no triangles).
     range: Option<Arc<Range>>,
     /// A top level: the copies of the bottom levels alive when it was built.
-    ranges: Option<Arc<Vec<Arc<Range>>>>,
+    ranges: Option<Arc<Copied>>,
     /// Built with `ALLOW_COMPACTION` (a clone keeps the flag; a compacted structure is not
     /// compacted again).
     compactable: bool,
@@ -346,10 +346,28 @@ fn map_read() -> std::sync::RwLockReadGuard<'static, Option<BTreeMap<u64, Struct
     MAP.read().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Changes of what a top level's instance pass reads of the bottom levels in [`MAP`] (their
-/// name, card address, buffer and copy), counted under the map's lock: [`live`] makes its
-/// table again only after one.
-static BOTTOMS: AtomicU64 = AtomicU64::new(1);
+/// The names of [`MAP`] whose bottom level changed in what a top level's instance pass reads of
+/// it ([`bottom`]) since [`live`] last looked, noted under the map's lock: the parts of the
+/// table they lie in are made again. `None`: too many to note, every part is.
+static CHANGED: Mutex<Option<Vec<u64>>> = Mutex::new(Some(Vec::new()));
+
+/// The names [`CHANGED`] notes at most (no top level may be built for long).
+const MOST_CHANGED: usize = 1 << 14;
+
+fn changed() -> std::sync::MutexGuard<'static, Option<Vec<u64>>> {
+    CHANGED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Notes the bottom level at `at` as changed.
+fn note_changed(at: u64) {
+    let mut changed = changed();
+    if changed.as_ref().is_some_and(|c| c.len() >= MOST_CHANGED) {
+        *changed = None;
+    }
+    if let Some(names) = changed.as_mut() {
+        names.push(at);
+    }
+}
 
 /// What the instance pass reads of a bottom level, with the chunks of its span (what a top
 /// level built over it holds of its memory); `None` for a top level.
@@ -385,7 +403,7 @@ fn put(m: &mut BTreeMap<u64, Structure>, at: u64, s: Structure) -> Option<Struct
     with(&ENDED, |e| e.remove(&at));
     let old = m.insert(at, s);
     if new != old.as_ref().and_then(bottom) {
-        BOTTOMS.fetch_add(1, Ordering::Relaxed);
+        note_changed(at);
     }
     old
 }
@@ -394,7 +412,7 @@ fn put(m: &mut BTreeMap<u64, Structure>, at: u64, s: Structure) -> Option<Struct
 fn gone(m: &mut BTreeMap<u64, Structure>, at: u64) -> Option<Structure> {
     let old = m.remove(&at);
     if old.as_ref().is_some_and(|s| !s.top) {
-        BOTTOMS.fetch_add(1, Ordering::Relaxed);
+        note_changed(at);
     }
     old
 }
@@ -427,7 +445,7 @@ where
     let mut table = Vec::with_capacity(count * 2);
     let mut offsets = Vec::with_capacity(count);
     let mut buffers = Vec::new();
-    let mut held_buffers = HashSet::new();
+    let mut held_buffers: Vec<usize> = Vec::new();
     let mut leases = Vec::with_capacity(count);
     let mut spans = Vec::with_capacity(count);
     let mut ranges = Vec::with_capacity(count);
@@ -438,7 +456,9 @@ where
         table.extend_from_slice(&[address, gpu]);
         offsets.push(offset);
         // Hold a shared slab once, without AddRef/Release for each BLAS in it.
-        if held_buffers.insert(buffer_key(buffer)) {
+        let key = buffer_key(buffer);
+        if !held_buffers.contains(&key) {
+            held_buffers.push(key);
             buffers.push(buffer.clone());
         }
         if let Some(lease) = lease {
@@ -463,7 +483,7 @@ struct Live {
     table: Vec<u64>,
     offsets: Vec<u32>,
     holds: Arc<Holds>,
-    ranges: Arc<Vec<Arc<Range>>>,
+    ranges: Arc<Copied>,
 }
 // SAFETY: D3D12 objects are free-threaded.
 unsafe impl Send for Live {}
@@ -473,30 +493,35 @@ unsafe impl Sync for Live {}
 /// [`Live`]s made, for the report.
 static TABLES: AtomicU64 = AtomicU64::new(0);
 
-/// The last [`Live`] made and the count of [`BOTTOMS`] it was made at.
-static LIVE: Mutex<Option<(u64, Arc<Live>)>> = Mutex::new(None);
+/// A part of a [`Live`]: neighbouring bottom levels, up to [`parts::PART`] of them. The parts no
+/// change fell in are the same ones in the next [`Live`], so that making one costs no count of
+/// every structure alive.
+struct Part {
+    table: Vec<u64>,
+    offsets: Vec<u32>,
+    held: Arc<HeldPart>,
+    ranges: Arc<Vec<Arc<Range>>>,
+}
 
-/// The bottom levels alive now ([`Live`]): the one made last while no bottom level changed
-/// since, else made here (the map is locked for the reading of its entries only).
-fn live() -> Arc<Live> {
-    let mut kept = LIVE.lock().unwrap_or_else(|e| e.into_inner());
-    let (at, table, offsets, buffers, leases, spans, ranges) = {
-        let m = map_read();
-        let at = BOTTOMS.load(Ordering::Relaxed);
-        if let Some((made_at, live)) = kept.as_ref()
-            && *made_at == at
-        {
-            return live.clone();
-        }
-        // Build the persistent arrays directly, in the order of title addresses.
-        let count = m
-            .as_ref()
-            .map_or(0, |m| m.values().filter(|s| !s.top).count());
-        let items = m
-            .as_ref()
-            .into_iter()
-            .flat_map(|m| m.iter())
-            .map(|(&address, s)| {
+/// The parts of the table as they were when [`live`] last looked, and the [`Live`] made of them.
+struct KeptLive {
+    parts: Parts<Part>,
+    live: Arc<Live>,
+}
+
+static LIVE: Mutex<Option<KeptLive>> = Mutex::new(None);
+
+/// The parts of the bottom levels in `m` named from `from` up to `to` (`None`: to the end).
+fn live_part(m: &BTreeMap<u64, Structure>, from: u64, to: Option<u64>) -> Vec<(u64, Part)> {
+    let bottoms: Vec<(u64, &Structure)> = m
+        .range(from..)
+        .take_while(|(name, _)| to.is_none_or(|to| **name < to))
+        .filter(|(_, s)| !s.top)
+        .map(|(&name, s)| (name, s))
+        .collect();
+    parts::cut(&bottoms)
+        .map(|part| {
+            let items = part.iter().map(|&(address, s)| {
                 (
                     s.top,
                     address,
@@ -508,22 +533,73 @@ fn live() -> Arc<Live> {
                     s.range.as_ref(),
                 )
             });
-        let (table, offsets, buffers, leases, spans, ranges) =
-            live_parts(items, count, |r| r.as_raw() as usize);
-        (at, table, offsets, buffers, leases, spans, ranges)
-    };
+            let (table, offsets, buffers, leases, spans, ranges) =
+                live_parts(items, part.len(), |r| r.as_raw() as usize);
+            let made = Part {
+                table,
+                offsets,
+                held: Arc::new(HeldPart {
+                    buffers,
+                    leases,
+                    spans,
+                }),
+                ranges: Arc::new(ranges),
+            };
+            (part[0].0, made)
+        })
+        .collect()
+}
+
+/// The bottom levels alive now ([`Live`]): the one made last while no bottom level changed
+/// since, else made here of the last one's parts, those with a changed name read from the map
+/// again (it is locked for that only).
+fn live() -> Arc<Live> {
+    // (dropped after the lock below is let go: what no top level holds any more ends here)
+    let mut ended: Vec<Part> = Vec::new();
+    let _last: Option<Arc<Live>>;
+    let mut kept = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut parts;
+    {
+        let m = map_read();
+        // `None`: every part is made again.
+        let mut names = changed().replace(Vec::new());
+        if let Some(kept) = kept.as_ref()
+            && names.as_ref().is_some_and(Vec::is_empty)
+        {
+            return kept.live.clone();
+        }
+        (parts, _last) = kept
+            .take()
+            .map_or((Parts::new(), None), |k| (k.parts, Some(k.live)));
+        // Parts left with few entries by what ended are put together again.
+        let entries: usize = parts.iter().map(|p| p.offsets.len()).sum();
+        if names.is_none() || parts.len() > 8 + entries / (parts::PART / 4) {
+            ended.extend(std::mem::replace(&mut parts, Parts::new()));
+        }
+        let none = BTreeMap::new();
+        let m = m.as_ref().unwrap_or(&none);
+        ended.extend(parts.refresh(names.get_or_insert_default(), |from, to| {
+            live_part(m, from, to)
+        }));
+    }
+    let entries: usize = parts.iter().map(|p| p.offsets.len()).sum();
+    let mut table = Vec::with_capacity(entries * 2);
+    let mut offsets = Vec::with_capacity(entries);
+    for part in parts.iter() {
+        table.extend_from_slice(&part.table);
+        offsets.extend_from_slice(&part.offsets);
+    }
     let live = Arc::new(Live {
         table,
         offsets,
-        ranges: Arc::new(ranges),
-        holds: Arc::new(Holds {
-            buffers,
-            leases,
-            spans,
-        }),
+        holds: Arc::new(Holds(parts.iter().map(|p| p.held.clone()).collect())),
+        ranges: Arc::new(parts.iter().map(|p| p.ranges.clone()).collect()),
     });
     TABLES.fetch_add(1, Ordering::Relaxed);
-    *kept = Some((at, live.clone()));
+    *kept = Some(KeptLive {
+        parts,
+        live: live.clone(),
+    });
     live
 }
 
@@ -534,7 +610,10 @@ fn live() -> Arc<Live> {
 /// structure's, and no chunk of a bottom level's memory is unmapped, while the top level stands
 /// or a list that built or used it is not reset (a top-level build may read its bottom levels).
 /// (A range of the arena is the title's to hand out again, by its own order.)
-struct Holds {
+struct Holds(#[allow(dead_code)] Vec<Arc<HeldPart>>);
+
+/// [`Holds`] of the bottom levels of one [`Part`].
+struct HeldPart {
     #[allow(dead_code)]
     buffers: Vec<ID3D12Resource>,
     #[allow(dead_code)]
@@ -543,9 +622,12 @@ struct Holds {
     spans: Vec<Arc<Span>>,
 }
 // SAFETY: D3D12 objects are free-threaded.
-unsafe impl Send for Holds {}
+unsafe impl Send for HeldPart {}
 // SAFETY: as above.
-unsafe impl Sync for Holds {}
+unsafe impl Sync for HeldPart {}
+
+/// The copies of the bottom levels alive when a top level was built, by [`Part`].
+type Copied = Vec<Arc<Vec<Arc<Range>>>>;
 
 /// What a top level holds, held by a list as one thing.
 struct Held(#[allow(dead_code)] Arc<Holds>);
@@ -789,6 +871,8 @@ use memory::{UNBUILT, block_counts, heap_counts, slab_counts};
 pub(crate) use memory::{
     block, counters, freed, heap_structures, pool, show, walks_bound, walks_unbuilt, window_opened,
 };
+mod parts;
+use parts::Parts;
 mod pool;
 #[cfg(any(test, feature = "diagnostics"))]
 use pool::COUNTS_DWORDS;
