@@ -354,6 +354,12 @@ impl Host {
         &self,
         take: impl FnOnce(u64) -> Option<(Vec<crate::heapfeed::Queued>, ID3D12Resource)>,
     ) {
+        // Asked before the lock too: in play a reader is live nearly every time (some 1,900
+        // times a frame), and the submitting threads want that lock.
+        if started() > finished() {
+            EARLY_FEED_SKIPS.with(|c| c.live.fetch_add(1, Ordering::Relaxed));
+            return;
+        }
         let Ok(_lock) = self.submitted.try_lock() else {
             EARLY_FEED_SKIPS.with(|c| c.busy.fetch_add(1, Ordering::Relaxed));
             return;
