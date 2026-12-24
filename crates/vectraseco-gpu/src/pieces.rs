@@ -878,7 +878,12 @@ fn go_up(address: u64, id: u64, system: usize, len: usize, at: u64) {
     let read = {
         let zone = vectraseco_tracy::zone!("piece: read the bytes");
         zone.value(len as u64);
-        crate::host::read_title(system as *const u8, into)
+        // The title's streaming arena is committed memory with no guard pages, read in place:
+        // through the kernel a piece of the usual 40 KiB takes twice the time. A page let go
+        // meanwhile fails the copy, and the kernel's read says what is there.
+        crate::pager::in_arena(system, len)
+            && crate::safecopy::copy_known(system as *const u8, data, len)
+            || crate::host::read_title(system as *const u8, into)
     };
     if !read {
         add(UNREADABLE, 1);
