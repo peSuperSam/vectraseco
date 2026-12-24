@@ -927,9 +927,32 @@ impl ShaderList {
 }
 
 /// The keys of the pipelines a draw of some run asked a quad mask variant
-/// of.
+/// of: this PC's runs, and those of the runs the layer was made with
+/// ([`quad_known`]).
 pub(crate) fn quads() -> HashSet<String> {
-    super::blobs::dir().map_or_else(HashSet::new, |dir| read_key_file(dir, QUADS_FILE))
+    let mut keys =
+        super::blobs::dir().map_or_else(HashSet::new, |dir| read_key_file(dir, QUADS_FILE));
+    keys.extend(KNOWN_QUADS.iter().map(|&key| key.to_owned()));
+    keys
+}
+
+/// The keys in `quad-keys.txt`: [`QUADS_FILE`] of the layer's own runs, so
+/// that a new install has the variants made at the menu and not at the first
+/// draw with each. A key is a hash of the title's programs' hashes and the
+/// pipeline's state (`make::key_of`): it holds nothing of the title's, and
+/// one of another version of the title names no pipeline.
+static KNOWN_QUADS: std::sync::LazyLock<HashSet<&'static str>> = std::sync::LazyLock::new(|| {
+    include_str!("quad-keys.txt")
+        .lines()
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+        .collect()
+});
+
+/// Whether draws are known to ask for the quad mask variant of the pipeline
+/// with `key` ([`KNOWN_QUADS`]).
+pub(crate) fn quad_known(key: &str) -> bool {
+    KNOWN_QUADS.contains(key)
 }
 
 /// The keys of the graphics pipelines draws of earlier runs asked for.
@@ -1895,6 +1918,30 @@ mod seed_tests {
             file.extend_from_slice(part);
         }
         file
+    }
+
+    /// The keys the layer comes with are whole ones, each once, and are
+    /// among those whose variants the menu makes.
+    #[test]
+    fn known_quad_keys_are_whole_and_listed() {
+        let lines: Vec<&str> = include_str!("quad-keys.txt").lines().collect();
+        assert!(!lines.is_empty());
+        for key in &lines {
+            assert_eq!(key.len(), 32, "{key}");
+            assert!(
+                key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+                "{key}"
+            );
+        }
+        assert!(lines.is_sorted_by(|a, b| a < b));
+        let listed = super::quads();
+        assert!(
+            lines
+                .iter()
+                .all(|&key| super::quad_known(key) && listed.contains(key))
+        );
+        assert!(!super::quad_known(""));
+        assert!(!super::quad_known(&"0".repeat(32)));
     }
 
     /// What `make::listed` reads and hands to [`seed`], into `disk`, through

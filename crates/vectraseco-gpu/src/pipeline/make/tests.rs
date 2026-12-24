@@ -828,6 +828,18 @@ fn blocked_time_counts_the_whole_wait_past_the_frame_budget() {
 }
 
 #[test]
+fn a_lone_pipeline_created_in_play_is_made_at_normal_priority() {
+    use super::workers::{FEW_IN_PLAY, soon_drawn};
+    // `waiting` counts the one being made.
+    assert!(soon_drawn(true, 1));
+    assert!(soon_drawn(true, FEW_IN_PLAY));
+    // A batch, and everything made at the menu or during the world's load,
+    // stays below the title's threads.
+    assert!(!soon_drawn(true, FEW_IN_PLAY + 1));
+    assert!(!soon_drawn(false, 1));
+}
+
+#[test]
 fn boost_targets_only_a_worker_making_a_pipeline_not_yet_made() {
     // No worker (queued, or a title thread makes it).
     assert_eq!(boost_target(0, false), None);

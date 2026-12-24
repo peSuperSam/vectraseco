@@ -1358,11 +1358,11 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
     // (`BudgetedWait::SkipQuadVariant`, the dithered fade-in flickering), or
     // made on the draw thread with `VSECO_QUAD_VARIANT_WAIT=1`. `shared` and
     // the queue hand back the one already queued or made, so a variant is
-    // never queued twice.
-    if quad_prewarm()
-        && !PHASES_DONE.load(Ordering::Relaxed)
+    // never queued twice. Those draws are known to ask for
+    // (`super::created::quad_known`) are queued so without the switch.
+    if !PHASES_DONE.load(Ordering::Relaxed)
         && let Some(g) = p.graphics.as_deref()
-        && g.takes_quad_mask()
+        && (super::created::quad_known(p.key()) || (quad_prewarm() && g.takes_quad_mask()))
     {
         let q = shared(Pending::quad_of(&p));
         if q.made.get().is_none() {

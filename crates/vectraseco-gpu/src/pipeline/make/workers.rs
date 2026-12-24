@@ -349,6 +349,21 @@ pub(super) fn raised_now(holding: bool, raise_in_hold: bool) -> bool {
     holding && raise_in_hold
 }
 
+/// The most pipelines waiting or being made in play that still have their
+/// workers at normal priority from the start ([`soon_drawn`]).
+pub(super) const FEW_IN_PLAY: u64 = 2;
+
+/// Whether a worker makes a pipeline no draw has asked for yet at normal
+/// priority: one the title creates in play, with few others under way
+/// (`waiting`, this one included). The title draws with such a pipeline 25
+/// to 50 ms after it creates it, and a draw then waits for it however long
+/// it takes: one that began below normal had a processor for 65% of its
+/// 2.4 s, and the frame stood for 0.6 s of them. A batch stays below the
+/// title's threads.
+pub(super) fn soon_drawn(in_play: bool, waiting: u64) -> bool {
+    in_play && waiting <= FEW_IN_PLAY
+}
+
 /// Workers a waiting thread can raise ([`boost_maker`]); any past these
 /// keep their own priority throughout.
 pub(super) const BOOSTABLE: usize = 64;
@@ -652,9 +667,12 @@ fn spawn_worker_slot(hold_role: Option<(usize, usize)>) -> bool {
             }
             // Below the title's own threads (loading, recording), but not
             // while it is held at its menu, where it has little to do
-            // ([`raise_in_hold`]); not over a raise a waiter made meanwhile
+            // ([`raise_in_hold`]), nor for one it is about to draw with
+            // ([`soon_drawn`]); not over a raise a waiter made meanwhile
             // ([`set_own_priority`]).
-            let want = raised_now(holding_input(), raise_in_hold());
+            let in_play = PHASES_DONE.load(Ordering::Relaxed) && !holding_input();
+            let want =
+                raised_now(holding_input(), raise_in_hold()) || soon_drawn(in_play, waiting());
             raised = set_own_priority(lock, mark, raised, want, |normal| {
                 set_own_thread_priority(normal);
             });
