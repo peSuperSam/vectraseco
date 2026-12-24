@@ -19,6 +19,7 @@ mod mips;
 mod mods;
 #[cfg(windows)]
 mod nvprofile;
+mod phase_queue;
 mod pieces;
 mod prepare;
 mod recommend;

@@ -152,6 +152,40 @@ pub struct Particles {
     pub uses: &'static [(usize, usize)],
 }
 
+/// The queue the recording threads take the frame's parallel phases from: a ring of pointers to
+/// the phases' entries, which the render thread fills in the order the phases are submitted in.
+/// A thread waits for the queue's semaphore, takes its lock, adds one to `taken` (back to 0
+/// from the last slot), reads that slot, takes one from `count` and lets the lock go; a null
+/// entry tells it to stop taking. An entry's lists are submitted by its place among the
+/// entries, whatever order they end in, and an entry that ends gives the pages it did not use
+/// to those behind it that have not (`frame_subrender_worker_main`,
+/// `frame_run_render_phases`).
+#[derive(Debug, Clone, Copy)]
+pub struct PhaseQueue {
+    /// In `frame_subrender_worker_main`: the call of `lock(lock)` before it takes an entry, and
+    /// the call of `run(entry, context, second context)` with the entry it took.
+    pub take_call: crate::mips::CallSite,
+    pub run_call: crate::mips::CallSite,
+    pub lock: usize,
+    pub run: usize,
+    /// The ring's slots (pointers), how many there are, the slot taken last (32 bits, -1 before
+    /// the first) and the entries waiting (32 bits).
+    pub ring: usize,
+    pub slots: usize,
+    pub taken: usize,
+    pub count: usize,
+    /// The phase's number (32 bits) in an entry.
+    pub number: usize,
+    /// The phase that takes longest: it builds the ray-tracing structures.
+    pub early: u32,
+    /// The phases queued before `early` that were seen still recording while it recorded, each
+    /// in several of 9,491 frames of play in Vice City with eight recording threads
+    /// (2026-12-23): it does not need their end. All are below 128. Not here, though queued
+    /// before it: 3, 6, 7, 8, 32, 84 and 88, which had always ended, and 19, which had not in
+    /// two frames.
+    pub beside: &'static [u32],
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Subrender {
     pub tables: &'static [Table],
@@ -218,6 +252,7 @@ pub struct Subrender {
     /// added ones after it.
     pub reset: (usize, usize),
     pub particles: Particles,
+    pub queue: PhaseQueue,
     /// Offsets of the flag and the index bytes in the TLS block.
     pub flag_at: usize,
     pub index_at: usize,
@@ -319,6 +354,21 @@ pub(crate) const SUBRENDER: Subrender = Subrender {
         arrays: [(0x2_95E8, 4, 0xFF), (0x2_95FC, 4, 0xFF), (0x2_9610, 1, 0)],
         uses: PARTICLE_USES,
     },
+    queue: PhaseQueue {
+        take_call: CallSite { rva: 0x43C_42AC, bytes: [0xE8, 0x8F, 0x73, 0xAD, 0x00] },
+        run_call: CallSite { rva: 0x43C_430F, bytes: [0xE8, 0x5C, 0x00, 0x00, 0x00] },
+        lock: 0x4E9_B640,
+        run: 0x43C_4370,
+        ring: 0x9C3_BA30,
+        slots: 128,
+        taken: 0x9C3_BE4C,
+        count: 0x9C3_BE50,
+        number: 8,
+        early: 78,
+        beside: &[
+            17, 18, 33, 36, 44, 45, 58, 65, 66, 67, 68, 69, 70, 71, 72, 73, 75, 76, 77, 83, 85, 90,
+        ],
+    },
     flag_at: 0x1110,
     index_at: 0x1294,
     // Far enough up that an added thread's element lies behind everything
@@ -329,3 +379,25 @@ pub(crate) const SUBRENDER: Subrender = Subrender {
     // apart would share an element.
     added: &[21, 22, 23, 24, 25],
 };
+
+#[cfg(test)]
+mod tests {
+    use super::SUBRENDER;
+
+    #[test]
+    fn the_phase_queue_s_calls_name_its_functions() {
+        let q = &SUBRENDER.queue;
+        for (call, function) in [(q.take_call, q.lock), (q.run_call, q.run)] {
+            assert_eq!(call.bytes[0], 0xE8);
+            let to = i32::from_le_bytes([call.bytes[1], call.bytes[2], call.bytes[3], call.bytes[4]]);
+            assert_eq!((call.rva + 5).wrapping_add_signed(to as isize), function);
+        }
+    }
+
+    #[test]
+    fn the_phases_recorded_beside_the_early_one_are_below_128_and_in_order() {
+        let q = &SUBRENDER.queue;
+        assert!(q.beside.is_sorted_by(|a, b| a < b));
+        assert!(q.beside.iter().all(|&n| n < 128 && n != q.early));
+    }
+}
