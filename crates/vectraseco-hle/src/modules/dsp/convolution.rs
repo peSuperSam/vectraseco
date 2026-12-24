@@ -30,6 +30,12 @@ pub(super) struct ConvolutionState {
     ir_partitions: Vec<Spectrum>,
     num_partitions: usize,
     ring: Vec<Spectrum>,
+    /// The slots of `ring` whose block was all zeros: they add nothing to the
+    /// output, are not read, and hold whatever spectrum was there before.
+    silent: Vec<bool>,
+    /// Whether the response is finite throughout. If not, a silent block is
+    /// multiplied as any other (zero times infinity is not zero).
+    finite: bool,
     ring_head: usize,
     fft_buf: Box<Spectrum>,
 }
@@ -71,10 +77,15 @@ impl ConvolutionState {
             }
             ir_partitions.push(spec);
         }
+        let finite = ir_partitions
+            .iter()
+            .all(|p| p.re.iter().chain(&p.im).all(|v| v.is_finite()));
         Some(Self {
             ir_partitions,
             num_partitions,
             ring: vec![Spectrum::ZERO; num_partitions],
+            silent: vec![finite; num_partitions],
+            finite,
             ring_head: 0,
             fft_buf: Box::new(Spectrum::ZERO),
         })
@@ -91,30 +102,35 @@ impl ConvolutionState {
         for (c, &s) in clean.iter_mut().zip(input) {
             *c = if s.is_finite() { s } else { 0.0 };
         }
-        let plan = fft_plan();
-        pack_zero_padded_input(&clean, &mut self.fft_buf, plan);
-        fft1024::<false, true>(&mut self.fft_buf, plan);
-        r2c_unpack(&self.fft_buf, &mut self.ring[self.ring_head], plan);
-
         let n = self.num_partitions;
         let head = self.ring_head;
-        {
-            let x0 = &self.ring[head];
-            let h0 = &self.ir_partitions[0];
-            for b in 0..HALF_BINS {
-                self.fft_buf.re[b] = x0.re[b] * h0.re[b] - x0.im[b] * h0.im[b];
-                self.fft_buf.im[b] = x0.re[b] * h0.im[b] + x0.im[b] * h0.re[b];
-            }
+        self.ring_head = ring_next(head, n);
+        self.silent[head] = self.finite && clean.iter().all(|&s| s == 0.0);
+        if self.silent.iter().all(|&silent| silent) {
+            output.fill(0.0);
+            return;
         }
-        for k in 1..n {
-            let x_part = &self.ring[ring_slot(head, n, k)];
+        let plan = fft_plan();
+        if !self.silent[head] {
+            pack_zero_padded_input(&clean, &mut self.fft_buf, plan);
+            fft1024::<false, true>(&mut self.fft_buf, plan);
+            r2c_unpack(&self.fft_buf, &mut self.ring[head], plan);
+        }
+
+        self.fft_buf.re.fill(0.0);
+        self.fft_buf.im.fill(0.0);
+        for k in 0..n {
+            let slot = ring_slot(head, n, k);
+            if self.silent[slot] {
+                continue;
+            }
+            let x_part = &self.ring[slot];
             let ir_part = &self.ir_partitions[k];
             for b in 0..HALF_BINS {
                 self.fft_buf.re[b] += x_part.re[b] * ir_part.re[b] - x_part.im[b] * ir_part.im[b];
                 self.fft_buf.im[b] += x_part.re[b] * ir_part.im[b] + x_part.im[b] * ir_part.re[b];
             }
         }
-        self.ring_head = ring_next(head, n);
 
         c2r_pack(&mut self.fft_buf, plan);
         bit_reverse_swap(&mut self.fft_buf, plan);
@@ -227,6 +243,55 @@ mod tests {
             assert!(a.iter().all(|s| s.is_finite()), "block {block}: not finite");
             assert_eq!(a, b, "block {block}");
         }
+    }
+
+    /// Runs of silence between blocks with sound: the output is that of a
+    /// state that multiplies the silent blocks too.
+    #[test]
+    fn silent_blocks_left_out_do_not_change_the_output() {
+        let mut rng = 0x1357_9BDF_2468_ACE0_u64;
+        for partitions in [1usize, 2, 5, 9] {
+            let ir = make_random_ir(partitions, 0x5110_0000 + partitions as u64);
+            let desc = test_desc(CONVOLUTION, BLOCK_SIZE as u32, 1, &ir);
+            let mut conv = ConvolutionState::from_desc(&desc).unwrap();
+            let mut every = ConvolutionState::from_desc(&desc).unwrap();
+            assert!(conv.finite);
+            every.finite = false;
+            every.silent.fill(false);
+            let (mut a, mut b) = ([1.0f32; BLOCK_SIZE], [1.0f32; BLOCK_SIZE]);
+            let mut quiet = 0;
+            for block in 0..80usize {
+                let mut input = [0.0f32; BLOCK_SIZE];
+                // Lone blocks, runs shorter and runs longer than the response.
+                let sound = match block / 20 {
+                    0 => block % 2 == 0,
+                    1 => block % 7 < 2,
+                    2 => block == 45,
+                    _ => next_rand_f32(&mut rng) > 0.0,
+                };
+                if sound {
+                    input.fill_with(|| next_rand_f32(&mut rng));
+                } else if block % 3 == 0 {
+                    input.fill(-0.0);
+                }
+                conv.process(&input, &mut a, [0.25, 0.75]);
+                every.process(&input, &mut b, [0.25, 0.75]);
+                assert_eq!(a, b, "{partitions} partitions, block {block}");
+                quiet += usize::from(conv.silent.iter().all(|&silent| silent));
+            }
+            assert!(quiet > 0);
+        }
+    }
+
+    #[test]
+    fn a_response_that_is_not_finite_leaves_no_block_out() {
+        let mut ir = vec![0.0f32; 2 * FFT_SIZE];
+        ir[FFT_SIZE + 8] = f32::INFINITY;
+        let desc = test_desc(CONVOLUTION, BLOCK_SIZE as u32, 1, &ir);
+        let mut conv = ConvolutionState::from_desc(&desc).unwrap();
+        let mut output = [0.0f32; BLOCK_SIZE];
+        conv.process(&[0.0; BLOCK_SIZE], &mut output, [1.0, 1.0]);
+        assert!(!conv.silent.contains(&true));
     }
 
     #[test]
