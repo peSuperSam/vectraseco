@@ -14,6 +14,11 @@ fn read<T: Copy + Default>(at: u64) -> Option<T> {
     crate::host::read_into(at as *const u8, bytes).then_some(v)
 }
 
+/// The two dwords of a qword of title memory, the one at the lower address first.
+fn halves(q: u64) -> [u32; 2] {
+    [q as u32, (q >> 32) as u32]
+}
+
 /// One structure of a call, as the host builds it.
 pub(super) struct Job {
     pub(super) dest: u64,
@@ -76,19 +81,22 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
     let Some(ready) = ready() else { return };
     C[C_CALL_BUILDS].fetch_add(1, Ordering::Relaxed);
     let count = u64::from(count.min(4096));
-    // Every description's scratch address (+0x28): each build's range ends where the next of
-    // the call begins.
-    let scratches: Vec<u64> = (0..count)
-        .map(|i| read::<u64>(descs as u64 + i * 80 + 0x28).unwrap_or(0))
+    // The 80-byte descriptions, each read once: destination, inputs (+8, 24 bytes), source,
+    // scratch (+0x28), post-build descriptions (count +0x30, pointer +0x38).
+    let descs: Vec<Option<[u64; 10]>> = (0..count)
+        .map(|i| read::<[u64; 10]>(descs as u64 + i * 80))
         .collect();
+    // Every description's scratch address: each build's range ends where the next of the call
+    // begins.
+    let scratches: Vec<u64> = descs.iter().map(|d| d.map_or(0, |d| d[5])).collect();
     let mut jobs = Vec::new();
-    for i in 0..count {
-        let d = descs as u64 + i * 80;
-        let Some(dest) = read::<u64>(d).filter(|&a| a != 0) else {
+    for (i, d) in descs.iter().enumerate() {
+        let Some(d) = d.filter(|d| d[0] != 0) else {
             continue;
         };
-        let posts = post_asks(d);
-        if let Some(mut job) = job(dest, d + 8) {
+        let dest = d[0];
+        let posts = post_asks(d[6] as u32, d[7]);
+        if let Some(mut job) = job(dest, Some([d[1], d[2], d[3]])) {
             job.posts = posts;
             size_job(ready, &mut job);
             // An update writes where its source stands and needs the source's bytes (D3D12: "the
@@ -116,7 +124,7 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
             let Some((block, span)) = placed(dest, need, what) else {
                 continue;
             };
-            let Some(scratch) = title_scratch(dest, scratches[i as usize], &scratches) else {
+            let Some(scratch) = title_scratch(dest, scratches[i], &scratches) else {
                 continue;
             };
             job.block = Some(block);
@@ -174,20 +182,16 @@ fn title_scratch(dest: u64, at: u64, all: &[u64]) -> Option<(u64, u64)> {
     Some((gpu, range))
 }
 
-/// The compacted-size asks of the 80-byte build description at `d`: its post-build
-/// descriptions (count at +0x30, pointer at +0x38; each D3D12's 16 bytes, the destination
-/// then the info type). Asks of another type are counted and not answered (the first of each
-/// type said once).
-fn post_asks(d: u64) -> Vec<u64> {
-    let (Some(n), Some(at)) = (read::<u32>(d + 0x30), read::<u64>(d + 0x38)) else {
-        return Vec::new();
-    };
+/// The compacted-size asks of a build description with `n` post-build descriptions at `at`
+/// (each D3D12's 16 bytes, the destination then the info type). Asks of another type are
+/// counted and not answered (the first of each type said once).
+fn post_asks(n: u32, at: u64) -> Vec<u64> {
     let mut asks = Vec::new();
     for p in 0..u64::from(n.min(16)) {
-        let (Some(dest), Some(kind)) = (read::<u64>(at + p * 16), read::<u32>(at + p * 16 + 8))
-        else {
+        let Some([dest, kind]) = read::<[u64; 2]>(at + p * 16) else {
             continue;
         };
+        let kind = kind as u32;
         if dest == 0 {
             continue;
         }
@@ -221,23 +225,23 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const 
     #[cfg(not(feature = "diagnostics"))]
     let _ = cpu;
     let mut jobs = Vec::new();
-    // (the description's index, its address, its destination)
-    let dests: Vec<(u64, u64, u64)> = (0..u64::from(count.min(4096)))
+    // (the description's index, its address, its destination and inputs)
+    let dests: Vec<(u64, u64, [u64; 4])> = (0..u64::from(count.min(4096)))
         .filter_map(|i| {
             let d = descs as u64 + i * 48;
-            read::<u64>(d).filter(|&a| a != 0).map(|dest| (i, d, dest))
+            read::<[u64; 4]>(d).filter(|w| w[0] != 0).map(|w| (i, d, w))
         })
         .collect();
     // A rehydrate where a structure stands: the title rehydrates a blob again while its
     // resource is loaded (or names one where its memory was not seen taken back).
-    let over = map_read()
-        .as_ref()
-        .map_or(0, |m| dests.iter().filter(|e| m.contains_key(&e.2)).count());
+    let over = map_read().as_ref().map_or(0, |m| {
+        dests.iter().filter(|e| m.contains_key(&e.2[0])).count()
+    });
     C[C_REHYDRATE_OVER].fetch_add(over as u64, Ordering::Relaxed);
-    for (i, d, dest) in dests {
+    for (i, d, [dest, inputs @ ..]) in dests {
         #[cfg(not(feature = "diagnostics"))]
-        let _ = i;
-        if let Some(mut job) = job(dest, d + 8) {
+        let _ = (i, d);
+        if let Some(mut job) = job(dest, Some(inputs)) {
             job.flags = effective_build_flags(job.top, job.flags & !PERFORM_UPDATE);
             size_job(ready, &mut job);
             #[cfg(feature = "diagnostics")]
@@ -472,9 +476,9 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
     }
 }
 
-/// The host form of the D3D12 inputs at `inputs` (type, flags, count, layout, pointer) for a
-/// structure at `dest`; `None` (the structure loses any host structure it had) when refused.
-fn job(dest: u64, inputs: u64) -> Option<Job> {
+/// The host form of the D3D12 inputs `inputs` ([`header`]) for a structure at `dest`; `None`
+/// (the structure loses any host structure it had) when refused.
+fn job(dest: u64, inputs: Option<[u64; 3]>) -> Option<Job> {
     let refuse = |r: Refusal| -> Option<Job> {
         r.count();
         map().as_mut().and_then(|m| gone(m, dest));
@@ -646,10 +650,10 @@ type Seen = ();
 /// list are not built).
 const MOST_GEOMETRIES: u32 = 1 << 16;
 
-/// The 24-byte D3D12 inputs at `at` (type, flags, count, layout, pointer) as the host takes
-/// them: the level, the D3D12 build flags (the title's bits above them dropped), the count, the
-/// title address of the instance or geometry descriptions. A layout other than an array is
-/// refused (with descriptions to read).
+/// The 24-byte D3D12 inputs (type, flags, count, layout, pointer; `None`: not readable) as the
+/// host takes them: the level, the D3D12 build flags (the title's bits above them dropped), the
+/// count, the title address of the instance or geometry descriptions. A layout other than an
+/// array is refused (with descriptions to read).
 struct Header {
     top: bool,
     flags: u32,
@@ -657,16 +661,10 @@ struct Header {
     descs: u64,
 }
 
-fn header(at: u64) -> Result<Header, Refusal> {
-    let (Some(kind), Some(flags), Some(count), Some(layout), Some(descs)) = (
-        read::<u32>(at),
-        read::<u32>(at + 4),
-        read::<u32>(at + 8),
-        read::<u32>(at + 12),
-        read::<u64>(at + 16),
-    ) else {
-        return Err(Refusal::Unreadable);
-    };
+fn header(inputs: Option<[u64; 3]>) -> Result<Header, Refusal> {
+    let [kind_flags, count_layout, descs] = inputs.ok_or(Refusal::Unreadable)?;
+    let [kind, flags] = halves(kind_flags);
+    let [count, layout] = halves(count_layout);
     if count > 0 && layout != 0 {
         return Err(Refusal::Layout);
     }
@@ -709,17 +707,14 @@ struct Described {
 /// field is not 0, an index buffer where there is an index format, a vertex buffer where there
 /// are vertices) is `stand_in` here, the others 0.
 fn describe(g: u64, stand_in: u64) -> Result<Described, Refusal> {
-    let r = |at: u64| read::<u32>(at).ok_or(Refusal::Unreadable);
-    let r64 = |at: u64| read::<u64>(at).ok_or(Refusal::Unreadable);
-    if r(g)? != 0 {
+    let [kind_flags, transform, formats, counts, ib, vb, stride_word] =
+        read::<[u64; 7]>(g).ok_or(Refusal::Unreadable)?;
+    let [kind, flags] = halves(kind_flags);
+    if kind != 0 {
         return Err(Refusal::Procedural);
     }
-    let flags = r(g + 4)?;
-    let transform = r64(g + 8)?;
-    let (index_format, vertex_format) = (r(g + 16)?, r(g + 20)?);
-    let (indices, vertices) = (r(g + 24)?, r(g + 28)?);
-    let (ib, vb) = (r64(g + 32)?, r64(g + 40)?);
-    let stride_word = r64(g + 48)?;
+    let [index_format, vertex_format] = halves(formats);
+    let [indices, vertices] = halves(counts);
     // The console's stride is the low 15 bits; bit 15 swaps corners 0 and 2 of a packed
     // index buffer's triangles.
     let stride = stride_word & 0x7FFF;
@@ -828,7 +823,7 @@ pub(crate) fn prebuild(inputs: u64, stream: u64) -> Option<[u64; 3]> {
         });
     }
     let stand_in = ready.empty_gpu;
-    let sized = header(inputs).and_then(|h| {
+    let sized = header(read(inputs)).and_then(|h| {
         let mut geometries = Vec::new();
         if !h.top {
             for i in 0..u64::from(h.count.min(MOST_GEOMETRIES)) {
@@ -1140,4 +1135,92 @@ pub(super) fn next_indexed<'a, T>(
     }
     *cursor += 1;
     Some(item)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A small generator (xorshift), so a failure repeats.
+    fn next(seed: &mut u64) -> u64 {
+        *seed ^= *seed << 13;
+        *seed ^= *seed >> 7;
+        *seed ^= *seed << 17;
+        *seed
+    }
+
+    #[test]
+    fn a_geometry_read_whole_is_the_one_read_field_by_field() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15;
+        let mut taken = 0;
+        for _ in 0..4_000 {
+            let mut words: [u64; 7] = std::array::from_fn(|_| next(&mut seed));
+            // Mostly triangles of formats the host takes, so that most are described.
+            if !next(&mut seed).is_multiple_of(8) {
+                words[0] &= !0xFFFF_FFFF;
+                let index = [0u64, 42, 53, 57][next(&mut seed) as usize % 4];
+                let vertex = [6u64, 16, 10, 34, 28][next(&mut seed) as usize % 5];
+                words[2] = index | vertex << 32;
+                words[6] &= !0xF;
+            }
+            let g = words.as_ptr() as u64;
+            let dword = |at: u64| read::<u32>(g + at).unwrap();
+            let qword = |at: u64| read::<u64>(g + at).unwrap();
+            let described = describe(g, 0x1000);
+            if dword(0) != 0 {
+                assert!(matches!(described, Err(Refusal::Procedural)));
+                continue;
+            }
+            let Ok(d) = described else { continue };
+            taken += 1;
+            assert_eq!(d.desc.Flags.0 as u32, dword(4) & 3);
+            assert_eq!(d.transform, qword(8));
+            assert_eq!((d.index_format, d.vertex_format), (dword(16), dword(20)));
+            assert_eq!((d.indices, d.vertices), (dword(24), dword(28)));
+            assert_eq!((d.ib, d.vb), (qword(32), qword(40)));
+            assert_eq!(d.stride, qword(48) & 0x7FFF);
+            assert_eq!(d.swap, qword(48) & 0x8000 != 0);
+        }
+        assert!(taken > 2_000, "{taken} described");
+    }
+
+    #[test]
+    fn inputs_are_split_as_the_title_lays_them_out() {
+        #[repr(C)]
+        struct Inputs {
+            kind: u32,
+            flags: u32,
+            count: u32,
+            layout: u32,
+            descs: u64,
+        }
+        let of = |kind, count, layout| {
+            let inputs = Inputs {
+                kind,
+                flags: 0x4,
+                count,
+                layout,
+                descs: 0x1_2345_6789,
+            };
+            header(read(&raw const inputs as u64))
+        };
+        let top = of(0, 7, 0).ok().unwrap();
+        assert_eq!((top.top, top.count, top.descs), (true, 7, 0x1_2345_6789));
+        let bottom = of(1, 3, 0).ok().unwrap();
+        assert_eq!((bottom.top, bottom.count), (false, 3));
+        assert_eq!(bottom.flags, effective_build_flags(false, 0x4));
+        assert!(matches!(of(1, 3, 1), Err(Refusal::Layout)));
+        assert!(of(1, 0, 1).is_ok());
+    }
+
+    #[test]
+    fn what_cannot_be_read_is_refused() {
+        assert!(matches!(header(read(0)), Err(Refusal::Unreadable)));
+        assert!(matches!(describe(0, 0), Err(Refusal::Unreadable)));
+        // An address no program has memory at.
+        let nowhere = 0x7FFF_FFFF_0000;
+        assert!(matches!(header(read(nowhere)), Err(Refusal::Unreadable)));
+        assert!(matches!(describe(nowhere, 0), Err(Refusal::Unreadable)));
+        assert!(post_asks(2, nowhere).is_empty());
+    }
 }
