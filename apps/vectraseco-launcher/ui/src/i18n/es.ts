@@ -254,6 +254,7 @@ export const es: { [K in keyof typeof ptBR]: string } = {
   "block.missing_game_dir": "Selecciona la carpeta del juego.",
   "block.missing_game_exe": "No se encontró game_scarlett_master.exe en esa carpeta.",
   "block.missing_runtime": "No se encontró vectraseco.exe en bin ni en la carpeta de instalación.",
+  "block.old_processor": "Este procesador no tiene AVX2, que el propio juego necesita.",
   "block.already_running": "El juego ya está abierto.",
   "block.busy_operation": "Otra operación sigue en curso. Espera.",
   "block.file_in_use": "Hay un archivo en uso. Cierra el juego, el Explorador y los programas que usen la carpeta e inténtalo de nuevo.",

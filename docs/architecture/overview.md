@@ -35,3 +35,12 @@ This document maps the Rust workspace (`Cargo.toml` members `apps/*` and `crates
    cargo test --workspace
    RUSTFLAGS="-C target-cpu=znver3" cargo build --profile local -p vectraseco
    ```
+6. **Profile-guided build:** the compiler learns from a real lap which paths run. Needs `rustup component add llvm-tools`. Build the learning program, play the lap with it (it is slow), merge the counts it wrote every 30 s (all, or only the lap's: each file is named by the second it was written, UTC; the `default_*` ones are the build scripts'), and build with them. Where the shaders were already cached the lap hardly runs the translator, so add counts of `translate` runs of the learning program (`-weighted-input=2,...`). The counts fit only the same sources and the same compiler; functions changed since are built without them.
+   ```powershell
+   $env:RUSTFLAGS="-C target-cpu=x86-64-v3 -C profile-generate=$PWD\target\pgo\counts"
+   cargo build --profile local --target-dir target\pgo -p vectraseco --features pgo-train
+   llvm-profdata merge -o target\pgo\lap.profdata <the lap's vectraseco-*.profraw files>
+   $env:RUSTFLAGS="-C target-cpu=x86-64-v3 -C profile-use=$PWD\target\pgo\lap.profdata"
+   cargo build --profile local --target-dir target\game -p vectraseco
+   ```
+   A release takes it with `pack-release.ps1 -PgoProfile`.

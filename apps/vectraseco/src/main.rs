@@ -19,6 +19,8 @@ mod mips;
 mod mods;
 #[cfg(windows)]
 mod nvprofile;
+#[cfg(feature = "pgo-train")]
+mod pgo;
 mod phase_queue;
 mod pieces;
 mod prepare;
@@ -254,6 +256,8 @@ fn main() -> Result<()> {
     vectraseco_core::logging::init();
     vectraseco_tracy::thread_name("larp-main");
     vectraseco_tracy::wait_for_profiler();
+    #[cfg(feature = "pgo-train")]
+    pgo::start();
     let cli = Cli::parse();
     vectraseco_core::i18n::initialize(cli.lang.as_deref());
     match cli.command {

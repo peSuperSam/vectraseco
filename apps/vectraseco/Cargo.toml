@@ -41,6 +41,9 @@ diagnostics = [
 # thread names for `tracy-profiler` or `tracy-capture` to read. Off in the
 # release and diag builds.
 tracy = ["vectraseco-tracy/tracy"]
+# The learning build of profile-guided optimisation (`src/pgo.rs`): it links
+# only with `-C profile-generate=<folder>` in RUSTFLAGS.
+pgo-train = []
 # NVIDIA's Aftermath on Windows (`vectraseco-gpu` `aftermath.rs`, `VSECO_AFTERMATH`): built only
 # when asked for (`--features aftermath`).
 aftermath = ["vectraseco-hle/aftermath"]

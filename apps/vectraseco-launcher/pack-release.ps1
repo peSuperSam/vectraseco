@@ -21,6 +21,8 @@ param(
     [switch]$Zen3,
     # For a build that stays on this PC, such as znver3. Leave empty for a release.
     [string]$TargetCpu,
+    # What the compiler learned from a lap (.profdata, docs/architecture/overview.md), for vectraseco.exe.
+    [string]$PgoProfile,
     # Where the assets go, under target\.
     [string]$OutName = "release-pack"
 )
@@ -41,6 +43,11 @@ if (-not $version) { throw "no version in Cargo.toml" }
 if ($Zen3 -and $TargetCpu) { throw "-Zen3 is for a release, -TargetCpu for a local build: give one" }
 if (-not $KeyFile -and -not $AllowUnsigned) { throw "no -KeyFile: give one, or -AllowUnsigned for a local build" }
 if ($KeyFile -and -not (Test-Path -LiteralPath $KeyFile)) { throw "key file not found: $KeyFile" }
+if ($PgoProfile) {
+    if (-not (Test-Path -LiteralPath $PgoProfile)) { throw "profile not found: $PgoProfile" }
+    $PgoProfile = (Resolve-Path -LiteralPath $PgoProfile).Path
+    if ($PgoProfile -match "\s") { throw "RUSTFLAGS cannot hold a path with spaces: $PgoProfile" }
+}
 $needed = @("bin\D3D12", "bin\fsr", "bin\msvcp140.dll", "bin\vcruntime140.dll", "bin\vcruntime140_1.dll")
 if ($IncludeDlss) { $needed += "bin\dlss" }
 $missing = @($needed | ForEach-Object { Join-Path $RuntimeDir $_ }) +
@@ -49,7 +56,12 @@ $missing = @($needed | ForEach-Object { Join-Path $RuntimeDir $_ }) +
 if ($missing) { throw "missing: $($missing -join ', ')" }
 
 # A release never sets -TargetCpu: znver3 code does not run on CPUs without Zen 3.
-# The Zen 3 build has its own folder, so neither build evicts the other.
+# The game's program is built for x86-64-v3 (AVX2, FMA, BMI): the game's own code
+# uses these everywhere, so no processor that runs it is left out. The launcher is
+# built for any x86-64, so that it can say so (`processor_runs_game`).
+# Each set of flags has its own folder, so no build evicts another.
+$learned = if ($PgoProfile) { " -C profile-use=$PgoProfile" } else { "" }
+$gameCpu = if ($TargetCpu) { $TargetCpu } else { "x86-64-v3" }
 $savedFlags = $env:RUSTFLAGS
 $savedBuild = $env:VSECO_BUILD
 $env:RUSTFLAGS = if ($TargetCpu) { "-C target-cpu=$TargetCpu" } else { $null }
@@ -58,9 +70,11 @@ if (-not $TargetCpu) { $env:VSECO_BUILD = "v$version" }
 Push-Location $repo
 try {
     Invoke-Checked { npm --prefix apps/vectraseco-launcher/ui run build }
-    Invoke-Checked { cargo build --profile local -p vectraseco -p vectraseco-launcher }
+    Invoke-Checked { cargo build --profile local -p vectraseco-launcher }
+    $env:RUSTFLAGS = "-C target-cpu=$gameCpu$learned"
+    Invoke-Checked { cargo build --profile local --target-dir target\game -p vectraseco }
     if ($Zen3) {
-        $env:RUSTFLAGS = "-C target-cpu=znver3"
+        $env:RUSTFLAGS = "-C target-cpu=znver3$learned"
         $env:VSECO_BUILD = "v$version-zen3"
         Invoke-Checked { cargo build --profile local --target-dir target\zen3 -p vectraseco -p vectraseco-launcher }
     }
@@ -74,7 +88,7 @@ if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out -Recurse -Force
 $update = Join-Path $out "update"
 New-Item -ItemType Directory -Force -Path (Join-Path $update "bin") | Out-Null
 Copy-Item (Join-Path $repo "target\local\vectraseco-launcher.exe") $update
-Copy-Item (Join-Path $repo "target\local\vectraseco.exe") (Join-Path $update "bin")
+Copy-Item (Join-Path $repo "target\game\local\vectraseco.exe") (Join-Path $update "bin")
 Copy-Item (Join-Path $repo "target\shader-replace") (Join-Path $update "bin\shader-replace") -Recurse
 foreach ($name in "LICENSE", "NOTICE.md") { Copy-Item (Join-Path $repo $name) $update }
 

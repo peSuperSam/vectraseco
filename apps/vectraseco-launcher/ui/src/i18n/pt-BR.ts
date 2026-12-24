@@ -252,6 +252,7 @@ export const ptBR = {
   "block.missing_game_dir": "Selecione a pasta do jogo.",
   "block.missing_game_exe": "game_scarlett_master.exe não foi encontrado nessa pasta.",
   "block.missing_runtime": "vectraseco.exe não foi encontrado em bin nem na pasta de instalação.",
+  "block.old_processor": "Este processador não tem AVX2, que o próprio jogo exige.",
   "block.already_running": "O jogo já está aberto.",
   "block.busy_operation": "Outra operação ainda está em andamento. Aguarde.",
   "block.file_in_use": "Há um arquivo em uso. Feche o jogo, o Explorer e programas que usem a pasta e tente de novo.",

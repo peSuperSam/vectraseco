@@ -815,7 +815,29 @@ fn playing(state: &LauncherState) -> bool {
     running
 }
 
+/// Whether the processor has the instructions the game's own code uses (AVX2,
+/// FMA, BMI) and the release's `vectraseco.exe` is built with (x86-64-v3,
+/// `pack-release.ps1`). Without them both end at once with no message; the
+/// launcher itself is built for any x86-64 processor, so that it can say so.
+fn processor_runs_game() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::arch::is_x86_feature_detected!("avx2")
+            && std::arch::is_x86_feature_detected!("fma")
+            && std::arch::is_x86_feature_detected!("f16c")
+            && std::arch::is_x86_feature_detected!("bmi1")
+            && std::arch::is_x86_feature_detected!("bmi2")
+            && std::arch::is_x86_feature_detected!("lzcnt")
+            && std::arch::is_x86_feature_detected!("movbe")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    false
+}
+
 fn play_block_reason(root: &Path, game_dir: Option<&Path>) -> Option<String> {
+    if !processor_runs_game() {
+        return Some("old_processor".to_owned());
+    }
     let Some(dir) = game_dir else {
         return Some("missing_game_dir".to_owned());
     };
