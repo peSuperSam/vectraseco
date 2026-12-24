@@ -11,7 +11,8 @@
 //!
 //! Here the bytes are copied by an unrolled SSE2 leaf routine up to 1 KiB
 //! (falling back to `rep movsb` above 1 KiB to preserve ERMS/FSRM throughput
-//! across alignments and L2-spilling sizes), only where the source is
+//! across alignments and L2-spilling sizes, but where the processor runs it a
+//! few bytes at a time: [`trails`]), only where the source is
 //! known readable from our own notes, decided before the copy
 //! (`crate::watch::read_only_why`): every 64 KiB block of the range is
 //! view memory we made read-only ourselves and the runtime has not remapped
@@ -155,7 +156,7 @@ const SMALL_COPY_MAX: usize = 1024;
 
 #[cfg(target_arch = "x86_64")]
 unsafe extern "C" {
-    /// Leaf SSE2 forward copy for `<= SMALL_COPY_MAX` bytes; 0 if done, 1 if
+    /// Leaf SSE2 forward copy of any length; 0 if done, 1 if
     /// a page faulted (part of `dst` may be written). `src` and `dst` must not
     /// overlap (forward copy, not `memmove`-safe).
     fn larp_read_in_place_small(dst: *mut u8, src: *const u8, len: usize) -> u32;
@@ -171,6 +172,19 @@ unsafe extern "C" {
     static larp_read_in_place_fault: u8;
 }
 
+/// Whether `dst` lies 1 to 31 bytes after `src` within their pages (addresses
+/// modulo 4096). There Zen 3 and Zen 4 take each load of `rep movsb` for one
+/// that depends on the store just made, and copy at 3 to 4 GB/s whatever the
+/// length (glibc bug 30994; measured on a 5800X3D, where the SSE2 routine
+/// makes 35 to 68 of the same bytes). Elsewhere `rep movsb` is as fast or
+/// faster.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+fn trails(dst: *const u8, src: *const u8) -> bool {
+    let ahead = (dst as usize).wrapping_sub(src as usize) & 4095;
+    (1..32).contains(&ahead)
+}
+
 /// Copies `len` bytes forward from `src` to `dst` under the VEH backstop.
 ///
 /// # Safety
@@ -183,7 +197,7 @@ unsafe fn read_in_place(dst: *mut u8, src: *const u8, len: usize) -> bool {
     // SAFETY: caller guarantees `dst` is writable for `len` bytes, `src` and
     // `dst` do not overlap, and VEH is installed.
     unsafe {
-        if len <= SMALL_COPY_MAX {
+        if len <= SMALL_COPY_MAX || trails(dst, src) {
             larp_read_in_place_small(dst, src, len) == 0
         } else {
             larp_read_in_place(dst, src, len) == 0
@@ -500,8 +514,77 @@ pub(crate) fn read(src: *const u8, dst: *mut u8, len: usize) -> bool {
 mod tests {
     use super::{
         SMALL_COPY_MAX, copy_known, install, larp_read_in_place, larp_read_in_place_small,
-        read_in_place,
+        read_in_place, trails,
     };
+
+    #[test]
+    fn trails_only_from_1_to_31_bytes_after_the_source_in_the_page() {
+        let at = |a: usize| a as *const u8;
+        for src in [0x10_0000usize, 0x10_0010, 0x10_0FF0, 0x10_0FFF] {
+            for page in [0usize, 0x7000, 0xFFF0_0000] {
+                for ahead in 0..4096 {
+                    let dst = src + page + ahead;
+                    assert_eq!(trails(at(dst), at(src)), (1..32).contains(&ahead));
+                }
+            }
+        }
+        // The destination below the source in memory.
+        assert!(trails(at(0x5010), at(0x9000)));
+        assert!(!trails(at(0x4FF0), at(0x9000)));
+    }
+
+    #[test]
+    fn large_copies_match_at_every_distance_in_the_page() {
+        install();
+        let most = 3 * 4096 + 137;
+        let src: Vec<u8> = (0..most + 8192).map(|i| (i * 73 + i / 251) as u8).collect();
+        let mut dst = vec![0u8; most + 3 * 4096];
+        let from = src.as_ptr().align_offset(4096) + 5;
+        let page = dst.as_ptr().align_offset(4096) + 5;
+        for ahead in (0..80).chain([2048, 4064, 4090, 4095]) {
+            let to = page + ahead;
+            for len in [SMALL_COPY_MAX + 1, 2047, 4096, 5003, most] {
+                dst.fill(0xA5);
+                assert!(copy_known(
+                    src[from..from + len].as_ptr(),
+                    dst[to..to + len].as_mut_ptr(),
+                    len
+                ));
+                assert_eq!(dst[to..to + len], src[from..from + len], "{ahead} {len}");
+                assert!(dst[..to].iter().all(|&b| b == 0xA5));
+                assert!(dst[to + len..].iter().all(|&b| b == 0xA5));
+            }
+        }
+    }
+
+    #[test]
+    fn a_large_copy_recovers_from_a_fault_at_every_distance_in_the_page() {
+        use windows_sys::Win32::System::Memory::{
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
+        };
+        // Four pages reserved, the last not committed.
+        // SAFETY: a reservation of this test's own, freed below.
+        let base = unsafe { VirtualAlloc(std::ptr::null(), 4 * 4096, MEM_RESERVE, PAGE_READWRITE) };
+        assert!(!base.is_null());
+        // SAFETY: within the reservation above.
+        let base = unsafe { VirtualAlloc(base, 3 * 4096, MEM_COMMIT, PAGE_READWRITE) };
+        assert!(!base.is_null());
+        let mut dst = vec![0u8; 5 * 4096];
+        let page = dst.as_ptr().align_offset(4096);
+        for ahead in (0..34).chain([4095]) {
+            for start in [0usize, 9, 4096] {
+                let src = (base as usize + start) as *const u8;
+                let len = 3 * 4096 - start + 40;
+                let to = dst[page + start + ahead..].as_mut_ptr();
+                assert!(!copy_known(src, to, len));
+                assert!(copy_known(src, to, 3 * 4096 - start));
+            }
+        }
+        // SAFETY: matches the reservation above.
+        unsafe {
+            VirtualFree(base, 0, MEM_RELEASE);
+        }
+    }
 
     #[test]
     fn small_copy_matches_exact_bytes_across_lengths_and_alignments() {
