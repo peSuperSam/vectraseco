@@ -1356,9 +1356,12 @@ fn write_words_in_table(handle: u64, i: u32, generation: u32, carried: Option<[u
 /// A reader reads the stripe's word, the record, and the word again, and
 /// keeps what it read only if no write was under way and none finished
 /// meanwhile; else it reads again. The reader pays two loads and takes no
-/// lock; writers in a stripe count with no lock either, and the stripes
-/// are a line of memory each, so writers of slots apart do not share one
-/// (slots in a row lie in stripes in a row).
+/// lock; writers in a stripe count with no lock either. Slots in a row lie
+/// in stripes in a row, eight to a line of memory: a table's records are
+/// written and read in a row, so a thread moves one line for eight of them,
+/// and with this many stripes two threads seldom meet at one. (64 stripes
+/// of a line each: every access found its line at another core, and readers
+/// waited for writers of other tables. Writes took 30% longer, reads 45%.)
 ///
 /// The title's own stores into records are not counted: the pool's push
 /// of a freed slot (`crate::slotfree`) stores one word, the free list's
@@ -1368,18 +1371,19 @@ fn write_words_in_table(handle: u64, i: u32, generation: u32, carried: Option<[u
 /// generation, as one aligned 16-byte load ([`read_words`]), which the
 /// processors with AVX the title needs carry out whole; against those
 /// stores it reads the record before or after, never a mix.
-#[repr(align(128))]
 struct Stripe(std::sync::atomic::AtomicU64);
-const STRIPES: usize = 64;
-static STRIPE: [Stripe; STRIPES] =
-    [const { Stripe(std::sync::atomic::AtomicU64::new(0)) }; STRIPES];
+const STRIPES: usize = 4096;
+static STRIPE: Stripes =
+    Stripes([const { Stripe(std::sync::atomic::AtomicU64::new(0)) }; STRIPES]);
+#[repr(align(64))]
+struct Stripes([Stripe; STRIPES]);
 /// A stripe's word: the writes under way below this, the writes done in
 /// units of it.
 const STRIPE_DONE: u64 = 1 << 16;
 
 /// The stripe of the record at `handle`: by its 32-byte slot.
 fn stripe(handle: u64) -> &'static std::sync::atomic::AtomicU64 {
-    &STRIPE[(handle >> 5) as usize % STRIPES].0
+    &STRIPE.0[(handle >> 5) as usize % STRIPES].0
 }
 
 /// A write of the record at a handle under way ([`writing`]).
