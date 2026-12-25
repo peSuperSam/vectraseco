@@ -800,7 +800,7 @@ pub(crate) fn changes_in(after: u64, upto: u64) -> Option<Vec<(u64, u64)>> {
 
 /// A buffer view's host copy as `super::host::buffer_copy` resolved it: the
 /// copy, and the title range (address, bytes) the view reads there.
-pub(crate) type Resolved = (Arc<crate::shadow::Shadow>, u64, u64);
+pub(crate) type Resolved = (crate::shadow::Held, u64, u64);
 
 /// A staged view's resolved copy (as [`Resolved`]), with the [`SEQ`] of its
 /// making and the range whose changes make it again: what `readable` uses
@@ -2030,7 +2030,7 @@ fn make_kept(view: View, key: u64) -> Result<Arc<Kept>, Got> {
     let resolved = match range {
         Some((start, end)) if buffer => super::host::buffer_copy_by(&view)
             .filter(|(_, (at, len))| *at >= start && at.saturating_add((*len).max(1)) <= end)
-            .map(|((copy, at, len), _)| (copy.shared(), at, len)),
+            .map(|((copy, at, len), _)| (copy.held(), at, len)),
         _ => None,
     };
     // Of a texture view, what a use of it finds it to be, as `readable`
@@ -2278,7 +2278,7 @@ impl Mine {
         // As for a kept view ([`make_kept`]).
         let resolved = super::host::buffer_copy_by(&view)
             .filter(|(_, (at, len))| *at >= range.0 && at.saturating_add((*len).max(1)) <= range.1)
-            .map(|((copy, at, len), _)| (copy.shared(), at, len));
+            .map(|((copy, at, len), _)| (copy.held(), at, len));
         let framed = Framed {
             is_texture: super::host::is_texture_view(&view),
             view,

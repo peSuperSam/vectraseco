@@ -183,26 +183,24 @@ pub(crate) fn clear_list_memo(list: usize) {
 
 /// Looks up a title-memory shadow copy via the fed-heap fast path and this
 /// thread's per-list weak [`CopyMemo`] while inside [`memo_scope`] and
-/// `VSECO_COPY_MEMO=1`; falls back directly to [`crate::shadow::find`] without
+/// `VSECO_COPY_MEMO=1`; falls back directly to [`crate::shadow::found`] without
 /// touching TLS when `VSECO_COPY_MEMO` is off (default) or outside a bind scope.
 #[track_caller]
-pub(crate) fn find_in_list(
-    address: u64,
-    len: u64,
-) -> Option<std::sync::Arc<crate::shadow::Shadow>> {
+pub(crate) fn find_in_list(address: u64, len: u64) -> Option<crate::shadow::Found> {
+    use crate::shadow::Found;
     if !copy_memo() {
-        return crate::shadow::find(address, len);
+        return crate::shadow::found(address, len);
     }
     let list = MEMO_LIST.get();
     if list == 0 {
-        return crate::shadow::find(address, len);
+        return crate::shadow::found(address, len);
     }
     if let Some(fed) = crate::heapfeed::copy_holding(address, len) {
-        return Some(fed.clone());
+        return Some(Found::Lasting(fed));
     }
     let seq_before = crate::descriptor::stage::seq();
     let frame_before = crate::frame::current();
-    COPY_MEMO.with(|m| {
+    let found = COPY_MEMO.with(|m| {
         m.borrow_mut().get_or_insert_with(
             list,
             seq_before,
@@ -214,5 +212,6 @@ pub(crate) fn find_in_list(
             |shadow| shadow.used_again(),
             crate::shadow::find,
         )
-    })
+    });
+    found.map(Found::Shared)
 }

@@ -2841,11 +2841,34 @@ struct Kept {
 /// counted on that thread alone: taking it and letting it go write nothing
 /// the other recording threads read, where a count on the copy itself is
 /// one line of memory all of them write at every view made and every
-/// address looked up. [`Found::shared`] takes the copy's own count, for
-/// what outlives the ask or leaves the thread.
+/// address looked up. One that lasts for the run (the fed heap's,
+/// `crate::heapfeed::copy_holding`; a large buffer's of pieces,
+/// `crate::pieces::answer`) is named with no count at all.
+/// [`Found::shared`] takes the copy's own count, for what outlives the ask
+/// or leaves the thread, [`Found::held`] only where the copy may go.
 pub(crate) enum Found {
     Kept(std::rc::Rc<Arc<Shadow>>),
     Shared(Arc<Shadow>),
+    Lasting(&'static Arc<Shadow>),
+}
+
+/// A copy kept past the ask that found it ([`Found::held`]): counted on
+/// itself, or one that lasts for the run, with no count to take and give
+/// back.
+pub(crate) enum Held {
+    Counted(Arc<Shadow>),
+    Lasting(&'static Arc<Shadow>),
+}
+
+impl std::ops::Deref for Held {
+    type Target = Arc<Shadow>;
+
+    fn deref(&self) -> &Arc<Shadow> {
+        match self {
+            Held::Counted(copy) => copy,
+            Held::Lasting(copy) => copy,
+        }
+    }
 }
 
 impl std::ops::Deref for Found {
@@ -2855,6 +2878,7 @@ impl std::ops::Deref for Found {
         match self {
             Found::Kept(copy) => copy,
             Found::Shared(copy) => copy,
+            Found::Lasting(copy) => copy,
         }
     }
 }
@@ -2865,6 +2889,20 @@ impl Found {
         match self {
             Found::Kept(copy) => Arc::clone(&copy),
             Found::Shared(copy) => copy,
+            Found::Lasting(copy) => Arc::clone(copy),
+        }
+    }
+
+    /// The copy, for what keeps it.
+    pub(crate) fn held(self) -> Held {
+        match self {
+            // (The fed heap's, most often the one that lasts.)
+            Found::Kept(copy) => match crate::heapfeed::lasting(&copy) {
+                Some(fed) => Held::Lasting(fed),
+                None => Held::Counted(Arc::clone(&copy)),
+            },
+            Found::Shared(copy) => Held::Counted(copy),
+            Found::Lasting(copy) => Held::Lasting(copy),
         }
     }
 }
@@ -3002,7 +3040,7 @@ pub(crate) fn found(address: u64, len: u64) -> Option<Found> {
     let end = address.checked_add(len.max(1))?;
     // A piece's address (`crate::pieces`): its buffer's host copy object.
     if crate::pieces::holds(address, len) {
-        return crate::pieces::answer(address).map(Found::Shared);
+        return crate::pieces::answer(address);
     }
     // An address of the streaming allocator's arena reaching the card with
     // no piece: answered as any title memory, and counted with its asker.

@@ -315,7 +315,7 @@ pub(crate) struct State {
     /// The host copies those recordings named (whether the index buffer's,
     /// the copy, the address and bytes asked): a draw that records nothing
     /// again still notes its use of each ([`crate::shadow::Shadow::used_by`]).
-    input_copies: Vec<(bool, std::sync::Arc<crate::shadow::Shadow>, u64, u64)>,
+    input_copies: Vec<(bool, crate::shadow::Held, u64, u64)>,
     /// True only right after [`State::clear_for_recycle`], so [`State::reset`]
     /// on an untouched spare state can skip a redundant [`State::clear`].
     recycled_clean: bool,
@@ -405,12 +405,8 @@ impl Memo {
     /// The copy `crate::shadow::find(address, len)` gives now: kept, or
     /// found and kept.
     #[track_caller]
-    fn find(
-        &mut self,
-        address: u64,
-        len: u64,
-        asker: Asker,
-    ) -> Option<std::sync::Arc<crate::shadow::Shadow>> {
+    fn find(&mut self, address: u64, len: u64, asker: Asker) -> Option<crate::shadow::Found> {
+        use crate::shadow::Found;
         #[cfg(feature = "diagnostics")]
         use crate::descriptor::host::drawstat;
         #[cfg(not(feature = "diagnostics"))]
@@ -435,7 +431,19 @@ impl Memo {
                     fresh.as_ref().map(|f| (f, address, len)),
                 );
             }
-            return Some(fed.clone());
+            return Some(Found::Lasting(fed));
+        }
+        // A piece's address: its buffer's copy, for most one that lasts too.
+        if crate::pieces::holds(address, len) {
+            #[cfg(feature = "diagnostics")]
+            drawstat::add(
+                match asker {
+                    Asker::RootSrv => drawstat::FIND_ROOT_SRV,
+                    asker => drawstat::FINDS + asker as usize,
+                },
+                1,
+            );
+            return crate::pieces::answer(address);
         }
         // Before the find: a change it does not see moves the count after.
         let seq = crate::descriptor::stage::seq();
@@ -470,7 +478,7 @@ impl Memo {
                 );
             }
             shadow.used_again();
-            return Some(shadow.clone());
+            return Some(Found::Shared(shadow.clone()));
         }
         #[cfg(feature = "diagnostics")]
         drawstat::add(
@@ -487,7 +495,7 @@ impl Memo {
             }
             self.slots[i] = Some((address, len, shadow.clone()));
         }
-        found
+        found.map(Found::Shared)
     }
 }
 
@@ -2268,7 +2276,7 @@ impl State {
                     StrideInBytes: v.stride,
                 };
                 self.input_copies
-                    .push((false, shadow, v.address, u64::from(v.size)));
+                    .push((false, shadow.held(), v.address, u64::from(v.size)));
             }
             // SAFETY: an open list; the views name live host buffers.
             unsafe {
@@ -2301,7 +2309,7 @@ impl State {
             // SAFETY: an open list; the view names a live host buffer.
             unsafe { l.IASetIndexBuffer(Some(&view)) };
             self.input_copies
-                .push((true, shadow, v.address, u64::from(v.size)));
+                .push((true, shadow.held(), v.address, u64::from(v.size)));
             self.input_index = Some(index_key);
         }
         true

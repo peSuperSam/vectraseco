@@ -63,7 +63,7 @@ pub(super) fn view_bias(
     roots: &[Root],
     blocks: &[UploadBlock],
     slot: u8,
-    find: impl FnOnce(u64) -> Option<std::sync::Arc<crate::shadow::Shadow>>,
+    find: impl FnOnce(u64) -> Option<crate::shadow::Found>,
 ) -> u32 {
     let Some(&Root::View(address, _)) = roots.get(usize::from(slot)) else {
         return 0;
@@ -628,7 +628,7 @@ impl State {
                 once!("root UAV: of a buffer whose host copy shaders cannot write");
                 return None;
             }
-            Some(s)
+            Some(s.shared())
         };
         let ready = |a: u64, s: &std::sync::Arc<crate::shadow::Shadow>| {
             let len = s.left(a);

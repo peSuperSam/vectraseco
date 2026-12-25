@@ -112,11 +112,11 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering, Ordering::Relaxed};
-use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 
 use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 
-use crate::shadow::Shadow;
+use crate::shadow::{Found, Shadow};
 
 mod free;
 
@@ -155,6 +155,7 @@ pub fn open(base: usize, len: usize) {
     RANGE[0].store(base as u64, Relaxed);
     RANGE[1].store(slots * LARGE, Relaxed);
     *SHADOWS.write().unwrap_or_else(|e| e.into_inner()) = vec![None; slots as usize];
+    let _ = LARGE_COPIES.set((0..slots).map(|_| OnceLock::new()).collect());
     tracing::debug!(
         base = format_args!("{base:#x}"),
         len = format_args!("{:#x}", slots * LARGE),
@@ -324,6 +325,12 @@ fn state() -> std::sync::MutexGuard<'static, Option<State>> {
 /// slots), read at every bind without the state's lock.
 static SHADOWS: RwLock<Vec<Option<Arc<Shadow>>>> = RwLock::new(Vec::new());
 
+/// Of a slot with a large buffer, its host copy: the buffer is never let go
+/// ([`State::settle`] ends own buffers only), so every bind reads it here
+/// with no lock and no count, of which there would be one for each of the
+/// few large buffers and all recording threads.
+static LARGE_COPIES: OnceLock<Box<[OnceLock<Arc<Shadow>>]>> = OnceLock::new();
+
 fn slot_of(address: u64) -> u32 {
     ((address - RANGE[0].load(Relaxed)) / LARGE) as u32
 }
@@ -478,6 +485,9 @@ impl State {
             )
         });
         let shadow = Arc::new(Shadow::pieces(resource.clone(), start, size));
+        if large && let Some(copy) = LARGE_COPIES.get().and_then(|all| all.get(slot as usize)) {
+            let _ = copy.set(shadow.clone());
+        }
         {
             let mut shadows = SHADOWS.write().unwrap_or_else(|e| e.into_inner());
             for s in slot..slot + slots {
@@ -1026,15 +1036,24 @@ pub(crate) fn released(system: usize, len: usize) {
 /// address (`crate::shadow` `found`, before anything else); None outside the
 /// range or in a slot with no buffer.
 #[track_caller]
-pub(crate) fn answer(address: u64) -> Option<Arc<Shadow>> {
+pub(crate) fn answer(address: u64) -> Option<Found> {
     if !holds(address, 1) {
         return None;
     }
-    let shadow = SHADOWS
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(slot_of(address) as usize)?
-        .clone();
+    let slot = slot_of(address) as usize;
+    let large = LARGE_COPIES
+        .get()
+        .and_then(|all| all.get(slot))
+        .and_then(OnceLock::get);
+    let shadow = match large {
+        Some(copy) => Some(Found::Lasting(copy)),
+        None => SHADOWS
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(slot)?
+            .clone()
+            .map(Found::Shared),
+    };
     #[cfg(feature = "diagnostics")]
     {
         ANSWERED.note(std::panic::Location::caller(), 1);

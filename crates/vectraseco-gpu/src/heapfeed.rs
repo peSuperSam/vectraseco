@@ -611,7 +611,8 @@ static RANGE: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 /// Whether copies are queued (asked at every submission).
 static QUEUED: AtomicBool = AtomicBool::new(false);
 
-/// The bytes of the copies queued since they last went to the copy queue.
+/// The bytes of the copies queued since they last went to the copy queue
+/// (written under the feed's lock alone).
 static QUEUED_BYTES: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(test)]
@@ -653,6 +654,16 @@ const HELD_US: usize = 2 * EVENTS + 5;
 
 fn count(at: usize, n: u64) {
     COUNTS[at].fetch_add(n, Ordering::Relaxed);
+}
+
+/// [`count`] of a count written under the feed's lock alone (those of the
+/// [`Event`]s; [`line`] takes them under it too): with no locked add.
+fn count_held(_: &Feed, at: usize, n: u64) {
+    let count = &COUNTS[at];
+    count.store(
+        count.load(Ordering::Relaxed).wrapping_add(n),
+        Ordering::Relaxed,
+    );
 }
 
 /// Upload buffers made for the feed since the start: arenas, buffers of
@@ -870,7 +881,10 @@ impl Feed {
         at: u64,
         len: u64,
     ) {
-        QUEUED_BYTES.fetch_add(len, Ordering::Relaxed);
+        QUEUED_BYTES.store(
+            QUEUED_BYTES.load(Ordering::Relaxed) + len,
+            Ordering::Relaxed,
+        );
         if let Some(prev) = self.queued.last_mut()
             && prev.buffer == buffer
             && let Some(merged_len) = can_coalesce_span(
@@ -1096,6 +1110,11 @@ pub(crate) fn copy_holding(at: u64, len: u64) -> Option<&'static Arc<Shadow>> {
     FED.get()
 }
 
+/// `copy` as the one kept for the run, if it is that one ([`FED`]).
+pub(crate) fn lasting(copy: &Arc<Shadow>) -> Option<&'static Arc<Shadow>> {
+    FED.get().filter(|fed| Arc::ptr_eq(fed, copy))
+}
+
 /// The card buffer, with the title range it is of (start, bytes), once it
 /// is made. Lock-free: `fill` initializes [`FED`] and `RANGE[0]` before
 /// releasing `RANGE[1]`.
@@ -1273,8 +1292,8 @@ pub fn written(address: usize, len: usize, event: Event) {
                 match feed.queue(start, a, b, &mut made) {
                     Ok(()) => {
                         kept += b - a;
-                        count(2 * event as usize, 1);
-                        count(2 * event as usize + 1, (b - a) as u64);
+                        count_held(&feed, 2 * event as usize, 1);
+                        count_held(&feed, 2 * event as usize + 1, (b - a) as u64);
                         // With the check: the differing runs this covers are stated.
                         #[cfg(feature = "diagnostics")]
                         if let Feed {
@@ -2359,7 +2378,10 @@ pub(crate) fn report(frames: f64) {
 /// copy queue was sent, and the submissions put behind it: `crate::host`
 /// `copy_line`.)
 pub(crate) fn line(frames: f64) {
-    let c: [u64; 2 * EVENTS + 6] = std::array::from_fn(|i| COUNTS[i].swap(0, Ordering::Relaxed));
+    let c: [u64; 2 * EVENTS + 6] = {
+        let _feed = feed();
+        std::array::from_fn(|i| COUNTS[i].swap(0, Ordering::Relaxed))
+    };
     if !made() {
         return;
     }
