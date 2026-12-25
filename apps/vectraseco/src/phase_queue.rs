@@ -14,6 +14,11 @@
 //!
 //! The queue is a ring of entries under a lock of the title's: a thread that has the lock and
 //! is about to take the front entry first puts the phase there, where it may go.
+//!
+//! The thread that records the phase has a priority one step higher while it does: the
+//! recording threads run at the common one, below the title's jobs, and with more threads ready
+//! than processors the phase otherwise waits for one several times on its way. (One step, no
+//! more: at the priority of the title's jobs it was faster still, and took from them.)
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
@@ -121,8 +126,27 @@ extern "system" fn take(lock: usize) {
     }
 }
 
-/// In place of a recording thread's call that records the entry it took: the call, then the
-/// phase no longer counted ([`take`]).
+/// Does `work` with this thread one step above the common priority, below the title's jobs,
+/// unless it has that or more; then its own again.
+fn hurried<R>(work: impl FnOnce() -> R) -> R {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentThread, GetThreadPriority, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+    };
+    // SAFETY: this thread's own handle and priority. (An error reads as the most of all.)
+    let own = unsafe { GetThreadPriority(GetCurrentThread()) };
+    let raised = own < THREAD_PRIORITY_ABOVE_NORMAL
+        // SAFETY: as above.
+        && unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) } != 0;
+    let result = work();
+    if raised {
+        // SAFETY: as above.
+        unsafe { SetThreadPriority(GetCurrentThread(), own) };
+    }
+    result
+}
+
+/// In place of a recording thread's call that records the entry it took: the call, the early
+/// phase's [`hurried`], then the phase no longer counted ([`take`]).
 extern "system" fn run(entry: usize, b: usize, c: usize) -> usize {
     let Some(live) = LIVE.get() else { return 0 };
     let q = live.queue;
@@ -140,7 +164,11 @@ extern "system" fn run(entry: usize, b: usize, c: usize) -> usize {
             });
         }
     }
-    let result = original(entry, b, c);
+    let result = if number == q.early {
+        hurried(|| original(entry, b, c))
+    } else {
+        original(entry, b, c)
+    };
     if holds_back(number, q.early, live.beside) {
         BEFORE.fetch_sub(1, Ordering::Release);
     }
@@ -239,6 +267,36 @@ mod tests {
         assert_eq!(*ring.borrow(), [17, 10, 12, 13, 14, 15, 11, 16]);
     }
 
+    fn priority() -> i32 {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadPriority};
+        // SAFETY: this thread's own.
+        unsafe { GetThreadPriority(GetCurrentThread()) }
+    }
+
+    #[test]
+    fn a_thread_has_its_own_priority_again_after_hurried_work() {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+            THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_HIGHEST, THREAD_PRIORITY_NORMAL,
+            THREAD_PRIORITY_TIME_CRITICAL,
+        };
+        std::thread::spawn(|| {
+            for (own, within) in [
+                (THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_ABOVE_NORMAL),
+                (THREAD_PRIORITY_NORMAL, THREAD_PRIORITY_ABOVE_NORMAL),
+                (THREAD_PRIORITY_HIGHEST, THREAD_PRIORITY_HIGHEST),
+                (THREAD_PRIORITY_TIME_CRITICAL, THREAD_PRIORITY_TIME_CRITICAL),
+            ] {
+                // SAFETY: this thread's own.
+                assert_ne!(unsafe { SetThreadPriority(GetCurrentThread(), own) }, 0);
+                assert_eq!(hurried(priority), within);
+                assert_eq!(priority(), own);
+            }
+        })
+        .join()
+        .unwrap();
+    }
+
     /// A queue as the title's, taken from by eight threads as its recording threads do.
     mod threads {
         use super::super::*;
@@ -286,6 +344,8 @@ mod tests {
             assert_eq!((b, c), (7, 9));
             // SAFETY: an entry of the frame under way, which outlives it.
             let entry = unsafe { &*(entry as *const Entry) };
+            let hurried = i32::from(entry.number == 78);
+            assert_eq!(super::priority(), hurried, "phase {}", entry.number);
             assert_eq!(entry.began.swap(now(), Ordering::SeqCst), 0, "taken twice");
             for _ in 0..entry.work {
                 std::hint::spin_loop();
