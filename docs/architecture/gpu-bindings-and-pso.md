@@ -89,6 +89,20 @@ Second round (2026-12-19; tests only, not run in the game). **Cache: NONE** for 
 | `texevents/reuse.rs` | Diagnostics only: how many textures made have the description of one let go at most 60 frames before |
 | `emit/rayquery.rs`, nine files of `shaders/replace/` | Committed-hit getters are read only after a hit (undefined otherwise). **Changes shaders: cache rebuild** |
 
+Third round (2026-12-24, for 0.1.4). **Cache: NONE**. In game, three laps of one route each, frame generation off, with the profile learned again: 34.8 -> 36.7 FPS on average, 1% low 20.8 -> 22.0, the heavy last two minutes 30.1 -> 31.5 FPS. The rows were not measured apart from each other, nor from the new profile:
+
+| Where | What changed |
+| --- | --- |
+| `shadow.rs` `Found::Lasting`, `Held`; `heapfeed.rs` `lasting`; `pieces.rs` `LARGE_COPIES` | The fed heap's host copy and those of the large piece buffers last for the run, so an ask names them with no reference count and no lock. All recording threads wrote those few counts |
+| `heapfeed.rs` `count_held`, `QUEUED_BYTES`; `tally.rs` | Counts written under a lock already held, or by one thread alone, take no locked instruction. Totals stay exact |
+| `draw/heap/watches.rs` | The heap pass's watched ranges lie in one flat list, and a table of marks (64 KiB blocks) tells most of them off. In the model: 1.1 ms a look -> 0.25 |
+| `draw/heap.rs` `Picks::published` | The list of copies to refresh is changed in place, not built again after any change |
+| `ahead.rs`, `descriptor/stage.rs` `seek`, `draw.rs` `ahead_of_entries` | Memory the next table entries' look-ups and the heap pass's next copies read is prefetched. It never decides a result |
+
+A copy handed out as `Lasting` must never be let go: only a piece buffer that `State::settle` cannot end belongs in `LARGE_COPIES`.
+
 A new path that writes a `View::Placed` record must normalize it first (`placed_desc_key`, `normalize_placed_desc`). Otherwise equal views get different shape numbers in release builds, where the assert is off.
 
 Tried and not kept: normal priority for the translator threads (`list/thin.rs`). The average was equal and the 1% low was worse in all three A/B pairs.
+
+Not kept as tried: the thread that records the ray-tracing phase (`phase_queue.rs`) at the priority of the title's jobs (10) while it does. Three laps each: the heavy stretch 31.5 -> 32.1 FPS, but the 1% low 22.0 -> 21.5 and the 0.1% low 19.0 -> 17.2. Priority 9 is untried.

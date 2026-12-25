@@ -11,6 +11,7 @@
 | `draw/roots.rs` | Root arguments a title sets and the root views/constants a draw reads: `set_heaps`, `set_table_noted`, `set_view`, `set_constants`, direct-constant helpers |
 | `draw/viewport.rs` | Viewports, scissors, blend factor, stencil reference, depth bounds, topology |
 | `draw/heap.rs` | Heap picks (`Picks`, `Picked`, `Span`, `HEAP_PICKS`, `forget_heap`) and the diagnostic UAV view tracking (`Views`, `ViewKey`, `Bound`) |
+| `draw/heap/watches.rs` | The heap pass's watched memory ranges (`Watches`) and which of them a pass's changes meet |
 | `draw/diag.rs` | Diagnostics: `record_*`, `cells_*`, `draw_bytes`, `bytes_of`, `op_text`, `where_text`, `placements`, `trace`, `resolved_check`, `program_text` |
 | `draw/report.rs` | Counters and diagnostics reports (draws, dispatches, drops, quad sample mask, heap pass, split reports) |
 | `draw/tests.rs`, `draw/tests/*.rs` | Unit tests of the above (e.g. `picks_tests`, `slot_table_tests`, `lasts_mask_tests`) |
