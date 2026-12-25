@@ -1226,6 +1226,87 @@ fn within(runs: &[(u64, u64)], start: u64, end: u64) -> bool {
     runs.iter().any(|&(from, to)| start >= from && end <= to)
 }
 
+/// Where a record's view will be looked up, asked for ahead ([`seek`]).
+pub(crate) struct Sought(Place);
+
+enum Place {
+    Kept(&'static Entry),
+    /// A slot of the sets' views.
+    Framed(&'static Heap, u32),
+}
+
+/// Asks for the memory in which [`quick`] and [`take`] look up the view that
+/// `record`, 32 bytes of a view heap, names. None where they look up none:
+/// what is not a view's, constants, bytes of the fed heap. (The record may be
+/// one read while the title wrote it: it says what to ask for, and nothing
+/// else.)
+pub(crate) fn seek(record: [u64; 4]) -> Option<Sought> {
+    let word = |w: usize| (record[w / 2] >> (w % 2 * 32)) as u32;
+    let [tag, i, generation, slot, _, _, position, check] = std::array::from_fn(word);
+    if tag != super::VIEW_TAG {
+        return None;
+    }
+    let e = match generation >> KIND_SHIFT {
+        0 => entry_made(i)?,
+        PLACED | MIP if check != 0 && position == ENTRY => PLACED_TABLE.made(slot)?,
+        PLACED if check != 0 && position != BYTES => {
+            let heap = heap()?;
+            crate::ahead::line(heap.owner.get(slot as usize)?);
+            crate::ahead::line(heap.framed.get(slot as usize)?);
+            return Some(Sought(Place::Framed(heap, slot)));
+        }
+        _ => return None,
+    };
+    crate::ahead::line(&e.key);
+    crate::ahead::line(&e.view);
+    Some(Sought(Place::Kept(e)))
+}
+
+impl Sought {
+    /// The heap slot of the view there now, if one is.
+    pub(crate) fn index(&self) -> u32 {
+        match self.0 {
+            Place::Kept(e) => e.key.load(Relaxed) as u32,
+            Place::Framed(heap, slot) => heap.base + slot,
+        }
+    }
+
+    /// Asks for the view's own memory, what a use of it reads. (It may go
+    /// meanwhile: only its address is used.)
+    pub(crate) fn view_ahead(&self) {
+        use std::mem::offset_of;
+        fn lines<T, const N: usize>(at: *const T, fields: [usize; N]) {
+            if !at.is_null() {
+                for field in fields {
+                    crate::ahead::line(at.cast::<u8>().wrapping_add(field));
+                }
+            }
+        }
+        match self.0 {
+            Place::Kept(e) => lines(
+                e.view.load(Relaxed).cast_const(),
+                [
+                    offset_of!(Kept, staged),
+                    offset_of!(Kept, key),
+                    offset_of!(Kept, view),
+                    offset_of!(Kept, resolved),
+                    offset_of!(Kept, texture),
+                    offset_of!(Kept, is_texture),
+                ],
+            ),
+            Place::Framed(heap, slot) => lines(
+                heap.framed[slot as usize].load(Relaxed).cast_const(),
+                [
+                    offset_of!(Framed, slot),
+                    offset_of!(Framed, view),
+                    offset_of!(Framed, resolved),
+                    offset_of!(Framed, is_texture),
+                ],
+            ),
+        }
+    }
+}
+
 /// What a record's slot is, found with no lookup: its heap slot, whether
 /// it views a texture.
 #[derive(Clone, Copy)]

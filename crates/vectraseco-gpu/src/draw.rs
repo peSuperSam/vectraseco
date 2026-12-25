@@ -370,6 +370,10 @@ impl Asker {
     }
 }
 
+/// How many entries of a table have their memory asked for at a time
+/// ([`State::ahead_of_entries`]): a table has about eleven.
+const AHEAD: usize = 16;
+
 /// Slots of a [`Memo`].
 const MEMO_SLOTS: usize = 64;
 
@@ -3131,6 +3135,26 @@ impl State {
         Some(host.gpu_handle(view))
     }
 
+    /// Asks for the memory the look-ups of a table's next entries read, by
+    /// their records: the places of all first, then the views
+    /// there; not of a view this list named already, which is most often
+    /// named again with no look at it ([`State::list_entry`]), unless
+    /// `named` asks for those too. One look-up after the other waited for
+    /// memory twice each, and that was most of a build's time.
+    fn ahead_of_entries(&self, records: impl Iterator<Item = [u64; 4]>, named: bool) {
+        use crate::descriptor::stage;
+        let mut sought = [const { None }; AHEAD];
+        for (place, found) in sought.iter_mut().zip(records.filter_map(stage::seek)) {
+            *place = Some(found);
+        }
+        for found in sought.iter().flatten() {
+            let n = stage::numbered(found.index());
+            if named || !n.is_some_and(|n| self.seen.named.test(n)) {
+                found.view_ahead();
+            }
+        }
+    }
+
     /// Makes `built` the list of the view table at `table`, descriptor
     /// `first` of `heap`, as `described` lays it out, for a bind by a stage
     /// that reads the entries `reads`, under the counts `now` ([`Built`]).
@@ -3174,6 +3198,10 @@ impl State {
         let in_heap = entries_in(heap, table);
         let title = |k: u32| (k < in_heap).then_some(first + k);
         let handle = |k: u32| table + u64::from(k) * 32;
+        let record_at = |k: u32| {
+            // SAFETY: an entry of the table in the view heap, 32 bytes.
+            title(k).map(|_| unsafe { (handle(k) as *const [u64; 4]).read_unaligned() })
+        };
         if !stands {
             // Built from the list of the fill before at this root slot
             // ([`Built`]), where that list would stand now but for the new
@@ -3240,12 +3268,19 @@ impl State {
                 built.found.resize(built.words.len().div_ceil(64), 0);
             }
             for i in 0..built.entries.len() {
+                if staged_here && i.is_multiple_of(AHEAD) {
+                    // (An entry of the record before is most often carried
+                    // over with no look-up.)
+                    let next = (i..built.entries.len().min(i + AHEAD)).filter_map(|i| {
+                        record_at(built.entries[i] & tablefill::INDEX)
+                            .filter(|r| !from_before || built.records[i] != Some(*r))
+                    });
+                    self.ahead_of_entries(next, false);
+                }
                 let e = built.entries[i];
                 let k = e & tablefill::INDEX;
                 let slot = k as TableSlot;
-                // SAFETY: an entry of the table in the view heap, 32 bytes.
-                let record =
-                    title(k).map(|_| unsafe { (handle(k) as *const [u64; 4]).read_unaligned() });
+                let record = record_at(k);
                 // The entry of the list before, if its word was found from
                 // this very record; and whether its word names bytes by
                 // their place (the slots of those are in the entries' order).
@@ -3460,6 +3495,10 @@ impl State {
         for at in 0..built.owing.len().min(reads.bits.len()) {
             let mut both =
                 built.owing[at] & reads.bits[at] & !built.found.get(at).copied().unwrap_or(0);
+            if staged_here && both.count_ones() > 1 {
+                let next = (0..64).filter(|k| both & 1 << k != 0);
+                self.ahead_of_entries(next.filter_map(|k| record_at(at as u32 * 64 + k)), true);
+            }
             while both != 0 {
                 work(self, built, at as u32 * 64 + both.trailing_zeros());
                 both &= both - 1;
