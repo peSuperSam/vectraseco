@@ -105,4 +105,17 @@ A new path that writes a `View::Placed` record must normalize it first (`placed_
 
 Tried and not kept: normal priority for the translator threads (`list/thin.rs`). The average was equal and the 1% low was worse in all three A/B pairs.
 
-Not kept as tried: the thread that records the ray-tracing phase (`phase_queue.rs`) at the priority of the title's jobs (10) while it does. Three laps each: the heavy stretch 31.5 -> 32.1 FPS, but the 1% low 22.0 -> 21.5 and the 0.1% low 19.0 -> 17.2. Priority 9 is untried.
+Not kept as tried: the thread that records the ray-tracing phase (`phase_queue.rs`) at the priority of the title's jobs (10) while it does. Three laps each: the heavy stretch 31.5 -> 32.1 FPS, but the 1% low 22.0 -> 21.5 and the 0.1% low 19.0 -> 17.2. Priority 9 is in the fourth round.
+
+Fourth round (2026-12-25, for 0.1.4). **Cache: NONE**. In game, three laps of the same route, frame generation off, with the profile learned again: 36.7 -> 38.7 FPS on average, 1% low 22.0 -> 23.2, the heavy last two minutes 31.5 -> 34.0 FPS. The rows were not measured apart from each other, nor from the new profile, and the laps were run at different hours:
+
+| Where | What changed |
+| --- | --- |
+| `list/thin.rs` `Front::recent`, `put_each`; `host/deferred.rs` `Names`; `draw.rs` `Scratch::viewed` | A recording holds an object bound again and again once, and its buffers are used again. In the model: 108 references and requests for memory -> 24 |
+| `descriptor.rs` `STRIPES` | 4,096 record stripes, eight to a line of memory, in place of 64 of a line each: threads seldom meet at one |
+| `descriptor.rs` `constants`; `draw/roots.rs` `direct_constants` | A constant view's address and size are read from its record, with no `View` made |
+| `phase_queue.rs` `hurried` | The thread that records the ray-tracing phase has priority 9 while it does |
+| `vectraseco-hle` `dsp/convolution.rs` `Ahead` | The late part of a long reverb is worked ahead for eight blocks at once. Out of the near caches 1.6 to 2.7 times faster; with the data near and the shared cache disputed it can be slower |
+| `host/meter.rs` `PcMemory` | The `hitch:` line says the PC's free memory and what was read from disk since the present before |
+
+Seen once, cause not found: a device removal (0x887A0006) 8 minutes into play with this round's learning build. Not seen again in a session of 68 minutes and three laps.
