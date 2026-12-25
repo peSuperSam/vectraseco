@@ -1376,6 +1376,14 @@ pub fn cards_own(ranges: &[(usize, usize)]) {
     feed().cards_own = joined;
 }
 
+/// Diagnostics: whether the card alone writes title address `at` ([`cards_own`]).
+#[cfg(feature = "diagnostics")]
+pub(crate) fn card_owns(at: usize) -> bool {
+    let feed = feed();
+    let i = feed.cards_own.partition_point(|&(_, b)| b <= at);
+    feed.cards_own.get(i).is_some_and(|&(a, _)| a <= at)
+}
+
 /// The heap's named parts are now `named` (the title's frame heaps' buffers
 /// and pools, as the hooks know them): the check reports the bytes that
 /// differ by them. The hooks tell it at each frame flip.

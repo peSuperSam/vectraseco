@@ -1349,6 +1349,19 @@ impl HostList {
         self.deferred().fed_reads.note(address, len, ask);
     }
 
+    /// Diagnostics: an indirect execution and its arguments
+    /// (`crate::argstat::Records`).
+    #[cfg(feature = "diagnostics")]
+    pub(crate) fn indirect_record(
+        &self,
+        what: (u32, u32),
+        at: (u64, u64),
+        arguments: &crate::shadow::Shadow,
+        count: Option<&crate::shadow::Shadow>,
+    ) {
+        self.deferred().records.asked(what, at, arguments, count);
+    }
+
     /// Brings `[address, address + len)` of a buffer's host copy up to date
     /// when the list is submitted (once per range until a title copy
     /// intervenes), keeping the copy alive until the list is reset.
