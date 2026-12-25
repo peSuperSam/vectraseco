@@ -9,6 +9,18 @@ use super::{BLOCK_SIZE, CONVOLUTION, StreamDesc};
 
 const IR_SENTINEL: u32 = 0xFFFF_ACE1;
 
+/// The blocks of output worked ahead together ([`Ahead`]).
+const GROUP: usize = 8;
+
+/// The partitions from which a response is worked ahead: with fewer, the
+/// memory is near enough as it is.
+const AHEAD_FROM: usize = 4 * GROUP;
+
+/// The bands a spectrum is worked in, so that a tile of [`Ahead`] stays in
+/// the nearest caches.
+const BANDS: usize = 4;
+const BAND: usize = HALF_BINS / BANDS;
+
 /// Circular ring index `delay` partitions behind `head` (`0 <= delay < len`).
 #[inline(always)]
 fn ring_slot(head: usize, len: usize, delay: usize) -> usize {
@@ -26,6 +38,109 @@ fn ring_next(head: usize, len: usize) -> usize {
     if head + 1 == len { 0 } else { head + 1 }
 }
 
+/// Adds the product of `x` and `h` to `sum`, over one of [`BANDS`].
+#[inline(always)]
+fn add_product(sum: &mut Spectrum, x: &Spectrum, h: &Spectrum, band: usize) {
+    fn of(part: &[f32; HALF_BINS], band: usize) -> &[f32; BAND] {
+        part[band * BAND..][..BAND].try_into().unwrap()
+    }
+    let (x_re, x_im) = (of(&x.re, band), of(&x.im, band));
+    let (h_re, h_im) = (of(&h.re, band), of(&h.im, band));
+    let re: &mut [f32; BAND] = (&mut sum.re[band * BAND..][..BAND]).try_into().unwrap();
+    let im: &mut [f32; BAND] = (&mut sum.im[band * BAND..][..BAND]).try_into().unwrap();
+    for b in 0..BAND {
+        re[b] += x_re[b] * h_re[b] - x_im[b] * h_im[b];
+        im[b] += x_re[b] * h_im[b] + x_im[b] * h_re[b];
+    }
+}
+
+/// The late part of a long response, worked ahead for [`GROUP`] blocks of
+/// output at once. One block at a time, every block read the whole ring and
+/// the whole response again, megabytes that no near cache holds, and waited
+/// for memory most of the time. Here a stretch of both, once read, serves
+/// all the group's blocks.
+///
+/// While a group's blocks go out, the next group's sums take in every block
+/// of input from before this group, an equal share with each block, so that
+/// none takes longer than another. What is newer ([`GROUP`] blocks and those
+/// of the group so far) is added as each block goes out.
+struct Ahead {
+    /// Two groups' sums: the one going out and the next.
+    sums: Vec<Spectrum>,
+    /// Those of `sums` with anything in them; the others hold an older
+    /// group's.
+    begun: [bool; 2 * GROUP],
+    /// Which half of `sums` goes out.
+    out: usize,
+    /// The next block's place in its group.
+    step: usize,
+}
+
+impl Ahead {
+    fn new() -> Self {
+        Self {
+            sums: vec![Spectrum::ZERO; 2 * GROUP],
+            begun: [false; 2 * GROUP],
+            out: 0,
+            step: 0,
+        }
+    }
+
+    /// The place in its group of the block that comes now.
+    fn turn(&mut self) -> usize {
+        let step = self.step;
+        self.step = (step + 1) % GROUP;
+        if step == 0 {
+            self.out ^= 1;
+            self.begun[(self.out ^ 1) * GROUP..][..GROUP].fill(false);
+        }
+        step
+    }
+
+    /// Block `step`'s share of the next group's sums. `ring` has that
+    /// block's own input at `head`.
+    fn work(
+        &mut self,
+        step: usize,
+        ring: &[Spectrum],
+        silent: &[bool],
+        head: usize,
+        response: &[Spectrum],
+    ) {
+        let n = response.len();
+        // Of the blocks before this group, the newest first, those that the
+        // next group's first block still hears.
+        let heard = n - GROUP - 1;
+        let tiles = heard.div_ceil(GROUP);
+        let first = (self.out ^ 1) * GROUP;
+        for tile in tiles * step / GROUP..tiles * (step + 1) / GROUP {
+            let blocks = tile * GROUP..((tile + 1) * GROUP).min(heard);
+            for band in 0..BANDS {
+                for later in 0..GROUP {
+                    for block in blocks.clone() {
+                        let k = GROUP + later + 1 + block;
+                        let slot = ring_slot(head, n, step + 1 + block);
+                        if k >= n || silent[slot] {
+                            continue;
+                        }
+                        let i = first + later;
+                        if !std::mem::replace(&mut self.begun[i], true) {
+                            self.sums[i].clone_from(&Spectrum::ZERO);
+                        }
+                        add_product(&mut self.sums[i], &ring[slot], &response[k], band);
+                    }
+                }
+            }
+        }
+    }
+
+    /// What was worked ahead for the group's block `step`, if anything was.
+    fn sum(&self, step: usize) -> Option<&Spectrum> {
+        let i = self.out * GROUP + step;
+        self.begun[i].then(|| &self.sums[i])
+    }
+}
+
 pub(super) struct ConvolutionState {
     ir_partitions: Vec<Spectrum>,
     num_partitions: usize,
@@ -37,6 +152,8 @@ pub(super) struct ConvolutionState {
     /// multiplied as any other (zero times infinity is not zero).
     finite: bool,
     ring_head: usize,
+    /// For a long response that is finite throughout.
+    ahead: Option<Ahead>,
     fft_buf: Box<Spectrum>,
 }
 
@@ -87,6 +204,7 @@ impl ConvolutionState {
             silent: vec![finite; num_partitions],
             finite,
             ring_head: 0,
+            ahead: (finite && num_partitions >= AHEAD_FROM).then(Ahead::new),
             fft_buf: Box::new(Spectrum::ZERO),
         })
     }
@@ -106,6 +224,9 @@ impl ConvolutionState {
         let head = self.ring_head;
         self.ring_head = ring_next(head, n);
         self.silent[head] = self.finite && clean.iter().all(|&s| s == 0.0);
+        let step = self.ahead.as_mut().map(Ahead::turn);
+        // (With silence all through the ring there is nothing to work ahead
+        // either, and nothing was for this block.)
         if self.silent.iter().all(|&silent| silent) {
             output.fill(0.0);
             return;
@@ -117,18 +238,27 @@ impl ConvolutionState {
             r2c_unpack(&self.fft_buf, &mut self.ring[head], plan);
         }
 
-        self.fft_buf.re.fill(0.0);
-        self.fft_buf.im.fill(0.0);
-        for k in 0..n {
+        // The partitions still to add: all, or those of the newest blocks.
+        let mut near = n;
+        let mut sum = None;
+        if let (Some(ahead), Some(step)) = (&mut self.ahead, step) {
+            ahead.work(step, &self.ring, &self.silent, head, &self.ir_partitions);
+            near = GROUP + step + 1;
+            sum = ahead.sum(step);
+        }
+        *self.fft_buf = sum.unwrap_or(&Spectrum::ZERO).clone();
+        for k in 0..near {
             let slot = ring_slot(head, n, k);
             if self.silent[slot] {
                 continue;
             }
-            let x_part = &self.ring[slot];
-            let ir_part = &self.ir_partitions[k];
-            for b in 0..HALF_BINS {
-                self.fft_buf.re[b] += x_part.re[b] * ir_part.re[b] - x_part.im[b] * ir_part.im[b];
-                self.fft_buf.im[b] += x_part.re[b] * ir_part.im[b] + x_part.im[b] * ir_part.re[b];
+            for band in 0..BANDS {
+                add_product(
+                    &mut self.fft_buf,
+                    &self.ring[slot],
+                    &self.ir_partitions[k],
+                    band,
+                );
             }
         }
 
@@ -278,6 +408,50 @@ mod tests {
                 every.process(&input, &mut b, [0.25, 0.75]);
                 assert_eq!(a, b, "{partitions} partitions, block {block}");
                 quiet += usize::from(conv.silent.iter().all(|&silent| silent));
+            }
+            assert!(quiet > 0);
+        }
+    }
+
+    /// A long response worked ahead against the same one block at a time,
+    /// with runs of silence that start and end anywhere in a group, and
+    /// lengths that end anywhere in a tile.
+    #[test]
+    fn working_ahead_does_not_change_the_output() {
+        let mut rng = 0x0F1E_2D3C_4B5A_6978_u64;
+        for partitions in [AHEAD_FROM, 33, 39, 40, 41, 100] {
+            let ir = make_random_ir(partitions, 0xA4EA_0000 + partitions as u64);
+            let desc = test_desc(CONVOLUTION, BLOCK_SIZE as u32, 1, &ir);
+            let mut conv = ConvolutionState::from_desc(&desc).unwrap();
+            let mut plain = ConvolutionState::from_desc(&desc).unwrap();
+            assert!(plain.ahead.take().is_some() && conv.ahead.is_some());
+            let (mut a, mut b) = ([1.0f32; BLOCK_SIZE], [1.0f32; BLOCK_SIZE]);
+            let (mut quiet, mut loudest) = (0, 0.0f32);
+            for block in 0..5 * partitions + 30 {
+                let sound = match block / partitions {
+                    0 => true,
+                    1 => next_rand_f32(&mut rng) > 0.5,
+                    // Longer than the response: silence in, silence out.
+                    2 | 3 => block == 2 * partitions,
+                    _ => block % 11 < 3,
+                };
+                let mut input = [0.0f32; BLOCK_SIZE];
+                if sound {
+                    input.fill_with(|| next_rand_f32(&mut rng));
+                }
+                conv.process(&input, &mut a, [0.25, 0.75]);
+                plain.process(&input, &mut b, [0.25, 0.75]);
+                loudest = b.iter().fold(loudest, |m, v| m.max(v.abs()));
+                for (i, (x, y)) in a.iter().zip(&b).enumerate() {
+                    assert!(
+                        (x - y).abs() <= loudest * 2e-6,
+                        "{partitions} partitions, block {block}, sample {i}: {x} against {y}"
+                    );
+                }
+                if plain.silent.iter().all(|&silent| silent) {
+                    assert_eq!(a, [0.0; BLOCK_SIZE], "{partitions} partitions, block {block}");
+                    quiet += 1;
+                }
             }
             assert!(quiet > 0);
         }
@@ -738,7 +912,7 @@ mod tests {
     #[test]
     fn transient_nan_input_clears_after_num_partitions_blocks() {
         let mut rng = 0x55AA_1234_8765_4321_u64;
-        for &num_partitions in &[1usize, 2, 7] {
+        for &num_partitions in &[1usize, 2, 7, 40] {
             let ir = make_random_ir(num_partitions, 0x7777_0000 + num_partitions as u64);
             let desc = test_desc(CONVOLUTION, BLOCK_SIZE as u32, 1, &ir);
             let mut ref_conv = ReferenceConvolution::new(&ir);
