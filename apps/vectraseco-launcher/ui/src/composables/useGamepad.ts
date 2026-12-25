@@ -94,7 +94,7 @@ export function startGamepad(options: Options): () => void {
 
   function tick(now: number) {
     frame = requestAnimationFrame(tick);
-    const input = document.hasFocus() && options.active() ? read() : "";
+    const input = options.active() ? read() : "";
     const direction = ["up", "down", "left", "right"].includes(input);
     if (input === held && !(direction && now - since > REPEAT_MS)) return;
     held = input;
@@ -113,6 +113,23 @@ export function startGamepad(options: Options): () => void {
     else if (input === "rb") options.section(1);
   }
 
-  frame = requestAnimationFrame(tick);
-  return () => cancelAnimationFrame(frame);
+  // Only while the launcher has the focus: behind the game this ran at the
+  // screen's rate for the whole session, for nothing.
+  function start() {
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(tick);
+  }
+  function stop() {
+    cancelAnimationFrame(frame);
+    held = "";
+  }
+
+  window.addEventListener("focus", start);
+  window.addEventListener("blur", stop);
+  if (document.hasFocus()) start();
+  return () => {
+    window.removeEventListener("focus", start);
+    window.removeEventListener("blur", stop);
+    stop();
+  };
 }
