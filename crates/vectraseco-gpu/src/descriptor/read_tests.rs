@@ -98,3 +98,35 @@ fn contended_reader_retries_until_the_record_is_published() {
         assert_eq!(reader.join().unwrap(), last);
     });
 }
+
+/// What a bind reads of a constant entry ([`super::constants`]) is what the
+/// whole view says, for a view its record names, one the table of views
+/// keeps, and none.
+#[test]
+fn constants_read_from_the_record_are_the_views() {
+    use super::{Constants, View, constants, view, words_for, write_words};
+    #[repr(align(32))]
+    struct Slot([u32; 8]);
+    let mut slot = Slot([0; 8]);
+    let handle = &raw mut slot.0 as u64;
+    assert!(constants(0).is_none() && constants(handle).is_none());
+    for (address, size) in [
+        (0, 0),
+        (0x2_0000_1230, 16),
+        (0x7fff_ffff_ff00, 0x3fff),
+        (0x4000_0000, 64 << 10),
+        // Past what a record holds: an address of more bits, a large size
+        // on no 256 bytes.
+        (1 << 50, 256),
+        (0x4000_0000, (64 << 10) + 16),
+    ] {
+        let [i, generation] = words_for(&View::Constant(address, size));
+        write_words(handle, i, generation, Some([0; 5]));
+        assert_eq!(view(handle), Some(View::Constant(address, size)));
+        let found = match constants(handle) {
+            Some(Constants::Whole(a, s) | Constants::Other(View::Constant(a, s))) => (a, s),
+            _ => panic!("no constant view at {address:#x}"),
+        };
+        assert_eq!(found, (address, size));
+    }
+}

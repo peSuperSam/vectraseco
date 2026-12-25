@@ -752,8 +752,9 @@ fn constant_words(address: u64, size: u32) -> Option<[u32; 2]> {
     ))
 }
 
-/// The constant buffer view [`constant_words`] named.
-fn constant_of(i: u32, generation: u32) -> View {
+/// The address and size of the constant buffer view [`constant_words`]
+/// named.
+fn constant_of(i: u32, generation: u32) -> (u64, u32) {
     let payload = payload(i, generation);
     let code = (payload >> CONSTANT_ADDRESS_BITS) as u32;
     let size = if code >> 14 == 0 {
@@ -761,7 +762,7 @@ fn constant_of(i: u32, generation: u32) -> View {
     } else {
         (code & 0x3fff) << 8
     };
-    View::Constant(payload & ((1 << CONSTANT_ADDRESS_BITS) - 1), size)
+    (payload & ((1 << CONSTANT_ADDRESS_BITS) - 1), size)
 }
 
 /// Zeroes struct padding and unused union tail words in a placed view
@@ -1620,7 +1621,10 @@ fn view_at(i: u32, generation: u32) -> Option<View> {
             let (view, current) = views.list.get(i as usize)?;
             (*current == generation).then(|| view.clone())
         }
-        CONSTANT => Some(constant_of(i, generation)),
+        CONSTANT => {
+            let (address, size) = constant_of(i, generation);
+            Some(View::Constant(address, size))
+        }
         PLACED | MIP => placed_of(i, generation),
         _ => None,
     }
@@ -1663,6 +1667,33 @@ pub(crate) fn view(handle: u64) -> Option<View> {
         return None;
     }
     view_at(i, generation)
+}
+
+/// What the record at a handle names, for a reader of constants
+/// ([`constants`]).
+pub(crate) enum Constants {
+    /// A constant buffer view's address and size.
+    Whole(u64, u32),
+    Other(View),
+}
+
+/// The view recorded at `handle` as [`view`] finds it, with no [`View`]
+/// made for a constant buffer view that its record names whole: a bind
+/// reads thousands of those a frame for two words each, and to build the
+/// view and take it apart again cost more than the rest of the look-up.
+pub(crate) fn constants(handle: u64) -> Option<Constants> {
+    if handle == 0 {
+        return None;
+    }
+    let [tag, i, generation] = read_record::<3>(handle);
+    if tag != VIEW_TAG {
+        return None;
+    }
+    if generation >> KIND_SHIFT == CONSTANT {
+        let (address, size) = constant_of(i, generation);
+        return Some(Constants::Whole(address, size));
+    }
+    view_at(i, generation).map(Constants::Other)
 }
 
 /// The address in the record words `i` and `generation`, if they name a

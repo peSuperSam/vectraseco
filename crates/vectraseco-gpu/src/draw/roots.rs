@@ -719,14 +719,21 @@ impl State {
         if d.entry >= entries_in(heap, table) {
             return None;
         }
-        let view = crate::descriptor::view(table + u64::from(d.entry) * 32)?;
-        // Diagnostics: another view's record at an entry read as constants (`list_entry`).
-        #[cfg(feature = "diagnostics")]
-        drawstat::add(
-            drawstat::CONSTANTS_OTHER_RECORD,
-            u64::from(!matches!(view, View::Constant(..))),
-        );
-        let Some((address, size)) = direct_bytes(&view, d.end) else {
+        use crate::descriptor::Constants as Named;
+        let named = match crate::descriptor::constants(table + u64::from(d.entry) * 32)? {
+            Named::Whole(address, size) => Some((address, size)),
+            Named::Other(view) => {
+                // Diagnostics: another view's record at an entry read as constants
+                // (`list_entry`).
+                #[cfg(feature = "diagnostics")]
+                drawstat::add(
+                    drawstat::CONSTANTS_OTHER_RECORD,
+                    u64::from(!matches!(view, View::Constant(..))),
+                );
+                direct_bytes(&view, d.end)
+            }
+        };
+        let Some((address, size)) = named else {
             once!(
                 "table constant view: its root SRV's entry holds a view of no buffer, it reads zeros"
             );
