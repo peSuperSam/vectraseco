@@ -1088,6 +1088,25 @@ impl Shadow {
         self.watched.load(Ordering::Relaxed) == NOT_WATCHED
     }
 
+    /// Asks for the lines of memory a refresh ask reads ([`Shadow::refresh`])
+    /// ahead of it, the copy's own count among them.
+    pub(crate) fn ahead(self: &Arc<Self>) {
+        // (The counts lie before the copy.)
+        crate::ahead::line(Arc::as_ptr(self).cast::<u64>().wrapping_sub(2));
+        crate::ahead::line(&raw const self.start);
+        crate::ahead::line(&raw const self.watched);
+        crate::ahead::line(&raw const self.owned);
+        crate::ahead::line(&raw const self.uploaded);
+    }
+
+    /// Nearer the ask, with those here: the buffer object's that a use of
+    /// its copy looks at ([`Shadow::owned_use`]).
+    pub(crate) fn ahead_of_use(&self) {
+        if let Some(object) = &self.uploaded {
+            object.ahead();
+        }
+    }
+
     /// Whether this unwatched copy is due for its once-per-frame whole refresh
     /// at `frame`, atomically advancing its monotonic stamp when admitted.
     /// Reserving `0` for "never refreshed" admits frame `0` once while

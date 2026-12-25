@@ -208,6 +208,11 @@ impl Object {
         self.left.load(Relaxed) == 0
     }
 
+    /// Asks for the line [`Object::lock_open`] reads, ahead of it.
+    pub(crate) fn ahead(&self) {
+        crate::ahead::line(&raw const self.open);
+    }
+
     /// Whether a write lock on it is open now.
     pub(crate) fn lock_open(&self) -> bool {
         self.open.load(Relaxed) > 0

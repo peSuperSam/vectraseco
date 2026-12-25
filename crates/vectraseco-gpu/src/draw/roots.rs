@@ -150,17 +150,10 @@ struct Had {
 /// layout, ahead of the draw that builds its list: the title's thread wrote
 /// the table on another core, and the build waited at its records.
 fn ahead_of_build(table: u64, layout: u64) {
-    #[cfg(target_arch = "x86_64")]
-    {
-        use core::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
-        // Two records a line, about eleven a table: the processor fetches on by itself.
-        for at in [layout, table, table + 64, table + 128, table + 192] {
-            // SAFETY: a prefetch reads nothing and faults at no address.
-            unsafe { _mm_prefetch::<_MM_HINT_T0>(at as *const i8) };
-        }
+    // Two records a line, about eleven a table: the processor fetches on by itself.
+    for at in [layout, table, table + 64, table + 128, table + 192] {
+        crate::ahead::line(at as *const u8);
     }
-    #[cfg(not(target_arch = "x86_64"))]
-    let _ = (table, layout);
 }
 
 /// The root arguments the host list has, by bind point (graphics, compute)

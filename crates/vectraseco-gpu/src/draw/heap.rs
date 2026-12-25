@@ -111,14 +111,17 @@ pub(super) struct Picks<T = crate::shadow::Shadow> {
     /// refreshes each copy over the span its views cover, and working the
     /// spans out from every slot at every pass was most of the pass (some
     /// 80,000 slots for 6,400 copies, each hashed into a map made anew).
-    pub(super) spans: crate::host::FastMap<usize, Span<T>>,
+    pub(super) spans: crate::host::FastMap<usize, Span>,
     /// The slots whose view reads a copy.
     pub(super) views: u32,
-    /// Cached snapshot of `(shadow, min_from, max_to)` for every entry in
-    /// `spans`. Adding/removing a copy or moving an outer endpoint clears
-    /// the cache immediately. A pass already using the old slice owns its own reference.
-    published: Option<std::sync::Arc<[(std::sync::Arc<T>, u64, u64)]>>,
+    /// `(shadow, min_from, max_to)` of every entry of `spans`, at the place
+    /// it names ([`Span::at`]): changed in place with the entries, or in a
+    /// copy of its own while a pass still reads it.
+    pub(super) published: std::sync::Arc<Vec<Published<T>>>,
 }
+
+/// A copy a pass brings up to date, over `[from, to)`.
+pub(super) type Published<T> = (std::sync::Arc<T>, u64, u64);
 
 impl<T> Default for Picks<T> {
     fn default() -> Self {
@@ -133,7 +136,7 @@ impl<T> Default for Picks<T> {
             by_watch: Default::default(),
             spans: Default::default(),
             views: 0,
-            published: None,
+            published: Default::default(),
         }
     }
 }
@@ -141,12 +144,13 @@ impl<T> Default for Picks<T> {
 /// The views of [`Picks`]' slots that read one host copy: where they begin
 /// and end in title memory, each with the number of views there. The span
 /// they cover is from the lowest beginning to the highest end.
-pub(super) struct Span<T = crate::shadow::Shadow> {
-    pub(super) shadow: std::sync::Arc<T>,
+pub(super) struct Span {
     pub(super) from: std::collections::BTreeMap<u64, u32>,
     pub(super) to: std::collections::BTreeMap<u64, u32>,
     min_from: u64,
     max_to: u64,
+    /// Its place in [`Picks::published`], which holds the copy.
+    pub(super) at: usize,
 }
 
 /// Monotonic per-frame gate for [`State::heap_buffers`]: `0` means no pass has
@@ -212,22 +216,31 @@ impl<T> Picks<T> {
                     }
                 }
                 if span.from.is_empty() {
+                    let at = span.at;
                     self.spans.remove(&key);
-                    self.published = None;
+                    let published = std::sync::Arc::make_mut(&mut self.published);
+                    published.swap_remove(at);
+                    if let Some((moved, ..)) = published.get(at)
+                        && let Some(span) = self
+                            .spans
+                            .get_mut(&(std::sync::Arc::as_ptr(moved) as usize))
+                    {
+                        span.at = at;
+                    }
                 } else {
                     if from_removed && *from == span.min_from {
                         span.min_from = *span.from.keys().next().unwrap();
-                        self.published = None;
+                        std::sync::Arc::make_mut(&mut self.published)[span.at].1 = span.min_from;
                     }
                     if to_removed && *to == span.max_to {
                         span.max_to = *span.to.keys().next_back().unwrap();
-                        self.published = None;
+                        std::sync::Arc::make_mut(&mut self.published)[span.at].2 = span.max_to;
                     }
                 }
                 self.views -= 1;
             }
         }
-        self.by_watch.remove(was.watch, slot);
+        self.by_watch.remove(slot);
         Some(was)
     }
 
@@ -242,11 +255,11 @@ impl<T> Picks<T> {
                 *span.to.entry(*to).or_default() += 1;
                 if *from < span.min_from {
                     span.min_from = *from;
-                    self.published = None;
+                    std::sync::Arc::make_mut(&mut self.published)[span.at].1 = *from;
                 }
                 if *to > span.max_to {
                     span.max_to = *to;
-                    self.published = None;
+                    std::sync::Arc::make_mut(&mut self.published)[span.at].2 = *to;
                 }
             } else {
                 let mut from_map = std::collections::BTreeMap::new();
@@ -256,14 +269,14 @@ impl<T> Picks<T> {
                 self.spans.insert(
                     key,
                     Span {
-                        shadow: shadow.clone(),
                         from: from_map,
                         to: to_map,
                         min_from: *from,
                         max_to: *to,
+                        at: self.published.len(),
                     },
                 );
-                self.published = None;
+                std::sync::Arc::make_mut(&mut self.published).push((shadow.clone(), *from, *to));
             }
             self.views += 1;
         }
@@ -285,19 +298,10 @@ impl<T> Picks<T> {
         }
     }
 
-    /// Returns the cached snapshot of `(shadow, min_from, max_to)` for every
-    /// copy in `spans`, rebuilding only when a span was added, removed, or
-    /// changed its outer endpoints.
-    pub(super) fn published_spans(&mut self) -> std::sync::Arc<[(std::sync::Arc<T>, u64, u64)]> {
-        let snapshot = self.published.get_or_insert_with(|| {
-            let built: Vec<_> = self
-                .spans
-                .values()
-                .map(|span| (span.shadow.clone(), span.min_from, span.max_to))
-                .collect();
-            std::sync::Arc::from(built)
-        });
-        snapshot.clone()
+    /// `(shadow, min_from, max_to)` for every copy in `spans`, as they are
+    /// now.
+    pub(super) fn published_spans(&self) -> std::sync::Arc<Vec<Published<T>>> {
+        self.published.clone()
     }
 
     /// What a look at a slot no event named found changed, as an index of
@@ -336,7 +340,6 @@ pub(super) fn joined(mut ranges: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
 }
 
 /// Whether one of the ranges of [`joined`] meets `[start, end)`.
-#[cfg(any(test, feature = "diagnostics"))]
 fn meets(joined: &[(u64, u64)], (start, end): (u64, u64)) -> bool {
     // The first that ends past `start`: they are apart, so in order by
     // their ends too.
@@ -664,7 +667,14 @@ impl State {
         // last-refreshed frame stamp (`Shadow::whole_due`) so an unwatched
         // copy is refreshed at most once per strictly newer frame without
         // keeping a map of past copy IDs.
-        for (shadow, from, to) in spans.iter() {
+        for (k, (shadow, from, to)) in spans.iter().enumerate() {
+            // Thousands of copies, each on lines of its own.
+            if let Some((next, ..)) = spans.get(k + 16) {
+                next.ahead();
+            }
+            if let Some((next, ..)) = spans.get(k + 8) {
+                next.ahead_of_use();
+            }
             if shadow.unwatched() && !shadow.whole_due(frame) {
                 continue;
             }

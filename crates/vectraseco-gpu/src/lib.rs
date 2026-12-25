@@ -17,6 +17,7 @@
 
 #[cfg(feature = "aftermath")]
 mod aftermath;
+mod ahead;
 mod allocators;
 pub mod antilag;
 mod askwhy;

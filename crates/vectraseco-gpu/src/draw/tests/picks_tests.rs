@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::super::{Picked, Picks, admit_heap_pass_frame};
 
-fn snap_sorted(picks: &mut Picks<u32>) -> Vec<(u32, u64, u64)> {
+fn snap_sorted(picks: &Picks<u32>) -> Vec<(u32, u64, u64)> {
     let mut out: Vec<(u32, u64, u64)> = picks
         .published_spans()
         .iter()
@@ -61,8 +61,8 @@ fn picks_cached_spans_skip_rebuild_on_unchanged_and_interior_updates() {
     );
 
     let first = picks.published_spans();
-    assert_eq!(snap_sorted(&mut picks), expected_from_slots(&picks));
-    assert_eq!(snap_sorted(&mut picks), vec![(1, 100, 500), (2, 0, 64)]);
+    assert_eq!(snap_sorted(&picks), expected_from_slots(&picks));
+    assert_eq!(snap_sorted(&picks), vec![(1, 100, 500), (2, 0, 64)]);
 
     // Identical update is a complete no-op and keeps the exact same Arc.
     picks.update(
@@ -88,7 +88,7 @@ fn picks_cached_spans_skip_rebuild_on_unchanged_and_interior_updates() {
     );
     let third = picks.published_spans();
     assert!(Arc::ptr_eq(&first, &third));
-    assert_eq!(snap_sorted(&mut picks), expected_from_slots(&picks));
+    assert_eq!(snap_sorted(&picks), expected_from_slots(&picks));
 
     // Expanding the outer bound invalidates and updates the snapshot.
     picks.update(
@@ -101,23 +101,23 @@ fn picks_cached_spans_skip_rebuild_on_unchanged_and_interior_updates() {
     );
     let fourth = picks.published_spans();
     assert!(!Arc::ptr_eq(&first, &fourth));
-    assert_eq!(snap_sorted(&mut picks), expected_from_slots(&picks));
-    assert_eq!(snap_sorted(&mut picks), vec![(1, 50, 600), (2, 0, 64)]);
+    assert_eq!(snap_sorted(&picks), expected_from_slots(&picks));
+    assert_eq!(snap_sorted(&picks), vec![(1, 50, 600), (2, 0, 64)]);
 
     // Removing the outer-bound slot shrinks the span back to slot 0's [100, 500).
     picks.update(1, None);
-    assert_eq!(snap_sorted(&mut picks), expected_from_slots(&picks));
-    assert_eq!(snap_sorted(&mut picks), vec![(1, 100, 500), (2, 0, 64)]);
+    assert_eq!(snap_sorted(&picks), expected_from_slots(&picks));
+    assert_eq!(snap_sorted(&picks), vec![(1, 100, 500), (2, 0, 64)]);
 
     // Removing the last slot of copy `b` removes `b` from the snapshot.
     picks.update(2, None);
-    assert_eq!(snap_sorted(&mut picks), expected_from_slots(&picks));
-    assert_eq!(snap_sorted(&mut picks), vec![(1, 100, 500)]);
+    assert_eq!(snap_sorted(&picks), expected_from_slots(&picks));
+    assert_eq!(snap_sorted(&picks), vec![(1, 100, 500)]);
     assert_eq!(picks.views, 1);
 
     // Removing the last remaining slot yields an empty snapshot.
     picks.update(0, None);
-    assert_eq!(snap_sorted(&mut picks), Vec::<(u32, u64, u64)>::new());
+    assert_eq!(snap_sorted(&picks), Vec::<(u32, u64, u64)>::new());
     assert_eq!(picks.views, 0);
     assert!(picks.by_entry.is_empty());
     assert!(picks.by_watch.is_empty());
@@ -157,7 +157,11 @@ fn picks_cached_spans_match_recomputation_across_churn() {
             })
         };
         picks.update(slot, now);
-        assert_eq!(snap_sorted(&mut picks), expected_from_slots(&picks));
+        assert_eq!(snap_sorted(&picks), expected_from_slots(&picks));
+        assert_eq!(picks.spans.len(), picks.published.len());
+        for (key, span) in &picks.spans {
+            assert_eq!(Arc::as_ptr(&picks.published[span.at].0) as usize, *key);
+        }
     }
 }
 
@@ -343,7 +347,7 @@ fn bench_published_spans_vs_rebuild() {
             .values()
             .filter_map(|span| {
                 Some((
-                    span.shadow.clone(),
+                    picks.published[span.at].0.clone(),
                     *span.from.keys().next()?,
                     *span.to.keys().next_back()?,
                 ))
