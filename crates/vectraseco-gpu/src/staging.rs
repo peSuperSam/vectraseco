@@ -104,6 +104,9 @@ pub(crate) struct Staging {
     current: Option<usize>,
     /// The name its arenas are given on the host.
     name: &'static str,
+    /// Whether its arenas go in the card's memory on AMD's Windows driver
+    /// too ([`allocate_staging`]).
+    card: bool,
     /// Told of every upload buffer made: whether an arena, and its bytes.
     made: fn(bool, u64),
 }
@@ -115,12 +118,14 @@ unsafe impl Send for Staging {}
 
 impl Staging {
     /// No arenas yet. `name`: what its arenas are called on the host;
-    /// `made`: told of each upload buffer made (whether an arena, bytes).
-    pub(crate) const fn new(name: &'static str, made: fn(bool, u64)) -> Staging {
+    /// `card`: whether they go in the card's memory on AMD's Windows driver
+    /// too; `made`: told of each upload buffer made (whether an arena, bytes).
+    pub(crate) const fn new(name: &'static str, card: bool, made: fn(bool, u64)) -> Staging {
         Staging {
             arenas: Vec::new(),
             current: None,
             name,
+            card,
             made,
         }
     }
@@ -130,11 +135,12 @@ impl Staging {
     /// memory not yet made, what is wanted, which the caller makes with its
     /// lock let go and cuts from with [`Staging::cut_with`].
     pub(crate) fn cut(&mut self, len: u64) -> Result<Piece, Want> {
-        let (name, made) = (self.name, self.made);
+        let (name, card, made) = (self.name, self.card, self.made);
         let want = |own| Want {
             len,
             own,
             name,
+            card,
             made,
         };
         if len > ARENA_PIECE_MOST {
@@ -274,12 +280,13 @@ pub(crate) struct Want {
     len: u64,
     own: bool,
     name: &'static str,
+    card: bool,
     made: fn(bool, u64),
 }
 
 /// Allocates CPU-written, GPU-read staging memory.
 ///
-/// Under Wine/Proton (`on_wine == true`) while local card memory stays within
+/// Under Wine/Proton (`prefer_card == true`) while local card memory stays within
 /// the placeable budget (`within_budget() == true`, i.e. `cardmem::may_place`,
 /// `<= 80%` of the active local VRAM budget), prefers a card-mapped buffer
 /// (`D3D12_HEAP_TYPE_GPU_UPLOAD` / ReBAR, matching `host::scratch_buffer` and
@@ -293,16 +300,21 @@ pub(crate) struct Want {
 /// guard keeps VRAM-constrained (e.g. 8 GiB) adapters on host `UPLOAD` memory
 /// once local usage nears budget.
 ///
-/// On native Windows (`on_wine == false`), keeps the existing `UPLOAD` path
-/// unchanged until native Windows ReBAR / 8 GiB VRAM behavior is separately
-/// verified.
+/// On native Windows, AMD's driver leaves `UPLOAD` memory in the PC's, and
+/// the card reads every upload over the bus: measured 2026-12-25, a 480x272
+/// copy of 8-byte texels on a busy card took 186 us from there and 2 us from
+/// card memory the CPU maps. There the arenas of a user that asks for it
+/// ([`Staging::new`]'s `card`) go in the card's memory, under the same budget.
+/// Buffers of their own do not: they are made for one upload each, and the
+/// making costs more than the reading. Other cards on Windows
+/// (`prefer_card == false`) keep the `UPLOAD` path, not measured there.
 fn allocate_staging<T>(
-    on_wine: bool,
+    prefer_card: bool,
     within_budget: impl FnOnce() -> bool,
     try_card: impl FnOnce() -> Option<T>,
     try_upload: impl FnOnce() -> Option<T>,
 ) -> Option<T> {
-    if on_wine && within_budget() {
+    if prefer_card && within_budget() {
         try_card().or_else(try_upload)
     } else {
         try_upload()
@@ -316,7 +328,7 @@ impl Want {
         let host = host()?;
         let bytes = if self.own { self.len } else { ARENA };
         let (buffer, data) = allocate_staging(
-            crate::host::on_wine(),
+            crate::host::on_wine() || (self.card && !self.own && host.is_amd()),
             || crate::cardmem::may_place(bytes),
             || host.card_mapped_buffer(crate::hostmem::Pool::Upload, bytes),
             || host.upload_buffer(crate::hostmem::Pool::Upload, bytes),
@@ -448,12 +460,13 @@ mod tests {
     #[test]
     #[ignore = "requires D3D12 upload buffers"]
     fn trimming_a_spare_preserves_the_indices_of_queued_uploads() {
-        let mut staging = Staging::new("test upload", |_, _| {});
+        let mut staging = Staging::new("test upload", false, |_, _| {});
         let make = || {
             Want {
                 len: ARENA_PIECE_MOST,
                 own: false,
                 name: "test upload",
+                card: false,
                 made: |_, _| {},
             }
             .make()
@@ -479,5 +492,29 @@ mod tests {
         let _ = staging.cut_with(ARENA_PIECE_MOST, make()).ok().unwrap();
         assert_eq!(staging.arenas.len(), 2);
         assert_eq!(staging.arenas[1].as_ref().unwrap().usage.sent_in, 9);
+    }
+
+    #[test]
+    #[ignore = "requires D3D12 upload buffers"]
+    fn arenas_go_on_the_card_on_amd_for_a_user_that_asks_and_own_buffers_do_not() {
+        use windows::Win32::Graphics::Direct3D12::{
+            D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_GPU_UPLOAD,
+        };
+        if crate::host::on_wine() || !host().unwrap().is_amd() {
+            return;
+        }
+        for (card, len, on_card) in [
+            (true, 4096, true),
+            (false, 4096, false),
+            (true, ARENA_PIECE_MOST + 1, false),
+        ] {
+            let mut staging = Staging::new("test upload", card, |_, _| {});
+            let made = staging.cut(len).err().unwrap().make().unwrap();
+            let piece = staging.cut_with(len, made).ok().unwrap();
+            let mut heap = D3D12_HEAP_PROPERTIES::default();
+            // SAFETY: a live buffer in a heap of its own or of ours.
+            unsafe { piece.buffer.GetHeapProperties(Some(&mut heap), None) }.unwrap();
+            assert_eq!(heap.Type == D3D12_HEAP_TYPE_GPU_UPLOAD, on_card);
+        }
     }
 }

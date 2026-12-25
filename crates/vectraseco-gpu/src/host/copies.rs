@@ -1582,7 +1582,7 @@ impl Host {
     /// copies every upload in event order, and takes it back.
     pub(super) fn object_send(&self, number: u64) {
         let _zone = vectraseco_tracy::zone!("object_send");
-        let uploads = crate::texevents::take_objects();
+        let uploads = crate::texevents::take_objects(number);
         if uploads.is_empty() {
             return;
         }
@@ -1654,8 +1654,12 @@ impl Host {
         keep_small(number, (lease, list), Vec::new());
         self.card_sent(crate::queues::GRAPHICS);
         // Until this submission has finished (it is counted started).
+        // An arena stays with its [`crate::staging::Staging`], which waits
+        // for it itself.
         for u in uploads {
-            retire(u.buffer);
+            if u.arena.is_none() {
+                retire(u.buffer);
+            }
             retire(u.host);
         }
     }

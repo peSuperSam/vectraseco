@@ -113,7 +113,7 @@ mod objects;
 use objects::*;
 pub(crate) use objects::{
     Drained, ObjectUpload, object_created, object_made, object_mapped, object_released,
-    object_told, object_unmapped, take, take_objects,
+    object_told, object_unmapped, take, take_objects, trim_uploads,
 };
 pub use objects::{VideoSkip, unlocking, video_skipped, video_written};
 #[cfg(feature = "diagnostics")]

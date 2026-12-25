@@ -33,10 +33,119 @@ pub(crate) struct ObjectUpload {
     /// The upload memory, and per subresource the footprint of its bytes
     /// in it.
     pub(crate) buffer: ID3D12Resource,
+    /// The arena of [`STAGING`] it was cut from; none for a buffer of its
+    /// own, which the caller of [`take_objects`] retires.
+    pub(crate) arena: Option<usize>,
     pub(crate) copies: Vec<(u32, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)>,
 }
 // SAFETY: D3D12 resources are free-threaded.
 unsafe impl Send for ObjectUpload {}
+
+/// The upload memory of texture objects' uploads, apart from the streamed
+/// textures' ([`upload_then`]): it is used again frame after frame, and on
+/// AMD's Windows driver it is in the card's memory (`crate::staging`), since
+/// these copies run on the graphics queue ahead of the lists and the whole
+/// card waits for them. A piece is written with the lock let go: until its
+/// submission takes it ([`take_objects`]) nothing else is cut there.
+static STAGING: Mutex<crate::staging::Staging> = Mutex::new(crate::staging::Staging::new(
+    "upload memory of texture objects",
+    true,
+    |_, _| {},
+));
+
+fn staging() -> std::sync::MutexGuard<'static, crate::staging::Staging> {
+    STAGING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Upload memory for `len` bytes of a texture object, beginning on
+/// [`PLACEMENT`]; `None` if the host made none. The last row of `len` stops
+/// at its texels, and the detiling's view of the piece at the row's pitch
+/// (on 256 bytes): the piece holds that too.
+pub(super) fn object_piece(len: u64) -> Option<crate::staging::Piece> {
+    let len = len.next_multiple_of(PLACEMENT);
+    let mut made = None;
+    loop {
+        // (A piece begins on 16 bytes: room to move up to the placement.)
+        let cut = staging().cut_from(len + PLACEMENT, &mut made);
+        match cut {
+            Ok(piece) => return Some(placed(piece)),
+            // Made with the lock let go: a submission waits for it.
+            Err(want) => made = Some(want.make()?),
+        }
+    }
+}
+
+/// `piece` from its first byte on [`PLACEMENT`].
+fn placed(mut piece: crate::staging::Piece) -> crate::staging::Piece {
+    let skip = piece.offset.next_multiple_of(PLACEMENT) - piece.offset;
+    piece.offset += skip;
+    // SAFETY: less than `PLACEMENT` bytes on, which the piece was cut longer by.
+    piece.data = unsafe { piece.data.add(skip as usize) };
+    piece
+}
+
+/// Whether a texture's rows are put together beside, then copied to the
+/// upload memory in one go: a tiled one of elements up to 4 bytes comes out
+/// a few bytes at a time, and writing those to write-combined memory costs
+/// more than the copy (measured 2026-12-25, 1920x1080 of 1 byte: 0.8 to 1.2
+/// ms straight to the card's memory, 0.25 to 0.3 this way; wider elements
+/// and linear textures are quicker straight).
+pub(super) fn beside(
+    swizzle: vectraseco_formats::texture::Swizzle,
+    element_bytes: u32,
+    total: u64,
+) -> bool {
+    swizzle != vectraseco_formats::texture::Swizzle::LINEAR
+        && element_bytes <= 4
+        && total <= BESIDE_MOST
+}
+
+/// The largest texture put together beside: each thread keeps the memory.
+const BESIDE_MOST: u64 = 4 << 20;
+
+/// [`crate::texture::detile_into`] for a texture object's upload of `total`
+/// bytes at `data`, by way of [`beside`].
+pub(super) fn detile_piece(
+    layout: &vectraseco_formats::texture::Layout,
+    tiled: &[u8],
+    data: *mut u8,
+    parts: &[crate::texture::Part],
+    total: u64,
+) -> bool {
+    thread_local! {
+        static ROWS: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    if !beside(layout.desc.swizzle, layout.desc.element_bytes, total) {
+        return crate::texture::detile_into(layout, tiled, data, parts);
+    }
+    ROWS.with_borrow_mut(|rows| {
+        let total = total as usize;
+        // (Whole rows, as [`object_piece`].)
+        let whole = total.next_multiple_of(PLACEMENT as usize);
+        if rows.len() < whole {
+            rows.resize(whole, 0);
+        }
+        let done = crate::texture::detile_into(layout, tiled, rows.as_mut_ptr(), parts);
+        if done {
+            // SAFETY: the piece holds `total` bytes, and so do the rows.
+            unsafe { std::ptr::copy_nonoverlapping(rows.as_ptr(), data, total) };
+        }
+        done
+    })
+}
+
+pub(crate) fn trim_uploads(finished: u64, now: u64) {
+    let released = match STAGING.try_lock() {
+        Ok(mut staging) => staging.trim(finished, now),
+        Err(_) => return,
+    };
+    if !released.is_empty() {
+        tracing::debug!(
+            arenas = released.len(),
+            "texture objects: released idle upload arenas"
+        );
+    }
+}
 
 /// What last filled the host copies of the textures at an address.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -691,7 +800,13 @@ fn feed_made(
         for (resource, kind, host, layout, f, _) in jobs {
             // A host copy fed already that misses an event keeps the last
             // one's contents: counted apart.
-            let Some((buffer, offset, data)) = upload_then(f.total, |_| true, |_, cut| cut) else {
+            let Some(crate::staging::Piece {
+                buffer,
+                offset,
+                data,
+                arena,
+            }) = object_piece(f.total)
+            else {
                 add(
                     if host.fed() {
                         EVENT_LOST
@@ -702,9 +817,11 @@ fn feed_made(
                 );
                 continue;
             };
-            if !crate::texture::detile_into(&layout, &tiled[..layout.size as usize], data, &f.parts)
-            {
+            let tiled = &tiled[..layout.size as usize];
+            if !detile_piece(&layout, tiled, data, &f.parts, f.total) {
                 add(NOT_DETILED, 1);
+                // No submission will take it.
+                staging().taken(arena, 0);
                 if host.fed() {
                     add(EVENT_LOST, 1);
                 }
@@ -728,6 +845,7 @@ fn feed_made(
                 q.objects.push(ObjectUpload {
                     host: host.clone(),
                     buffer,
+                    arena,
                     copies,
                 })
             });
@@ -981,9 +1099,16 @@ fn fed_check(resource: crate::object::This) {
 /// The uploads into title texture objects' host copies that wait (`Host::
 /// object_send`, ahead of the submission's lists: their copy takes each
 /// texture from the layouts the lists submitted so far left it in and
-/// back).
-pub(crate) fn take_objects() -> Vec<ObjectUpload> {
-    with_queue(|q| std::mem::take(&mut q.objects))
+/// back). Their arenas are used again once submission `number` has finished.
+pub(crate) fn take_objects(number: u64) -> Vec<ObjectUpload> {
+    let uploads = with_queue(|q| std::mem::take(&mut q.objects));
+    if !uploads.is_empty() {
+        let mut staging = staging();
+        for u in &uploads {
+            staging.taken(u.arena, number);
+        }
+    }
+    uploads
 }
 
 /// An upload a drain records.
