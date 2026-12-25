@@ -526,6 +526,9 @@ struct Scratch {
     words: Vec<u32>,
     starts: Vec<Placed>,
     selected: Vec<u32>,
+    /// The entries a table names by their bytes' place that the stage's
+    /// program takes as a slot ([`State::stage_lists`]).
+    viewed: Vec<(u32, ResourceType)>,
 }
 
 impl Scratch {
@@ -540,6 +543,7 @@ impl Scratch {
             words,
             starts,
             selected,
+            viewed,
         } = self;
         values.reuse();
         made.reuse();
@@ -549,6 +553,7 @@ impl Scratch {
         words.reuse();
         starts.reuse();
         selected.reuse();
+        viewed.reuse();
     }
 }
 
@@ -2892,6 +2897,8 @@ impl State {
             } else {
                 half_twins(heap, &self.live, table, &table_plan.half_dwords)
             };
+            let mut viewed = std::mem::take(&mut self.scratch.viewed);
+            viewed.clear();
             let built = self.built_ref(compute, at);
             let len = built.words.len();
             let (b_chunk, b_offset) = (built.chunk, built.offset);
@@ -2905,26 +2912,27 @@ impl State {
             } else {
                 &[]
             };
-            let viewed: Vec<(u32, ResourceType)> = bytes
-                .iter()
-                .filter(|&&k| {
-                    let slot = table_plan
-                        .slot_bits
-                        .get(k as usize / 64)
-                        .is_some_and(|w| w & 1 << (k % 64) != 0);
-                    (table_plan.every_slot || slot) && reads.has(u32::from(k))
-                })
-                .filter_map(|&k| {
-                    Some((
-                        u32::from(k),
-                        entry_kind(
-                            *built
-                                .entries
-                                .get(usize::from(*built.at.get(k as usize)?).checked_sub(1)?)?,
-                        ),
-                    ))
-                })
-                .collect();
+            viewed.extend(
+                bytes
+                    .iter()
+                    .filter(|&&k| {
+                        let slot = table_plan
+                            .slot_bits
+                            .get(k as usize / 64)
+                            .is_some_and(|w| w & 1 << (k % 64) != 0);
+                        (table_plan.every_slot || slot) && reads.has(u32::from(k))
+                    })
+                    .filter_map(|&k| {
+                        Some((
+                            u32::from(k),
+                            entry_kind(
+                                *built
+                                    .entries
+                                    .get(usize::from(*built.at.get(k as usize)?).checked_sub(1)?)?,
+                            ),
+                        ))
+                    }),
+            );
             let strip_shifts = t.replaced && has_packed_shift(&built.words);
             if !strip_shifts && twins.is_empty() && viewed.is_empty() && reach as usize <= len {
                 starts.push(Placed {
@@ -2977,7 +2985,7 @@ impl State {
                     crate::tablefill::add(crate::tablefill::N::ByteViewsEvery, viewed.len() as u64);
                 }
                 let cache_own = !viewed.is_empty();
-                for (k, kind) in viewed {
+                for &(k, kind) in &viewed {
                     let word =
                         self.view_entry(list, host, heap_key, table + u64::from(k) * 32, kind)?;
                     if let Some(w) = words.get_mut(start + k as usize) {
@@ -3004,6 +3012,7 @@ impl State {
                     last_own_cache_key = Some((b_chunk, b_offset, table_plan_ptr));
                 }
             }
+            self.scratch.viewed = viewed;
             // Diagnostics: the constant views in the heap view this stage
             // reads past their size (`crate::constcheck::read_past`).
             #[cfg(feature = "diagnostics")]

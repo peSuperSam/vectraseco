@@ -173,10 +173,11 @@ unsafe fn com_release(ptr: This) {
     release(ptr);
 }
 
-fn release_refs(refs: Vec<usize>) {
-    for ptr in refs {
+/// Lets go of the objects in `refs`, and leaves it empty.
+fn release_refs(refs: &mut Vec<u64>) {
+    for ptr in refs.drain(..) {
         // SAFETY: every entry came from `Front::retain`, which called `com_add_ref`.
-        unsafe { com_release(ptr as This) };
+        unsafe { com_release(ptr as usize as This) };
     }
 }
 
@@ -189,15 +190,24 @@ pub(super) struct Front {
     /// COM objects (`Pipeline`, `Resource`, `Heap`, `Signature`, ...) referenced
     /// by `words` that have been `AddRef`d on the title thread and will move
     /// into [`Recording`]'s `inner.refs` at [`Self::hand_over`].
-    refs: Vec<usize>,
-    /// Last object retained for this recording (avoids redundant atomics on
-    /// repeated binds of the same PSO/heap).
-    last_ref: usize,
+    refs: Vec<u64>,
+    /// Objects retained for this recording, each at a place its address
+    /// gives until another takes it: one bound again and again is held once
+    /// (an atomic of the title's object, a word in `refs`, and the same to
+    /// let go), not at every call.
+    recent: [usize; RECENT],
     closed: bool,
     submitted: bool,
     /// Blocks [`allocate_upload`] handed out while nothing was recorded (the
     /// list closed): kept until the next reset, as without the deferral.
     unrecorded: Vec<Vec<u8>>,
+}
+
+/// The places of [`Front::recent`].
+const RECENT: usize = 32;
+
+fn recent_place(addr: usize) -> usize {
+    (addr >> 4 ^ addr >> 9 ^ addr >> 14) % RECENT
 }
 
 impl Drop for Front {
@@ -216,13 +226,14 @@ impl Front {
             return;
         }
         let addr = ptr as usize;
-        if addr == self.last_ref {
+        let recent = &mut self.recent[recent_place(addr)];
+        if addr == *recent {
             return;
         }
         // SAFETY: title is actively passing this COM pointer into a list call.
         unsafe { com_add_ref(ptr) };
-        self.refs.push(addr);
-        self.last_ref = addr;
+        *recent = addr;
+        self.refs.push(addr as u64);
     }
 
     /// Lets go of the recording there is: one never submitted is not run
@@ -242,11 +253,8 @@ impl Front {
             }
         }
         self.words.clear();
-        self.last_ref = 0;
-        let refs = std::mem::take(&mut self.refs);
-        if !refs.is_empty() {
-            release_refs(refs);
-        }
+        self.recent = [0; RECENT];
+        release_refs(&mut self.refs);
     }
 
     /// Begins a recording, with `pipeline` bound.
@@ -274,13 +282,25 @@ impl Front {
     }
 
     /// [`Self::put`] of some words and then the bytes of some things.
+    #[inline]
     fn put_with(&mut self, op: u64, args: &[u64], blobs: &[&[u8]]) {
+        self.put_each(op, args.iter().copied(), blobs.iter().copied());
+    }
+
+    /// [`Self::put_with`] of words and things as they come, gathered nowhere
+    /// before.
+    fn put_each<'a>(
+        &mut self,
+        op: u64,
+        args: impl Iterator<Item = u64>,
+        blobs: impl Iterator<Item = &'a [u8]>,
+    ) {
         if self.closed || self.recording.is_none() {
             return;
         }
         let at = self.words.len();
         self.words.push(0);
-        self.words.extend_from_slice(args);
+        self.words.extend(args);
         for blob in blobs {
             let from = self.words.len();
             self.words.resize(from + blob.len().div_ceil(8), 0);
@@ -309,14 +329,12 @@ impl Front {
         }
         let fresh = take_word_buf();
         let words = std::mem::replace(&mut self.words, fresh);
-        let refs = std::mem::take(&mut self.refs);
         let schedule = {
             let mut inner = held(&recording.inner);
             inner.chunks.push(words);
             inner.advance(&recording.handed);
-            if !refs.is_empty() {
-                inner.refs.extend(refs);
-            }
+            // (This list keeps its own for the next chunk's.)
+            inner.refs.append(&mut self.refs);
             let newly_scheduled = !std::mem::replace(&mut inner.scheduled, true);
             if newly_scheduled && let Some(t) = &mut inner.trace {
                 t.queued = Some(std::time::Instant::now());
@@ -433,6 +451,23 @@ fn take_word_buf() -> Vec<u64> {
         });
     }
     first
+}
+
+/// [`give_back`] of one buffer, emptied.
+fn give_back_one(mut s: Vec<u64>) {
+    if s.capacity() == 0 {
+        return;
+    }
+    s.clear();
+    let _ = TLS_WORDS.try_with(|c| {
+        let mut local = c.borrow_mut();
+        if local.len() < TLS_WORDS_MAX && s.capacity() <= 16 * CHUNK {
+            local.push(std::mem::take(&mut s));
+        }
+    });
+    if s.capacity() != 0 {
+        held(&WORDS).keep(&mut s);
+    }
 }
 
 fn give_back(streams: Vec<Vec<u64>>) {
@@ -600,7 +635,8 @@ struct Inner {
     finished: usize,
     /// COM objects (`This`) pinned via `AddRef` for the duration of this
     /// recording; released after `CLOSE` finishes translating or on `Drop`.
-    refs: Vec<usize>,
+    /// A buffer of [`WORDS`].
+    refs: Vec<u64>,
     /// It is among [`READY`] or being translated.
     scheduled: bool,
     /// The list of ours (0: none yet).
@@ -670,6 +706,9 @@ impl Recording {
             kind,
             inner: Mutex::new(Inner {
                 trace: (trace_us() != 0).then(Box::<RecordingTrace>::default),
+                // (One request each, not one at every doubling.)
+                chunks: Vec::with_capacity(16),
+                refs: take_word_buf(),
                 ..Inner::default()
             }),
             done: AtomicBool::new(false),
@@ -801,7 +840,7 @@ impl Recording {
                         inner.closed = true;
                         let kept = inner.take_finished();
                         let next_chunk = inner.next_chunk();
-                        let refs = if next_chunk.is_none() {
+                        let mut refs = if next_chunk.is_none() {
                             inner.scheduled = false;
                             std::mem::take(&mut inner.refs)
                         } else {
@@ -815,9 +854,8 @@ impl Recording {
                             self.moved.notify_all();
                         }
                         give_back(kept);
-                        if !refs.is_empty() {
-                            release_refs(refs);
-                        }
+                        release_refs(&mut refs);
+                        give_back_one(refs);
                         (next_chunk?, false)
                     } else {
                         completed += 1;
@@ -907,10 +945,9 @@ impl Drop for Recording {
         }
         // A partial recording can still refer to its words while close flushes it.
         give_back(inner.take_all());
-        let refs = std::mem::take(&mut inner.refs);
-        if !refs.is_empty() {
-            release_refs(refs);
-        }
+        let mut refs = std::mem::take(&mut inner.refs);
+        release_refs(&mut refs);
+        give_back_one(refs);
     }
 }
 
@@ -1701,12 +1738,12 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
     // SAFETY: as above.
     let gs = unsafe { std::slice::from_raw_parts(groups.cast::<Group>(), count as usize) };
     let f = front(this);
-    let mut heads: Vec<u64> = Vec::with_capacity(gs.len());
-    let mut blobs: Vec<&[u8]> = Vec::with_capacity(gs.len());
-    for g in gs {
-        heads.push(u64::from(g.kind) | u64::from(g.count) << 32);
+    let records = |g: &Group| {
         let size = group_record_size(g.kind).unwrap_or(0);
-        let bytes = bytes_of(g.records, size * g.count as usize);
+        (size, bytes_of(g.records, size * g.count as usize))
+    };
+    for g in gs {
+        let (size, bytes) = records(g);
         // Retain every `ID3D12Resource*` referenced by texture (offset 24, stride 64)
         // or buffer (offset 16, stride 40) barrier records.
         let res_off = match g.kind {
@@ -1723,11 +1760,15 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
                 f.retain(raw as This);
             }
         }
-        blobs.push(bytes);
     }
-    let mut args = vec![u64::from(count), 1];
-    args.extend_from_slice(&heads);
-    f.put_with(BARRIER_GROUPS, &args, &blobs);
+    let heads = gs
+        .iter()
+        .map(|g| u64::from(g.kind) | u64::from(g.count) << 32);
+    f.put_each(
+        BARRIER_GROUPS,
+        [u64::from(count), 1].into_iter().chain(heads),
+        gs.iter().map(|g| records(g).1),
+    );
 }
 
 extern "system" fn viewports(this: This, count: u32, items: *const D3D12_VIEWPORT) {
@@ -2055,17 +2096,30 @@ fn translate(list: This, stream: &[u64], abandoned: &AtomicBool) -> (u64, bool) 
                     super::barrier_groups(list, n as u32, std::ptr::null());
                     continue;
                 }
-                let mut groups: Vec<Group> = Vec::with_capacity(n);
+                // (A call has a few; room is asked for only by one with more.)
+                const FEW: usize = 8;
+                let none = Group {
+                    kind: 0,
+                    count: 0,
+                    records: std::ptr::null(),
+                };
+                let (mut few, mut many) = ([none; FEW], Vec::new());
+                let groups = if n <= FEW {
+                    &mut few[..n]
+                } else {
+                    many.resize(n, none);
+                    &mut many[..]
+                };
                 let mut from = 2 + n;
-                for k in 0..n {
+                for (k, group) in groups.iter_mut().enumerate() {
                     let head = w[2 + k];
                     let (kind, count) = (head as u32, (head >> 32) as u32);
                     let bytes = group_record_size(kind).unwrap_or(0) * count as usize;
-                    groups.push(Group {
+                    *group = Group {
                         kind,
                         count,
                         records: at(w, from, bytes),
-                    });
+                    };
                     from += bytes.div_ceil(8);
                 }
                 super::barrier_groups(list, n as u32, groups.as_ptr().cast());
@@ -2850,14 +2904,18 @@ mod upload_tests {
             Table(f)
         };
 
-        let dropped = AtomicBool::new(false);
-        let dummy = Box::into_raw(Box::new(Dummy {
-            object: Object::new(&DUMMY_TABLE),
-            dropped: &dropped,
-        }))
-        .cast_const()
-        .cast::<Object>();
+        let (dropped, other_dropped) = (AtomicBool::new(false), AtomicBool::new(false));
+        let made = |dropped| {
+            Box::into_raw(Box::new(Dummy {
+                object: Object::new(&DUMMY_TABLE),
+                dropped,
+            }))
+            .cast_const()
+            .cast::<Object>()
+        };
+        let (dummy, other) = (made(&dropped), made(&other_dropped));
         object::add_ref(dummy); // title's initial ref = 1
+        object::add_ref(other);
 
         let mut list = closed_list();
         let this: This = (&raw mut *list).cast_const().cast();
@@ -2870,9 +2928,18 @@ mod upload_tests {
         // Repeated consecutive bind is deduplicated (still 1 retained ref).
         super::set_pipeline(this, dummy);
         assert_eq!(list.thin.refs.len(), 1);
+        // Nor is one bound in turn with another held anew at every bind,
+        // unless they share a place.
+        let shared = super::recent_place(dummy as usize) == super::recent_place(other as usize);
+        for _ in 0..5 {
+            super::set_pipeline(this, other);
+            super::set_pipeline(this, dummy);
+        }
+        assert_eq!(list.thin.refs.len(), if shared { 11 } else { 2 });
 
         // Simulate title releasing its own reference while the deferred recording is still live!
-        assert_eq!(dummy_release(dummy), 1);
+        assert_ne!(dummy_release(dummy), 0);
+        assert_ne!(dummy_release(other), 0);
         assert!(
             !dropped.load(Ordering::SeqCst),
             "recording must keep COM object alive"
@@ -2881,7 +2948,7 @@ mod upload_tests {
         // Leaving/dropping the recording must release the pinned ref and free `Dummy`.
         list.thin.leave();
         assert!(
-            dropped.load(Ordering::SeqCst),
+            dropped.load(Ordering::SeqCst) && other_dropped.load(Ordering::SeqCst),
             "pinned COM object must be released when recording ends"
         );
     }

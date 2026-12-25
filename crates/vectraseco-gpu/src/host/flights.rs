@@ -1819,7 +1819,7 @@ pub(super) fn say_blocked_copy(
         .unwrap_or_else(|e| e.into_inner())
         .iter()
         .take(4)
-        .cloned()
+        .map(str::to_owned)
         .collect();
     tracing::debug!(
         dst = format_args!("{dst:#x}"),

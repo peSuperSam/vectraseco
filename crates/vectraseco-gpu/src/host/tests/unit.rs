@@ -1,5 +1,21 @@
 use super::super::*;
 
+#[test]
+fn a_lists_names_are_reported_each_once_and_in_order() {
+    let mut names = Names::default();
+    for name in ["ps b", "", "cs a", "ps b"] {
+        names.push(name);
+    }
+    assert_eq!(
+        names.iter().collect::<Vec<_>>(),
+        ["ps b", "", "cs a", "ps b"]
+    );
+    assert_eq!(format!("{names:?}"), r#"{"", "cs a", "ps b"}"#);
+    names.reuse();
+    names.push("vs c");
+    assert_eq!(format!("{names:?}"), r#"{"vs c"}"#);
+}
+
 #[cfg(test)]
 mod oversized_generation_tests {
     use super::{downscaled, oversized_generation_warning};

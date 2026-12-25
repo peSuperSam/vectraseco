@@ -358,7 +358,7 @@ impl HostList {
         self.pipelines
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .clear();
+            .reuse();
         self.card_reads
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1136,11 +1136,20 @@ impl HostList {
                 .is_empty()
     }
 
-    /// Notes a pipeline the list binds.
+    /// Notes a pipeline the list binds for the first time
+    /// ([`Self::keep_pipeline`]).
     pub(crate) fn used_pipeline(&self, name: &str) {
+        self.pipelines
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(name);
+    }
+
+    /// Notes work of the layer's own on the list, by a name in brackets.
+    pub(crate) fn used_layer(&self, name: &str) {
         let mut pipelines = self.pipelines.lock().unwrap_or_else(|e| e.into_inner());
-        if !pipelines.contains(name) {
-            pipelines.insert(name.to_owned());
+        if !pipelines.iter().any(|noted| noted == name) {
+            pipelines.push(name);
         }
     }
 

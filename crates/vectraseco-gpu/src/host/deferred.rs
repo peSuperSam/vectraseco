@@ -287,6 +287,61 @@ impl<K, S: Default> Reuse for std::collections::HashSet<K, S> {
     }
 }
 
+/// Names one after the other in one buffer. A list notes the name of each
+/// pipeline it binds, for the reports of a slow or lost submission, and a
+/// string of its own for each was a request for memory a name.
+#[derive(Default, Clone)]
+pub(crate) struct Names {
+    text: String,
+    /// Where each name ends in `text`.
+    ends: Vec<usize>,
+}
+
+impl Names {
+    pub(crate) fn push(&mut self, name: &str) {
+        self.text.push_str(name);
+        self.ends.push(self.text.len());
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &str> {
+        let mut from = 0;
+        self.ends.iter().map(move |&end| {
+            let name = &self.text[from..end];
+            from = end;
+            name
+        })
+    }
+}
+
+impl Reuse for Names {
+    fn reuse(&mut self) {
+        if self.text.capacity() > KEEP_BYTES {
+            self.text = String::new();
+        } else {
+            self.text.clear();
+        }
+        self.ends.reuse();
+    }
+}
+
+/// The names of the pipelines that the lists of a submission bind.
+pub(super) fn pipelines_of(runs: &[&super::HostList]) -> Names {
+    let mut all = Names::default();
+    for run in runs {
+        let names = run.pipelines.lock().unwrap_or_else(|e| e.into_inner());
+        names.iter().for_each(|name| all.push(name));
+    }
+    all
+}
+
+/// Each name once, in order.
+impl std::fmt::Debug for Names {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: std::collections::BTreeSet<&str> = self.iter().collect();
+        f.debug_set().entries(names).finish()
+    }
+}
+
 thread_local! {
     /// Per-thread scratch set for deduplicating open buffer-object uses across
     /// the lists of one submission ([`Host::submit`]).
