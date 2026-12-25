@@ -589,6 +589,42 @@ mod meter_tests {
         assert!(used > 0 && used <= limit, "{used} of {limit}");
     }
 
+    /// The structure's places are not in the system's headers: the free
+    /// memory read there is the one the documented call says.
+    #[test]
+    fn the_pcs_memory_at_a_present_is_read_and_said() {
+        use windows_sys::Win32::System::SystemInformation::{
+            GlobalMemoryStatusEx, MEMORYSTATUSEX,
+        };
+        let now = PcMemory::now().expect("the PC's memory");
+        let mut m = MEMORYSTATUSEX {
+            dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: a sized structure.
+        assert_ne!(unsafe { GlobalMemoryStatusEx(&mut m) }, 0);
+        // (Other programs take and give memory between the two calls.)
+        let apart = now.free.abs_diff(m.ullAvailPhys);
+        assert!(apart < 1 << 30, "{} and {}", now.free, m.ullAvailPhys);
+
+        // The counts wrap.
+        let before = PcMemory {
+            free: 0,
+            read: u32::MAX - 99,
+            written: 5,
+        };
+        let after = PcMemory {
+            free: 700 << 20,
+            read: 400,
+            written: 5,
+        };
+        assert_eq!(
+            after.since(before),
+            "PC memory free 700 MB; since the present before, 2.0 MB read from disk for memory not there, 0.0 MB \
+             written to the page files"
+        );
+    }
+
     #[test]
     #[ignore = "requires a D3D12 adapter"]
     fn the_card_memory_line_follows_the_frame_line_at_info() {

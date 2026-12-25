@@ -403,6 +403,11 @@ pub(crate) static LISTS: [std::sync::atomic::AtomicU64; 4] =
 /// a late present then an early one each time the panel was made (every
 /// 250 ms).
 pub(crate) fn private_bytes() -> u64 {
+    memory_counters().PagefileUsage as u64
+}
+
+/// The short form of the process's memory counters.
+fn memory_counters() -> windows_sys::Win32::System::ProcessStatus::PROCESS_MEMORY_COUNTERS {
     use windows_sys::Win32::System::ProcessStatus::{
         K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
     };
@@ -413,7 +418,72 @@ pub(crate) fn private_bytes() -> u64 {
     };
     // SAFETY: our own process and a sized structure.
     unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) };
-    c.PagefileUsage as u64
+    c
+}
+
+/// The PC's memory at a present, for the hitch line: a long pause with much
+/// read back from disk is the PC short of memory, not work of the frame's.
+#[derive(Clone, Copy)]
+pub(super) struct PcMemory {
+    /// Physical memory free, in bytes.
+    pub(super) free: u64,
+    /// Since the PC's start, in pages (the counts wrap): read from disk for
+    /// an access that did not find them in memory, whoever's, files' pages
+    /// among them; and changed pages written out to the page files.
+    pub(super) read: u32,
+    pub(super) written: u32,
+}
+
+const PAGE: u64 = 4096;
+
+impl PcMemory {
+    /// About a microsecond. `None` where the system does not say it as
+    /// expected.
+    pub(super) fn now() -> Option<Self> {
+        #[link(name = "ntdll")]
+        unsafe extern "system" {
+            fn NtQuerySystemInformation(
+                class: u32,
+                info: *mut std::ffi::c_void,
+                length: u32,
+                returned: *mut u32,
+            ) -> i32;
+        }
+        const SYSTEM_PERFORMANCE_INFORMATION: u32 = 2;
+        // (u64s: the structure's first members are.)
+        let mut info = [0u64; 64];
+        let mut returned = 0;
+        // SAFETY: a plain query into a local of that many bytes.
+        let status = unsafe {
+            NtQuerySystemInformation(
+                SYSTEM_PERFORMANCE_INFORMATION,
+                info.as_mut_ptr().cast(),
+                size_of_val(&info) as u32,
+                &mut returned,
+            )
+        };
+        let word = |at: usize| (info[at / 8] >> (at % 8 * 8)) as u32;
+        // The places of `AvailablePages`, `PageReadCount` and
+        // `DirtyPagesWriteCount`, as the structure has been since the first
+        // 64-bit Windows (its header names none of them).
+        (status >= 0 && returned >= 100).then(|| PcMemory {
+            free: u64::from(word(44)) * PAGE,
+            read: word(80),
+            written: word(96),
+        })
+    }
+
+    /// The hitch line's words, `before` being the present before.
+    pub(super) fn since(self, before: Self) -> String {
+        let mb = |now: u32, then: u32| f64::from(now.wrapping_sub(then)) * PAGE as f64 / 1e6;
+        format!(
+            "PC memory free {} MB; since the present before, {:.1} MB read from disk for memory not there, {:.1} MB \
+             written to the page files",
+            self.free >> 20,
+            mb(self.read, before.read),
+            mb(self.written, before.written),
+        )
+    }
 }
 
 /// The system's commit charge and its limit, in bytes (`CommitTotal` and
@@ -699,6 +769,8 @@ pub(super) struct Meter {
     /// Host draws and empty title draws at the last present, for the hitch line.
     hitch_drawn: u64,
     hitch_empty: u64,
+    /// The PC's memory at the last present, for the same.
+    pc_memory: Option<PcMemory>,
     /// Hitch lines said since the last logged line (capped).
     hitches: u32,
     /// The caption the window had, once read.
@@ -720,6 +792,7 @@ impl Meter {
             intervals: Vec::new(),
             hitch_drawn: crate::draw::drawn(),
             hitch_empty: crate::list::empty_draws(),
+            pc_memory: PcMemory::now(),
             hitches: 0,
             caption: None,
             plots: Plots::new(),
@@ -776,19 +849,27 @@ impl Meter {
             let frame_empty = empty.saturating_sub(self.hitch_empty);
             self.hitch_drawn = drawn;
             self.hitch_empty = empty;
+            let pc_memory = PcMemory::now();
+            let pc_before = std::mem::replace(&mut self.pc_memory, pc_memory);
             // 80 ms: a drop through 12 fps. Unit tests present at 100 ms;
             // those builds skip the line.
             #[cfg(not(test))]
             if us >= 80_000 && self.hitches < 8 {
                 self.hitches += 1;
+                let process = memory_counters();
+                let pc = pc_memory
+                    .zip(pc_before)
+                    .map_or_else(String::new, |(now, before)| format!("; {}", now.since(before)));
                 tracing::info!(
-                    "hitch: {:.1} ms between presents, {frame_draws} draws this frame ({frame_empty} empty), process commit {} MB",
+                    "hitch: {:.1} ms between presents, {frame_draws} draws this frame ({frame_empty} empty), process commit {} MB, \
+                     {} MB of its memory in the PC's{pc}",
                     f64::from(us) / 1e3,
-                    private_bytes() >> 20
+                    process.PagefileUsage >> 20,
+                    process.WorkingSetSize >> 20
                 );
             }
             #[cfg(test)]
-            let _ = (frame_draws, frame_empty, us);
+            let _ = (frame_draws, frame_empty, us, pc_before);
         }
         #[cfg(feature = "diagnostics")]
         tracing::trace!(target: "vectraseco_gpu::frame", token = crate::frame::current(), "present: counted");
