@@ -1,4 +1,4 @@
-//! The benchmark of the F10 menu: a camera ride. A route is recorded
+//! The benchmark of the settings menu: a camera ride. A route is recorded
 //! once while it is played as usual: in every game frame, where the game's
 //! camera is, how it is turned and its field of view, and where the player is,
 //! against the game's own clock (its frame times added up: the camera moves by
@@ -27,8 +27,7 @@
 //! is replaced) and where a route of somebody else's is put to have it here
 //! (the launcher's import does that; a file of the data folder is played in
 //! place of a given one of its number). A run shows them all, one after the
-//! other, or the one it is asked for (the menu's row of a route,
-//! `VSECO_BENCH_ROUTE=<n>`). `VSECO_BENCH_RECORD=0` takes the recording's row
+//! other, or the one it is asked for (`VSECO_BENCH_ROUTE=<n>`). `VSECO_BENCH_RECORD=0` takes the recording's row
 //! from the menu. Every run has the weather and the clock of
 //! `benchmark\plan.txt` (lines `weather <type>`, `clock <hour> <minute>`; a
 //! sunny noon without one), set through the title's natives
@@ -307,94 +306,75 @@ pub fn last() -> Option<String> {
     held(&LAST).clone()
 }
 
-/// A row of the benchmark's page of the menu.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Row {
-    /// Every route, one after the other.
-    Run,
-    /// One route alone.
-    RunOne(usize),
-    /// Record a route, kept as the next free number.
-    Record,
+/// Starts a run of every route, or the recording of a new one (the menu's
+/// two buttons). The game is played, or shows the ride, from there on.
+pub fn act(record: bool) -> Result<(), String> {
+    held(&LEAVING).take();
+    if record { start_record() } else { start_run(None) }
 }
 
-/// The rows there are: the run of every route; with more than one route, a row for each
-/// alone; and the recording ([`can_record`]).
-pub fn rows() -> Vec<Row> {
-    let mut rows = vec![Row::Run];
-    let routes = route_lengths();
-    if routes.len() > 1 {
-        rows.extend(routes.iter().map(|r| Row::RunOne(r.0)));
-    }
-    if can_record() {
-        rows.push(Row::Record);
-    }
-    rows
+/// The title's pause menu is open under a run or a recording just started:
+/// since when, and how many frames of its scripts had run then. It is left by a
+/// press of the pad's Menu button ([`pad`]), as its scripts stand still in it.
+static LEAVING: Mutex<Option<(Instant, u32)>> = Mutex::new(None);
+/// Frames of the title's scripts so far.
+static TICKS: AtomicU32 = AtomicU32::new(0);
+/// The button is pressed this long after the menu closed, and once more if the
+/// scripts still stand then; each time for [`LEAVE_FOR`].
+const LEAVE_AFTER: [Duration; 2] = [Duration::from_millis(300), Duration::from_millis(3000)];
+const LEAVE_FOR: Duration = Duration::from_millis(120);
+/// The pause menu did not close by then: nothing is measured.
+const LEAVE_MOST: Duration = Duration::from_secs(10);
+
+/// The run or recording just started waits for the title's pause menu to close.
+pub fn leave_pause() {
+    *held(&LEAVING) = Some((Instant::now(), TICKS.load(Relaxed)));
 }
 
-/// A row's label, the word on it, and what it does.
-pub fn row_texts(row: Row) -> (String, String, String) {
-    let t = |key: &str| vectraseco_core::i18n::text(key).to_owned();
-    match row {
-        Row::Run => (t("look.bench.run.label"), t("look.bench.run.value"), t("look.bench.run.about")),
-        // (in English only)
-        Row::RunOne(route) => (
-            format!("Run route {}", route + 1),
-            t("look.bench.run.value"),
-            match route_lengths().into_iter().find(|r| r.0 == route).map(|r| r.1) {
-                Some(Ok(seconds)) => format!("Shows route {} alone: {seconds:.0} seconds of its camera ride, timed as the run of all routes is.", route + 1),
-                Some(Err(why)) => why,
-                None => "The route's file is no longer there.".to_owned(),
-            },
-        ),
-        Row::Record => {
-            let next = routes().last().map_or(1, |last| last + 2);
-            (
-                "Record a new route".to_owned(),
-                "Record".to_owned(),
-                format!(
-                    "Records the camera's ride while you play, from when this menu closes until F11 (on foot or in a car, as you are). It is kept as route {next}; the routes there are stay as they are."
-                ),
-            )
-        }
-    }
+/// What the wait for the pause menu asks for now.
+#[derive(Debug, PartialEq, Eq)]
+enum Leave {
+    Wait,
+    Press,
+    /// Its scripts run again.
+    Left,
+    Failed,
 }
 
-/// What the row does. `Ok(true)`: the menu closes (the game is played, or shows the ride,
-/// from here on).
-pub fn act(row: Row) -> Result<bool, String> {
-    match row {
-        Row::Run => start_run(None).map(|()| true),
-        Row::RunOne(route) => start_run(Some(route)).map(|()| true),
-        Row::Record => start_record().map(|()| true),
-    }
-}
-
-/// For the menu: the routes there are, the weather and the clock.
-pub fn summary() -> String {
-    let plan = plan();
-    let mut parts = Vec::new();
-    let routes = route_lengths();
-    let good: Vec<(usize, f32)> = routes.iter().filter_map(|(route, length)| length.as_ref().ok().map(|&seconds| (*route, seconds))).collect();
-    if good.is_empty() {
-        // No route that can be played: why the first cannot, or that there is none.
-        return routes.into_iter().find_map(|r| r.1.err()).unwrap_or_else(|| vectraseco_core::i18n::text("bench.note.no_route").to_owned());
-    }
-    if good.len() <= 3 {
-        parts.extend(good.iter().map(|(route, seconds)| format!("route {}: {seconds:.0} s", route + 1)));
+fn leave_step(waited: Duration, ticked: bool) -> Leave {
+    if ticked {
+        Leave::Left
+    } else if waited >= LEAVE_MOST {
+        Leave::Failed
+    } else if LEAVE_AFTER.iter().any(|&at| waited >= at && waited < at + LEAVE_FOR) {
+        Leave::Press
     } else {
-        parts.push(format!("{} routes, {:.0} s", good.len(), good.iter().map(|r| r.1).sum::<f32>()));
+        Leave::Wait
     }
-    if let Some(weather) = &plan.weather {
-        parts.push(format!("weather {weather}"));
+}
+
+fn leaving() -> Leave {
+    let mut leaving = held(&LEAVING);
+    let Some((since, ticks)) = *leaving else { return Leave::Left };
+    let step = leave_step(since.elapsed(), TICKS.load(Relaxed) != ticks);
+    if matches!(step, Leave::Left | Leave::Failed) {
+        *leaving = None;
     }
-    if let Some((hour, minute)) = plan.clock {
-        parts.push(format!("{hour:02}:{minute:02}"));
-    }
+    step
+}
+
+/// For the menu: how many routes there are to play and how long they take, or
+/// why none can be.
+pub fn summary() -> String {
     if natives::bound() == 0 {
-        parts.push("the title's natives are not bound: no ride".to_owned());
+        return vectraseco_core::i18n::text("bench.note.no_natives").to_owned();
     }
-    parts.join("; ")
+    let routes = route_lengths();
+    let good: Vec<f32> = routes.iter().filter_map(|(_, length)| length.as_ref().ok().copied()).collect();
+    if good.is_empty() {
+        return vectraseco_core::i18n::text(if routes.is_empty() { "bench.note.no_route" } else { "bench.note.bad_route" }).to_owned();
+    }
+    vectraseco_core::i18n::format("bench.summary", &[&good.len(), &format!("{:.0}", good.iter().sum::<f32>())])
 }
 
 /// The plan's text read: `weather <type>` (`weather none`: as it is), `clock <hour>
@@ -497,9 +477,8 @@ pub fn start_run(only: Option<usize>) -> Result<(), String> {
         }
     }
     if loaded.is_empty() {
-        let why = why.unwrap_or_else(|| vectraseco_core::i18n::text("bench.note.no_route").to_owned());
-        tracing::warn!(why, "benchmark: no run");
-        return Err(why);
+        tracing::warn!(why = why.as_deref().unwrap_or("no route"), "benchmark: no run");
+        return Err(vectraseco_core::i18n::text(if why.is_some() { "bench.note.bad_route" } else { "bench.note.no_route" }).to_owned());
     }
     let (route, shots, length) = loaded.remove(0);
     let first = (shots, length);
@@ -534,6 +513,9 @@ pub(super) fn watch(keys: &[KeyState]) -> bool {
             return false;
         };
         let elapsed = b.started.elapsed();
+        if leaving() == Leave::Failed {
+            b.failed = Some(vectraseco_core::i18n::text("bench.note.still_paused").to_owned());
+        }
         let note = if let Some(why) = b.failed.take() {
             Some(why)
         } else if mode == RECORDING {
@@ -604,6 +586,9 @@ pub(super) fn watch(keys: &[KeyState]) -> bool {
 /// The pad the title is given in a slot: the host's while a route is recorded (it is
 /// played as usual), at rest while a run shows its ride.
 pub(super) fn pad(first: bool, pad: PadState) -> PadState {
+    if first && MODE.load(Relaxed) != IDLE && leaving() == Leave::Press {
+        return PadState { buttons: super::MENU, ..PadState::default() };
+    }
     if !running() {
         return pad;
     }
@@ -777,6 +762,7 @@ fn show(camera: i32, shot: &Shot, player: natives::Entity) {
 /// ride's camera, the player hidden and held, and all of it put back when a run or a
 /// recording has ended.
 pub(crate) fn tick() {
+    TICKS.fetch_add(1, Relaxed);
     if RESTORE.swap(false, Relaxed) {
         restore();
     }
@@ -1065,7 +1051,7 @@ fn load(route: usize) -> Result<Route, String> {
     // A route recorded here, else the one given with the package.
     let (path, text) = file(&route_name(route)).ok_or_else(|| vectraseco_core::i18n::text("bench.note.no_route").to_owned())?;
     // (Nothing logged here: the menu asks at every draw.)
-    parse(&text).map_err(|why| vectraseco_core::i18n::format("bench.note.bad_route", &[&path.display(), &why]))
+    parse(&text).map_err(|why| format!("{}: {why}", path.display()))
 }
 
 /// What a run's frame times say.
@@ -1253,7 +1239,7 @@ fn finished(b: &Bench) -> String {
 
 #[cfg(test)]
 mod curve_tests {
-    use super::{Shot, moves_from};
+    use super::{Leave, Shot, leave_step, moves_from};
     use std::time::Duration;
 
     #[test]
@@ -1261,6 +1247,19 @@ mod curve_tests {
         let vars = [("PATH", "x"), ("VSECO_PERF_OVERLAY", "1"), ("VSECO_CACHE_DIR", "D:\\cache"), ("VSECO_DEFER_LISTS", "1")];
         let text = super::switches(vars.iter().map(|(n, v)| ((*n).to_owned(), (*v).to_owned())));
         assert_eq!(text, "VSECO_DEFER_LISTS = 1\r\nVSECO_PERF_OVERLAY = 1\r\n");
+    }
+
+    #[test]
+    fn the_pause_menu_is_left_by_two_presses_at_most_or_the_run_fails() {
+        let step = |ms, ticked| leave_step(Duration::from_millis(ms), ticked);
+        assert_eq!(step(0, false), Leave::Wait);
+        assert_eq!(step(310, false), Leave::Press);
+        assert_eq!(step(500, false), Leave::Wait);
+        assert_eq!(step(3050, false), Leave::Press);
+        assert_eq!(step(4000, false), Leave::Wait);
+        assert_eq!(step(10_000, false), Leave::Failed);
+        // Its scripts ran: no press after that, which would open the pause menu again.
+        assert_eq!(step(310, true), Leave::Left);
     }
 
     #[test]

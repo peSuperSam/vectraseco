@@ -99,8 +99,8 @@ pub fn run(exe: Option<&Path>, apply: bool, heap: Option<Option<u32>>) -> Result
     if !apply {
         if !changes.is_empty() {
             println!(
-                "\nNothing was changed. `vectraseco recommend --apply` writes these lines; F10 has the same under \"{}\".",
-                vectraseco_core::i18n::text("recommend.row.label")
+                "\nNothing was changed. `vectraseco recommend --apply` writes these lines; the Vectra menu (ESC > Vectra) has the same under \"{}\".",
+                vectraseco_core::i18n::text("vectra.recommend.name")
             );
         }
         return Ok(());

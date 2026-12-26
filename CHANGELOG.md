@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.4 (not released)
+
+### In the game
+
+- The settings are now in the game's own pause menu: ESC, then Vectra. F10 only says so (held for two seconds, it still opens them). In a version of the game where the row cannot be added, F10 works as before.
+- The settings screen is new and fills the whole screen, as the game's own does: seven tabs, one line for each option, its explanation beside it, and the default marked in the list. It works with the mouse too.
+- Fewer options, without repeated ones: those that did nothing, or that had no visible use, left the menu. They still work in `settings.ini`.
+- Every text of the menu was written again and is in all 11 languages.
+- The Vectra row has its own icon, a car.
+- The classic look of the menu is gone, and so is its transparency.
+
 ## 0.1.3 (2026-12-23)
 
 Shaders are compiled again once after this update, so the first start takes longer.

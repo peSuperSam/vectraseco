@@ -66,6 +66,16 @@ pub fn status() -> String {
     }
 }
 
+/// Whether the card memory the CPU maps is there without CVV (`GPU_UPLOAD`), as
+/// probed at the first such buffer: the option then does nothing.
+pub fn needless() -> bool {
+    STATUS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|s| s.contains("not needed"))
+}
+
 /// `NV_HEAP_PARAMS_V1` from `nvapi.h`.
 #[repr(C)]
 struct NvHeapParams {

@@ -22,11 +22,11 @@ Copy the `.bat` files from this folder into the root of your `VectraSeco\` folde
 
 ## Optional: External MFG Unlocker (RTX 20/30)
 
-RTX 40 (Ada) and RTX 50 (Blackwell) GPUs use `vectraseco`'s built-in MFG unlocker (`VSECO_MFG_UNLOCKER=1` or `F10` -> **MFG Unlocker**) without any external DLL.
+RTX 40 (Ada) and RTX 50 (Blackwell) GPUs use `vectraseco`'s built-in MFG unlocker (`VSECO_MFG_UNLOCKER=1` or ESC → Vectra → Advanced → **MFG Unlocker**) without any external DLL.
 
 If you use a third-party `MFGUnlocker.dll` or `winmm.dll` (for example on RTX 20/30 alongside NVIDIA Streamline DLLs in `bin\streamline\`):
 
-1. **Auto-discovery (recommended):** Place `MFGUnlocker.dll` or `winmm.dll` in `VectraSeco\mfg\`, `VectraSeco\bin\mfg\`, or `%LOCALAPPDATA%\VectraSeco\mfg-unlocker\`, and enable `VSECO_MFG_UNLOCKER=1` (or `F10` -> **MFG Unlocker**).
+1. **Auto-discovery (recommended):** Place `MFGUnlocker.dll` or `winmm.dll` in `VectraSeco\mfg\`, `VectraSeco\bin\mfg\`, or `%LOCALAPPDATA%\VectraSeco\mfg-unlocker\`, and enable `VSECO_MFG_UNLOCKER=1` (or ESC → Vectra → Advanced → **MFG Unlocker**).
 2. **Custom folder via `VSECO_MFG_UNLOCKER_DLL`:** If you place the DLL at `VectraSeco\bin\mfg-unlocker\MFGUnlocker.dll`, use a launcher-relative path rather than a hardcoded drive letter:
    - In `bin\launch.ps1`:
      ```powershell

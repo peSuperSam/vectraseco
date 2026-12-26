@@ -50,7 +50,7 @@ echo Game:     %VSECO_GAME_DIR%
 echo Mode:     Xbox Gamepad (A/B/X/Y prompts, mouse cursor free)
 echo Data:     %VSECO_DATA_DIR%
 echo Cache:    %VSECO_CACHE_DIR%
-echo In-game:  F10 = Settings, F9 = Overlay, F7 = 1st-Person, Alt+Enter = Fullscreen
+echo In-game:  ESC then Vectra = Settings, F9 = Overlay, F7 = 1st-Person, Alt+Enter = Fullscreen
 echo.
 
 pushd "%VSECO_ROOT%"

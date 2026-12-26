@@ -8,17 +8,17 @@
 //! installs). [`changes`] keeps the lines that differ from what is set now.
 //! The menu shows them (current, proposed, reason) and applies them on the
 //! player's yes; `larp recommend` prints them and writes them with
-//! `--apply`. A line only ever names an option of the F10 menu.
+//! `--apply`. A line only ever names an option of the menu.
 
 use std::path::Path;
 use std::sync::OnceLock;
 
 use vectraseco_game::settings::SETTINGS;
 use vectraseco_gpu::hwinfo::{Hardware, Os, Vendor};
-use vectraseco_gpu::overlay::{self, Band, Panel, Row, Span, Tone};
 
 use super::menu::{self, BACK, CONFIRM, DOWN, LEFT, RIGHT, UP};
-use super::{State, extra, file};
+use super::look::{self, Said, Sheet, Tone};
+use super::{State, extra, file, rows};
 
 /// The card's kind, by its name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -433,13 +433,29 @@ pub fn apply_to_files(settings: &Path, changes: &[Change]) -> std::io::Result<us
 
 // -------------------------------------------------------------- the menu
 
+/// A change with its option's name and values as they are shown.
+struct Listed {
+    change: Change,
+    name: String,
+    was: String,
+    becomes: String,
+}
+
+impl std::ops::Deref for Listed {
+    type Target = Change;
+
+    fn deref(&self) -> &Change {
+        &self.change
+    }
+}
+
 /// The question on the screen: what would change, and the buttons.
 pub(super) struct Review {
     /// The first start's question (it has "Never ask", and closes the menu).
     first: bool,
-    changes: Vec<Change>,
-    /// The lines between the heading and the buttons.
-    body: Vec<(u16, String, Tone)>,
+    changes: Vec<Listed>,
+    advice: Vec<Advice>,
+    hardware: String,
     top: usize,
     button: usize,
 }
@@ -460,33 +476,73 @@ impl Review {
             (false, _) => &[Button::Close],
         }
     }
-}
 
-const COLUMNS: u16 = 76;
-/// Lines of the body shown at once.
-const BODY: usize = 16;
+    /// The cursor put on button `k`. Whether it was on another.
+    pub(super) fn pick(&mut self, k: usize) -> bool {
+        k < self.buttons().len() && std::mem::replace(&mut self.button, k) != k
+    }
 
-fn label(c: &Change) -> String {
-    let t = vectraseco_core::i18n::text;
-    match (c.line.place, c.line.key) {
-        (Place::Menu, "console") => t("look.console.label").to_owned(),
-        (Place::Menu, key) => t(&format!("look.start.{key}.label")).to_owned(),
-        (Place::Settings, key) => SETTINGS.iter().find(|s| s.key == key).map_or(key, menu::setting_label).to_owned(),
+    /// The question as it is shown.
+    pub(super) fn sheet(&self) -> Sheet {
+        let t = vectraseco_core::i18n::text;
+        let said = |text: String, tone, indent| Said { text, tone, indent };
+        let mut lines = Vec::new();
+        if self.first {
+            lines.push(said(t("recommend.ask").to_owned(), Tone::Plain, false));
+        }
+        lines.push(said(self.hardware.clone(), Tone::Dim, false));
+        lines.push(said(String::new(), Tone::Plain, false));
+        if self.changes.is_empty() {
+            lines.push(said(t("recommend.none").to_owned(), Tone::Plain, false));
+        }
+        for c in &self.changes {
+            let what = format!("{}:  {}  →  {}", c.name, c.was, c.becomes);
+            lines.push(said(what, if c.fixed.is_some() { Tone::Dim } else { Tone::Strong }, false));
+            if c.fixed.is_some() {
+                lines.push(said(t("vectra.note.locked").to_owned(), Tone::Warn, true));
+            }
+            lines.push(said(t(c.line.why).to_owned(), Tone::Plain, true));
+        }
+        if !self.advice.is_empty() {
+            lines.push(said(String::new(), Tone::Plain, false));
+            lines.push(said(t("recommend.advice").to_owned(), Tone::Strong, false));
+            lines.extend(self.advice.iter().map(|a| said(a.text(), Tone::Plain, true)));
+        }
+        let button = |b: &Button| {
+            t(match b {
+                Button::Apply => "recommend.button.apply",
+                Button::NotNow if self.first => "recommend.button.not_now",
+                Button::NotNow => "recommend.button.cancel",
+                Button::Never => "recommend.button.never",
+                Button::Close => "recommend.button.close",
+            })
+            .to_owned()
+        };
+        Sheet {
+            title: t("recommend.title").to_owned(),
+            lines,
+            top: self.top,
+            buttons: self.buttons().iter().map(button).collect(),
+            at: self.button,
+        }
     }
 }
 
-/// A value as the menu's rows show it.
-fn shown(place: Place, key: &str, value: &str) -> String {
-    let default = || vectraseco_core::i18n::text("menu.value.default").to_owned();
-    match place {
-        Place::Menu => match value {
-            "series-s" => "Xbox Series S".to_owned(),
-            "series-x" => "Xbox Series X".to_owned(),
-            "default" => default(),
-            mb => format!("{mb} MB"),
-        },
-        Place::Settings if value == "default" => default(),
-        Place::Settings => SETTINGS.iter().find(|s| s.key == key).map_or_else(|| value.to_owned(), |def| super::display_choice(def.target, value)),
+/// The name of a change's option, and a value of it, as the menu's rows have them.
+fn label(place: Place, key: &str) -> String {
+    let id = match place {
+        Place::Menu if key == "console" => Some(rows::Id::Console),
+        Place::Menu => extra::start(key).map(|i| rows::Id::Start(extra::STARTS[i].key)),
+        Place::Settings => SETTINGS.iter().find(|s| s.key == key).map(|s| rows::Id::Opt(s.key)),
+    };
+    id.map_or_else(|| key.to_owned(), rows::name)
+}
+
+fn shown(s: &State, key: &str, value: &str) -> String {
+    match value {
+        "series-s" => "Xbox Series S".to_owned(),
+        "series-x" => "Xbox Series X".to_owned(),
+        _ => rows::value_name(s, key, value),
     }
 }
 
@@ -530,35 +586,16 @@ fn review(s: &State, hw: &Hardware, p: &Proposal, first: bool) -> Review {
             advice.push(Advice::Launcher(if c.line.value == "series-s" { "--console series-s" } else { "--console series-x" }));
         }
     }
-    let width = (COLUMNS - 4) as usize;
-    let mut body: Vec<(u16, String, Tone)> = Vec::new();
-    for line in menu::wrap(&hardware_line(hw), width) {
-        body.push((1, line, Tone::Dim));
-    }
-    body.push((1, String::new(), Tone::Dim));
-    if list.is_empty() {
-        body.push((1, vectraseco_core::i18n::text("recommend.none").to_owned(), Tone::Text));
-    }
-    for c in &list {
-        let (from, to) = (shown(c.line.place, c.line.key, &c.from), shown(c.line.place, c.line.key, c.line.value));
-        body.push((1, format!("{}:  {from}  ->  {to}", label(c)), if c.fixed.is_some() { Tone::Fixed } else { Tone::Value }));
-        if let Some(by) = &c.fixed {
-            body.push((3, vectraseco_core::i18n::format("recommend.fixed", &[by]), Tone::Fixed));
-        }
-        for line in menu::wrap(vectraseco_core::i18n::text(c.line.why), width - 2) {
-            body.push((3, line, Tone::Text));
-        }
-    }
-    if !advice.is_empty() {
-        body.push((1, String::new(), Tone::Dim));
-        body.push((1, vectraseco_core::i18n::text("recommend.advice").to_owned(), Tone::Later));
-        for a in &advice {
-            for (i, line) in menu::wrap(&a.text(), width - 2).into_iter().enumerate() {
-                body.push((if i == 0 { 1 } else { 3 }, if i == 0 { format!("- {line}") } else { line }, Tone::Text));
-            }
-        }
-    }
-    let mut r = Review { first, changes: list, body, top: 0, button: 0 };
+    let list = list
+        .into_iter()
+        .map(|c| Listed {
+            name: label(c.line.place, c.line.key),
+            was: shown(s, c.line.key, &c.from),
+            becomes: shown(s, c.line.key, c.line.value),
+            change: c,
+        })
+        .collect();
+    let mut r = Review { first, changes: list, advice, hardware: hardware_line(hw), top: 0, button: 0 };
     // The cursor starts on the button that changes nothing.
     r.button = r.buttons().iter().position(|&b| b != Button::Apply).unwrap_or(0);
     r
@@ -589,7 +626,7 @@ pub(super) fn open(s: &mut State, first: bool) -> bool {
 }
 
 /// Applies the review's changes, as the menu's rows would. The number applied.
-fn apply(s: &mut State, list: &[Change]) -> usize {
+fn apply(s: &mut State, list: &[Listed]) -> usize {
     let mut n = 0;
     for c in list.iter().filter(|c| c.fixed.is_none()) {
         match (c.line.place, c.line.key) {
@@ -630,7 +667,7 @@ pub(super) fn act_on(s: &mut State, act: u32) {
         r.top = r.top.saturating_sub(1);
         None
     } else if act & DOWN != 0 {
-        r.top = (r.top + 1).min(r.body.len().saturating_sub(BODY));
+        r.top += usize::from(look::more_below() > 0);
         None
     } else if act & CONFIRM != 0 {
         Some(buttons[r.button.min(n - 1)])
@@ -661,44 +698,6 @@ pub(super) fn act_on(s: &mut State, act: u32) {
             }
         }
     }
-}
-
-fn span(column: u16, text: impl Into<String>, tone: Tone) -> Span {
-    Span { column, text: text.into(), tone }
-}
-
-/// The review as a panel, in either look of the menu.
-pub(super) fn show(s: &State) {
-    let Some(r) = s.menu.review.as_ref() else { return };
-    let t = vectraseco_core::i18n::text;
-    let mut rows = vec![Row { band: Band::Title, spans: vec![span(1, t("recommend.title"), Tone::Heading)] }];
-    if r.first {
-        rows.push(Row { band: Band::Plain, spans: vec![span(1, t("recommend.ask"), Tone::Text)] });
-    }
-    rows.push(Row { band: Band::Rule, spans: Vec::new() });
-    for i in 0..BODY.min(r.body.len().max(1)) {
-        let spans = r.body.get(r.top + i).map_or_else(Vec::new, |(c, text, tone)| vec![span(*c, text.clone(), *tone)]);
-        rows.push(Row { band: Band::Plain, spans });
-    }
-    rows.push(Row { band: Band::Rule, spans: Vec::new() });
-    let mut spans = Vec::new();
-    let mut column = 2;
-    for (i, b) in r.buttons().iter().enumerate() {
-        let name = t(match b {
-            Button::Apply => "recommend.button.apply",
-            Button::NotNow if r.first => "recommend.button.not_now",
-            Button::NotNow => "recommend.button.cancel",
-            Button::Never => "recommend.button.never",
-            Button::Close => "recommend.button.close",
-        });
-        let text = if i == r.button { format!("[ {name} ]") } else { format!("  {name}  ") };
-        let width = vectraseco_core::i18n::display_width(&text) as u16;
-        spans.push(span(column, text, if i == r.button { Tone::Heading } else { Tone::Dim }));
-        column += width + 2;
-    }
-    rows.push(Row { band: Band::Selected, spans });
-    rows.push(Row { band: Band::Plain, spans: vec![span(1, t("recommend.hints"), Tone::Dim)] });
-    overlay::show(Panel { columns: COLUMNS, rows });
 }
 
 /// The first start of a new install (no `settings.ini` yet, `super::load`
@@ -1067,6 +1066,6 @@ mod tests {
         let after = review(&s, &hw, &p, false);
         let _ = std::fs::remove_dir_all(&dir);
         assert!(text.contains("upscaler_mode = quality"), "{text}");
-        assert!(after.changes.iter().all(|c| c.line.key == "console"), "{:?}", after.changes);
+        assert!(after.changes.iter().all(|c| c.line.key == "console"), "{:?}", after.changes.iter().map(|c| c.line.key).collect::<Vec<_>>());
     }
 }

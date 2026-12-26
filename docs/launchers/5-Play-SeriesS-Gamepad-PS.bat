@@ -51,7 +51,7 @@ echo Game:     %VSECO_GAME_DIR%
 echo Mode:     PlayStation Gamepad (Cross/Circle/Square/Triangle + DualSense triggers)
 echo Data:     %VSECO_DATA_DIR%
 echo Cache:    %VSECO_CACHE_DIR%
-echo In-game:  F10 = Settings, F9 = Overlay, F7 = 1st-Person, Alt+Enter = Fullscreen
+echo In-game:  ESC then Vectra = Settings, F9 = Overlay, F7 = 1st-Person, Alt+Enter = Fullscreen
 echo.
 
 pushd "%VSECO_ROOT%"

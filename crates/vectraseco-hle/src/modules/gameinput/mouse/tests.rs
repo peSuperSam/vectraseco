@@ -154,58 +154,6 @@ fn mouse_button_on_a_move_key_skips_its_default_pad_button() {
 }
 
 #[test]
-fn reset_leaves_vehicle_auto_center_to_the_launcher() {
-    // The settings store and launcher environment are process-wide. Give each
-    // case its own test process and a real controls.ini with an old override.
-    const CASE: &str = "VSECO_TEST_RESET_CAMERA_EXPECTED";
-    if let Ok(expected) = std::env::var(CASE) {
-        let ini = PathBuf::from(vectraseco_core::env::var_os("VSECO_CONTROLS_INI").unwrap());
-        assert!(ini.starts_with(std::env::temp_dir()));
-        assert_eq!(controls_path(), ini);
-        assert_eq!(vehicle_auto_center_mode(), AutoCenterMode::Auto);
-        let saved = reset_defaults().unwrap();
-        assert_eq!(saved, ini);
-        assert_eq!(vehicle_auto_center_mode().as_str(), expected);
-        let text = std::fs::read_to_string(saved).unwrap();
-        assert!(!parse_ini_text(&text).contains_key("vehicle_auto_center"));
-        return;
-    }
-
-    let dir = std::env::temp_dir().join(format!("larp-reset-camera-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let ini = dir.join("controls.ini");
-    let thread = std::thread::current();
-    for (value, expected) in [("0", "off"), ("1", "on")] {
-        std::fs::write(&ini, "vehicle_auto_center = auto\n").unwrap();
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", thread.name().unwrap(), "--nocapture"])
-            .env("VSECO_VEHICLE_AUTO_CENTER", value)
-            .env("VSECO_CONTROLS_INI", &ini)
-            .env(CASE, expected)
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success() && stdout.contains("1 passed;"),
-            "{stdout}{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
-fn reset_controls_text_preserves_keyboard_driving_on_and_off() {
-    for (enabled, expected) in [(false, "0"), (true, "1")] {
-        let parsed = parse_ini_text(&default_controls_ini_text(enabled));
-        assert_eq!(
-            parsed.get("keyboard_driving").map(String::as_str),
-            Some(expected)
-        );
-    }
-}
-
-#[test]
 fn walk_key_is_unbound_by_default_and_read_from_controls_ini() {
     let none = build_bindings(&parse_ini_text("sprint = SHIFT\n"));
     if vectraseco_core::env::var("VSECO_WALK_KEY").is_err() {
@@ -403,16 +351,6 @@ fn lean_keys_keep_their_bindings_in_non_gameplay_vehicle_cameras() {
         assert_eq!(ly, -1.0);
     }
     assert_eq!(eval_buttons(&b, &[ks(0xA0)], 0, true, true, false), LEFT_STICK);
-}
-
-/// W / S drive only with keyboard_driving on (#2278); their help says so.
-#[test]
-fn the_gas_and_brake_rows_name_the_keyboard_driving_toggle() {
-    for key in ["move_up", "move_down"] {
-        let m = CONTROLS.iter().find(|m| m.key == key).expect("a row");
-        assert!(m.about.contains("Keyboard driving"), "{key}: {}", m.about);
-        assert!(!m.about.contains("restart"), "{key}: {}", m.about);
-    }
 }
 
 #[test]
@@ -672,11 +610,6 @@ fn lmb_melee_only_on_foot_unarmed_and_when_on() {
     assert!(!run(false, false, MB_LEFT, true, Some(true)));
     assert!(!run(true, true, MB_LEFT, true, Some(true)));
     assert!(!run(true, false, MB_RIGHT, true, Some(true)));
-}
-
-#[test]
-fn reset_text_leaves_walk_to_the_environment() {
-    assert!(!parse_ini_text(&default_controls_ini_text(false)).contains_key("walk"));
 }
 
 #[test]
@@ -1577,9 +1510,10 @@ fn syskeydown_f10_releases_mouse_capture_without_releasing_on_other_syskeys() {
     assert!(!handle_window_message(hwnd, wm::WM_MOUSEMOVE, 0, 0));
     assert!(!mouse_captured());
 
-    // Once the menu opens, the handoff promotes to MENU_CAP_OPEN while staying released.
+    // Once the menu opens, the handoff promotes to MENU_CAP_OPEN while staying released,
+    // and the mouse is the menu's alone.
     crate::settings::set_menu_open_for_test(true);
-    assert!(!handle_window_message(hwnd, wm::WM_MOUSEMOVE, 0, 0));
+    assert!(handle_window_message(hwnd, wm::WM_MOUSEMOVE, 0, 0));
     assert!(!mouse_captured());
     assert_eq!(MENU_CAPTURE.load(Ordering::Relaxed), MENU_CAP_OPEN);
 
@@ -1593,7 +1527,7 @@ fn syskeydown_f10_releases_mouse_capture_without_releasing_on_other_syskeys() {
     assert!(!set_capture(hwnd, false));
     assert!(!handle_window_message(hwnd, wm::WM_KEYDOWN, 0x79, 0));
     crate::settings::set_menu_open_for_test(true);
-    assert!(!handle_window_message(hwnd, wm::WM_MOUSEMOVE, 0, 0));
+    assert!(handle_window_message(hwnd, wm::WM_MOUSEMOVE, 0, 0));
     crate::settings::set_menu_open_for_test(false);
     assert!(!handle_window_message(hwnd, wm::WM_MOUSEMOVE, 0, 0));
     assert!(!mouse_captured());
@@ -1602,7 +1536,7 @@ fn syskeydown_f10_releases_mouse_capture_without_releasing_on_other_syskeys() {
     assert!(set_capture(hwnd, true));
     assert!(!handle_window_message(hwnd, wm::WM_SYSKEYDOWN, 0x79, 0));
     crate::settings::set_menu_open_for_test(true);
-    assert!(!handle_window_message(hwnd, wm::WM_MOUSEMOVE, 0, 0));
+    assert!(handle_window_message(hwnd, wm::WM_MOUSEMOVE, 0, 0));
     assert!(!handle_window_message(hwnd, wm::WM_KILLFOCUS, 0, 0));
     crate::settings::set_menu_open_for_test(false);
     assert!(!handle_window_message(hwnd, wm::WM_MOUSEMOVE, 0, 0));
@@ -1720,7 +1654,7 @@ fn presenter_hwnd_captures_retargets_raw_input_and_handles_f10_focus_and_teardow
     );
 
     crate::settings::set_menu_open_for_test(true);
-    assert!(!vectraseco_gpu::dispatch_presenter_message(
+    assert!(vectraseco_gpu::dispatch_presenter_message(
         presenter_hwnd,
         wm::WM_MOUSEMOVE,
         0,

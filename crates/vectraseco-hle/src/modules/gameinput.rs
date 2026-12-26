@@ -110,6 +110,11 @@ pub fn set_dualsense_haptics(mode: &str) -> bool {
     }
 }
 
+/// Whether a PlayStation pad is read now (the menu shows its rows only then).
+pub fn playstation_pad_connected() -> bool {
+    playstation::connected()
+}
+
 /// Whether the PadHaptics mixer hook is installed for live toggling.
 pub fn dualsense_haptics_live() -> bool {
     #[cfg(windows)]
@@ -492,6 +497,13 @@ fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
     const F9: u8 = 0x78;
     // (The panel also reads the key itself now and then, for when the title does not poll.)
     vectraseco_gpu::overlay::perf::key(keys.iter().any(|k| k.virtual_key == F9));
+    // The size chosen is kept, whichever of the two took the press.
+    static KEPT: AtomicU32 = AtomicU32::new(u32::MAX);
+    let size = vectraseco_gpu::overlay::perf::size() as u32;
+    let before = KEPT.swap(size, Ordering::Relaxed);
+    if before != size && before != u32::MAX {
+        crate::settings::panel_sized(size as usize);
+    }
     keys.retain(|k| k.virtual_key != F9);
     keys
 }
@@ -1072,6 +1084,9 @@ impl Hub {
         // (A benchmark's run plays its route: the title gets none of the host's input, and
         // the menu's keys are not looked at until it has ended.)
         let blocked = bench::watch(&keys) || menu_input(&pads, &keys) || vectraseco_gpu::pipeline::holding_input();
+        // F10 is ours; the title is not given it.
+        let mut keys = keys;
+        keys.retain(|k| k.virtual_key != crate::settings::VK_F10);
         let events = self.state().poll(&self.devices, pads, keys, blocked);
         stats::polled();
         self.deliver(events);

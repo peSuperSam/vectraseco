@@ -78,7 +78,7 @@ Injected paths:
 
 Always-injected UI switches: `VSECO_DISPLAY_MODE`, `VSECO_FRAME_RATE` (`30` / `40` / `60`, or `240` for unlocked), `VSECO_D3D12_DRED`, `VSECO_D3D12_DEBUG`, `VSECO_SHADER_OPT` (`639` or `127`), `VSECO_TRAINER`, `VSECO_PROMPTS`, `VSECO_DS_TRIGGERS`.
 
-Optional overrides (left unset when **Auto**, so `settings.ini` / F10 still win): `VSECO_LANGUAGE` (when not `auto`), `VSECO_UPSCALER`, `VSECO_UPSCALER_SCALE`, `VSECO_FRAME_GENERATOR`, `VSECO_FRAME_GENERATION`, `VSECO_FSR_FG_VERSION`, `VSECO_ANTILAG2`. Stream budget is a CLI flag (`--stream-budget <MB>`), not an env var.
+Optional overrides (left unset when **Auto**, so `settings.ini` / the Vectra menu still win): `VSECO_LANGUAGE` (when not `auto`), `VSECO_UPSCALER`, `VSECO_UPSCALER_SCALE`, `VSECO_FRAME_GENERATOR`, `VSECO_FRAME_GENERATION`, `VSECO_FSR_FG_VERSION`, `VSECO_ANTILAG2`. Stream budget is a CLI flag (`--stream-budget <MB>`), not an env var.
 
 Play-block and status strings that the UI shows are stable codes (`missing_game_dir`, `missing_game_exe`, `missing_runtime`, `already_running`, `cache_cleared`, …). The frontend translates them.
 
@@ -111,7 +111,7 @@ After the card is lost, the crash banner offers one Play with DRED on (`launch_g
 
 ## Window and identity
 
-Frameless window, 980×700 minimum, resizable and maximizable. Flat sunset look: purple ground `#210A3A`, pink `#FF4A86` for what is selected, yellow `#FFC56B` for Play, orange `#FF8A5C` for the slow-opening notice's icon; Anton for titles. The values are in `ui/src/style.css`. The F10 menu and the F9 panel keep the older "Vice Dusk" palette. The version in the title bar opens Versions; the Fluxer and Ko-fi buttons sit beside it.
+Frameless window, 980×700 minimum, resizable and maximizable. Flat sunset look: purple ground `#210A3A`, pink `#FF4A86` for what is selected, yellow `#FFC56B` for Play, orange `#FF8A5C` for the slow-opening notice's icon; Anton for titles. The values are in `ui/src/style.css`. The Vectra menu and the F9 panel keep the older "Vice Dusk" palette. The version in the title bar opens Versions; the Fluxer and Ko-fi buttons sit beside it.
 
 **Notices.** A notice shows in the corner for 8 seconds of the window being in focus (Play minimizes it), then stays behind the bell in the title bar, which counts the unread ones. `useNotices.ts` keeps the last 30 in the window's `localStorage` (`vectraseco.notices`) as codes, translated when drawn. An event (`notices.post`) stays until closed; a few brief ones, such as "folder opened", are not kept. A situation (`situations` in `useLauncher.ts`: slow opening, newer version, low VRAM on Series X, NVIDIA heap, D3D12 Debug, OneDrive) leaves by itself when it ends and, closed by hand, stays away until then. What blocks Play, progress bars, confirmations and the crash banner stay where they are.
 

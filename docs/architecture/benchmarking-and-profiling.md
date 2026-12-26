@@ -8,7 +8,7 @@ All shader, GPU, and frame-pacing optimizations in **VectraSeco** must be backed
 
 1. Launch the game via the runtime folder (`bin\launch.ps1` / `user.env`).
 2. Wait for startup pipeline compilation to finish (and run once cleanly so warmup caches settle if testing runtime FPS rather than cold compile).
-3. Open `F10` → **Benchmark** (`route: all`) and let all scripted routes complete without touching inputs.
+3. Pause (ESC), open **Vectra** → **Benchmark** → **Start benchmark**, and let all scripted routes complete without touching inputs.
 4. Inspect `<runtime>\data\benchmark\results.csv` alongside the newest `<runtime>\logs\vectraseco-play-*.log` (a leftover `play.log` is still valid; while the game is running, `tracing` may still write `.err` and merge on exit).
 5. Always compare **matching routes and draw density** (`draws/frame`, `avg FPS`, `median ms`, `1% low`, `0.1% low`, `p99 ms`, `avg_gpu_busy`, `dropped_total`, and `preparing` ms). Session files are `logs\vectraseco-play-YYYYMMDD-HHMMSS.log` (a leftover `play.log` is still read). **FSR FG off** for a base-FPS `route: all`; FG 2x is a play test, not this table.
 

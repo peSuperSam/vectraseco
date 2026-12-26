@@ -6,7 +6,7 @@ cause it. The `weather_fix` option puts three things right. It is **off by defau
 
 ## Turning it on
 
-- `F10` → *Weather fix* → on (Classic: the Picture page; New Look: Display → Weather), then restart the game, or
+- ESC → Vectra → Advanced → **Weather fix** → on, then restart the game, or
 - `weather_fix = on` in `data\7952987A\settings.ini`, or
 - `VSECO_WEATHER_FIX=1` (`VSECO_WEATHER_FIX=0` forces it off, whatever the file says).
 

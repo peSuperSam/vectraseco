@@ -1,4 +1,4 @@
-//! Export and import of the F10 menu's settings, to share them as one `.ini`.
+//! Export and import of the menu's settings, to share them as one `.ini`.
 //!
 //! The file names every setting the menu has by its stable key, in three
 //! sections: `[settings]` (the options of `settings.ini`), `[menu]` (the
@@ -24,10 +24,10 @@ use vectraseco_game::settings::{SETTINGS, When};
 use crate::modules::gameinput::mouse::{self, AutoCenterMode, ControlsImport, Profile};
 
 use super::extra::{self, STARTS, Store};
-use super::{LAYER_KEYS, Pick, State, look, menu, parse as parse_choice, save};
+use super::{LAYER_KEYS, Pick, State, menu, parse as parse_choice, rows, save};
 
-/// The columns a note has in the classic panel's one line.
-const NOTE_COLUMNS: usize = 74;
+/// The columns a note has at the foot of the screen.
+const NOTE_COLUMNS: usize = 120;
 
 /// The file the export writes, beside `settings.ini`.
 pub(super) const FILE_NAME: &str = "larp-settings-export.ini";
@@ -75,28 +75,20 @@ fn entry(section: &'static str, key: &str, value: impl Into<String>) -> Entry {
     Entry { section, key: key.to_owned(), value: value.into() }
 }
 
-/// Start options of the menu that are an action or what shows right now, not
-/// a value the file keeps (the preset's two options are exported themselves).
-fn not_kept(key: &str) -> bool {
-    matches!(key, "graphics_preset" | "panel_shown")
-}
-
-/// What the F10 menu has now, as entries, every excluded key left out.
+/// What the menu has now, as entries, every excluded key left out.
 pub(super) fn snapshot(s: &State) -> Vec<Entry> {
     let mut out = Vec::new();
     for o in &s.opts {
         let text = o.wanted.map_or("default", |i| o.def.choices[i].text);
         out.push(entry(SETTINGS_SECTION, o.def.key, text));
     }
-    out.push(entry(MENU_SECTION, "style", if menu::classic(s) { "classic" } else { "new" }));
-    out.push(entry(MENU_SECTION, "see", menu::see(s).to_string()));
-    out.push(entry(MENU_SECTION, "text", look::text_name(s)));
+    out.push(entry(MENU_SECTION, "text", rows::TEXTS[rows::text_size(s)].0));
     // The console only when it was chosen in the menu: else it follows the host.
     if menu::value(s, "console").is_some() {
         out.push(entry(MENU_SECTION, "console", if menu::series_s(s) { "series-s" } else { "series-x" }));
     }
     for (i, start) in STARTS.iter().enumerate() {
-        if start.store == Store::Menu && !not_kept(start.key) {
+        if start.store == Store::Menu {
             out.push(entry(MENU_SECTION, start.key, start.values[extra::current(s, i)].0));
         }
     }
@@ -123,8 +115,8 @@ pub(super) fn snapshot(s: &State) -> Vec<Entry> {
 /// The export's text.
 pub(super) fn render(entries: &[Entry]) -> String {
     let mut out = String::from(
-        "; VectraSeco settings export (F10 menu). Share this file and import it with\n\
-         ; F10 > Import settings (Picture tab; Display tab in the new look).\n\
+        "; VectraSeco settings export. Share this file and import it in the game\n\
+         ; with Esc > Vectra > General > Import settings.\n\
          ; Never in it: folders (pipeline cache), paths, DLLs, device names,\n\
          ; memory budgets. Unknown keys are ignored and invalid values skipped.\n\n",
     );
@@ -183,8 +175,6 @@ pub(super) fn parse(text: &str) -> Result<Vec<Line>, String> {
 /// A value of the menu's own file to set.
 #[derive(Debug, PartialEq)]
 pub(super) enum MenuSet {
-    Style { classic: bool },
-    See(u8),
     Text(&'static str),
     Console { series_s: bool },
 }
@@ -260,16 +250,9 @@ pub(super) fn plan(lines: &[Line]) -> Plan {
                 },
             },
             MENU_SECTION => match l.key.as_str() {
-                "style" => match l.value.to_ascii_lowercase().as_str() {
-                    "classic" => plan.menu.push(MenuSet::Style { classic: true }),
-                    "new" => plan.menu.push(MenuSet::Style { classic: false }),
-                    _ => bad(&mut plan),
-                },
-                "see" => match l.value.parse::<u8>().ok().filter(|v| menu::SEES.contains(v)) {
-                    Some(v) => plan.menu.push(MenuSet::See(v)),
-                    None => bad(&mut plan),
-                },
-                "text" => match look::text_names().iter().find(|t| t.eq_ignore_ascii_case(&l.value)) {
+                // (Of an export from when there were two styles, and one that let the game show through.)
+                "style" | "see" => {}
+                "text" => match rows::TEXTS.iter().map(|t| t.0).find(|t| t.eq_ignore_ascii_case(&l.value)) {
                     Some(t) => plan.menu.push(MenuSet::Text(t)),
                     None => bad(&mut plan),
                 },
@@ -278,7 +261,7 @@ pub(super) fn plan(lines: &[Line]) -> Plan {
                     "series-x" => plan.menu.push(MenuSet::Console { series_s: false }),
                     _ => bad(&mut plan),
                 },
-                key => match STARTS.iter().position(|st| st.key == key && st.store == Store::Menu && !not_kept(key)) {
+                key => match STARTS.iter().position(|st| st.key == key && st.store == Store::Menu) {
                     None => plan.ignored.push(name),
                     Some(i) => match STARTS[i].values.iter().position(|v| v.0.eq_ignore_ascii_case(&l.value)) {
                         Some(v) => plan.starts.push((i, v)),
@@ -349,20 +332,6 @@ impl Outcome {
     }
 }
 
-/// Whether a start option's change waits for the next start: not the display
-/// mode (set at once, as Alt+Enter does), not the panels' (read at their next
-/// painting), and not live DualSense controls (`ds_trigger_strength`,
-/// `ds_lightbar`, `haptics_gain`, or `ds_haptics` while the mixer hook is active).
-fn start_needs_restart(key: &str) -> bool {
-    start_needs_restart_with_haptics(key, crate::modules::gameinput::dualsense_haptics_live())
-}
-
-fn start_needs_restart_with_haptics(key: &str, haptics_live: bool) -> bool {
-    !matches!(key, "display_mode" | "ds_trigger_strength" | "ds_lightbar" | "haptics_gain")
-        && !key.starts_with("panel_")
-        && !(key == "ds_haptics" && haptics_live)
-}
-
 /// Whether the Controls values to import wait for the next start: only the vehicle camera's
 /// auto-center, without its hook (keyboard driving applies at once).
 fn controls_need_restart(c: &ControlsImport, auto_center_now: AutoCenterMode, hook_active: bool) -> bool {
@@ -388,13 +357,7 @@ pub(super) fn apply(s: &mut State, mut plan: Plan) -> Outcome {
     }
     for set in std::mem::take(&mut plan.menu) {
         match set {
-            MenuSet::Style { classic } => {
-                if menu::classic(s) != classic {
-                    menu::switch_style(s);
-                }
-            }
-            MenuSet::See(v) => menu::set_see(s, v),
-            MenuSet::Text(name) => menu::set_value(s, "text", (name != look::text_names()[0]).then_some(name)),
+            MenuSet::Text(name) => menu::set_value(s, "text", (name != rows::TEXTS[0].0).then_some(name)),
             MenuSet::Console { series_s } => {
                 if menu::console_fixed() {
                     plan.skipped.push((format!("{MENU_SECTION}.console"), "fixed on the command line".to_owned()));
@@ -416,7 +379,7 @@ pub(super) fn apply(s: &mut State, mut plan: Plan) -> Outcome {
         }
         if extra::current(s, i) != v {
             extra::set(s, i, v);
-            restart |= start_needs_restart(key);
+            restart |= extra::needs_restart(key);
         }
         applied += 1;
     }
@@ -535,7 +498,7 @@ pub(super) fn export(s: &State) -> String {
             let full = absolute_clean(&path);
             println!("settings       export: {} values written to {}", entries.len(), full.display());
             show_in_explorer(&full);
-            // One line of the classic panel (74 columns): the path's end if it does not fit.
+            // One line at the foot: the path's end if it does not fit.
             let room = NOTE_COLUMNS.saturating_sub(vectraseco_core::i18n::display_width(&vectraseco_core::i18n::format("share.exported", &[&entries.len(), &""])));
             vectraseco_core::i18n::format("share.exported", &[&entries.len(), &shorten_tail(&full.to_string_lossy(), room)])
         }
@@ -674,7 +637,7 @@ fn pick_file(owner: isize, start: Option<&Path>) -> Result<Option<PathBuf>, Stri
             let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
             let options = dialog.GetOptions()?;
             dialog.SetOptions(options | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST | FOS_NOCHANGEDIR)?;
-            dialog.SetTitle(w!("Import F10 settings (.ini)"))?;
+            dialog.SetTitle(w!("VectraSeco: import settings (.ini)"))?;
             let types = [
                 COMDLG_FILTERSPEC { pszName: w!("Settings (*.ini)"), pszSpec: w!("*.ini") },
                 COMDLG_FILTERSPEC { pszName: w!("All files"), pszSpec: w!("*.*") },
@@ -763,7 +726,7 @@ mod tests {
         let keys: Vec<&str> = plan.settings.iter().map(|&(i, _)| SETTINGS[i].key).collect();
         assert_eq!(keys, ["gamma", "upscaler"]);
         assert!(plan.settings.iter().all(|&(_, pick)| pick.is_none()), "default stays default");
-        assert_eq!(plan.menu, [MenuSet::Style { classic: false }, MenuSet::See(30), MenuSet::Text("large")]);
+        assert_eq!(plan.menu, [MenuSet::Text("large")]);
         assert_eq!(plan.starts.len(), 1);
         let (i, v) = plan.starts[0];
         assert_eq!((STARTS[i].key, STARTS[i].values[v].0), ("advisor", "0"));
@@ -777,7 +740,7 @@ mod tests {
             [("move_up", "Up".to_owned()), ("enter_vehicle", "F, E".to_owned()), ("jump", "none".to_owned())]
         );
         assert_eq!(c.keyboard_driving, Some(true));
-        assert_eq!(plan.count(), 2 + 3 + 1 + 5 + 3);
+        assert_eq!(plan.count(), 2 + 1 + 1 + 5 + 3);
     }
 
     #[test]
@@ -809,7 +772,7 @@ mod tests {
     #[test]
     fn unknown_keys_are_ignored_and_invalid_values_are_skipped() {
         let text = "[larp-settings]\nversion = 1\n[settings]\nno_such_option = 3\ngamma = banana\nupscaler = default\n\
-                    [menu]\nsee = 33\nstyle = sideways\nfuture_thing = 1\n[controls]\nsensitivity = 99\nmove_up = NotAKey\n\
+                    [menu]\ntext = huge\nfuture_thing = 1\n[controls]\nsensitivity = 99\nmove_up = NotAKey\n\
                     invert_y = maybe\n[extras]\nx = 1\n";
         let plan = plan(&parse(text).unwrap());
         assert_eq!(plan.settings.len(), 1);
@@ -818,7 +781,7 @@ mod tests {
         let skipped: Vec<&str> = plan.skipped.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(
             skipped,
-            ["settings.gamma", "menu.see", "menu.style", "controls.sensitivity", "controls.move_up", "controls.invert_y"]
+            ["settings.gamma", "menu.text", "controls.sensitivity", "controls.move_up", "controls.invert_y"]
         );
         assert_eq!(plan.ignored, ["settings.no_such_option", "menu.future_thing", "extras.x"]);
         assert_eq!(plan.count(), 1);
@@ -894,7 +857,7 @@ mod tests {
         let gamma = SETTINGS.iter().position(|d| d.key == "gamma").unwrap();
         let choice = SETTINGS[gamma].choices[0].text;
         let text = format!(
-            "[larp-settings]\nversion = 1\n[settings]\ngamma = {choice}\nbogus = 1\nresolution = D:\\x\n[menu]\nsee = 50\n"
+            "[larp-settings]\nversion = 1\n[settings]\ngamma = {choice}\nbogus = 1\nresolution = D:\\x\n[menu]\ntext = large\n"
         );
         let outcome = apply(&mut s, plan(&parse(&text).unwrap()));
         let saved = std::fs::read_to_string(&path).unwrap_or_default();
@@ -903,7 +866,7 @@ mod tests {
         assert_eq!((outcome.applied, outcome.skipped.len(), outcome.ignored), (2, 1, 1));
         assert_eq!(s.opts[gamma].wanted, Some(0));
         assert!(saved.contains(&format!("gamma = {choice}")), "{saved}");
-        assert_eq!(menu_file, "see = 50\n");
+        assert_eq!(menu_file, "text = large\n");
     }
 
     #[test]
@@ -914,7 +877,7 @@ mod tests {
         let (v0, v1) = (STARTS[adv].values[0].0, STARTS[adv].values[1].0);
         let text = format!(
             "[larp-settings]\nversion = 1\n[settings]\n{k} = default\n{k} = {first}\n\
-             [menu]\nsee = 10\nsee = 40\nadvisor = {v0}\nadvisor = {v1}\n\
+             [menu]\ntext = small\ntext = large\nadvisor = {v0}\nadvisor = {v1}\n\
              [controls]\nsensitivity = 1\nsensitivity = 2\nmove_up = Up\nmove_up = Down\n",
             k = def.key
         );
@@ -922,30 +885,17 @@ mod tests {
         assert!(planned.skipped.is_empty() && planned.ignored.is_empty(), "{:?}", planned.skipped);
         assert_eq!(planned.settings.len(), 1);
         assert_eq!(planned.settings[0].1, Some(0), "the second line's choice");
-        assert_eq!(planned.menu, [MenuSet::See(40)]);
+        assert_eq!(planned.menu, [MenuSet::Text("large")]);
         assert_eq!(planned.starts.len(), 1);
         assert_eq!(STARTS[planned.starts[0].0].values[planned.starts[0].1].0, v1);
         assert_eq!(planned.controls.sensitivity, Some(2.0));
         assert_eq!(planned.controls.binds, [("move_up", "Down".to_owned())]);
         assert_eq!(planned.count(), 1 + 1 + 1 + 2);
         // A later bad line is the one that counts: the earlier good value is not applied.
-        let text = "[larp-settings]\nversion = 1\n[menu]\nsee = 40\nsee = banana\n";
+        let text = "[larp-settings]\nversion = 1\n[menu]\ntext = large\ntext = banana\n";
         let later = plan(&parse(text).unwrap());
         assert!(later.menu.is_empty());
         assert_eq!(later.skipped.len(), 1);
-    }
-
-    #[test]
-    fn panels_and_the_display_mode_do_not_ask_for_a_restart() {
-        assert!(!start_needs_restart("display_mode"));
-        assert!(!start_needs_restart("ds_trigger_strength"));
-        assert!(!start_needs_restart("panel_shown"));
-        assert!(!start_needs_restart("panel_anything"));
-        assert!(!start_needs_restart("ds_lightbar"));
-        assert!(!start_needs_restart("haptics_gain"));
-        assert!(!start_needs_restart_with_haptics("ds_haptics", true));
-        assert!(start_needs_restart_with_haptics("ds_haptics", false));
-        assert!(start_needs_restart("advisor"));
     }
 
     #[test]

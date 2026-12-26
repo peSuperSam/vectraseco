@@ -469,14 +469,14 @@ pub fn plan(optiscaler: Option<Option<&OptiScaler>>, run: Run) -> Plan {
                         );
                     } else if run.backend.is_none() {
                         plan.streamline = true;
-                        say(Level::Info, "frame generation: Streamline backend picked for OptiScaler (VSECO_FG_BACKEND is not set); in F10 set the frame generator to DLSS and frame generation on".to_owned());
+                        say(Level::Info, "frame generation: Streamline backend picked for OptiScaler (VSECO_FG_BACKEND is not set); in the Vectra menu (ESC > Vectra > Performance) turn Frame generation on and set Technology to DLSS".to_owned());
                     }
                 }
                 Route::ItsOwn => {
                     say(
                         Level::Info,
                         format!(
-                            "OptiScaler generates frames by itself (FGInput={input}, FGOutput={output}) from what it hooks: keep VectraSeco's own frame generation off in F10, or both generate"
+                            "OptiScaler generates frames by itself (FGInput={input}, FGOutput={output}) from what it hooks: keep VectraSeco's own frame generation off in the Vectra menu (ESC > Vectra), or both generate"
                         ),
                     );
                     plan.note = Some(format!(

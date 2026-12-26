@@ -408,6 +408,36 @@ pub(crate) fn fit_viewport(back: [u32; 2], picture: [u32; 2]) -> Option<D3D12_VI
     })
 }
 
+/// Whether a picture of `size` has black bars in the window it is shown in,
+/// unless it is stretched (the settings menu offers that only then).
+pub fn window_leaves_bars(size: (u32, u32)) -> bool {
+    crate::host::shown_client_size().is_some_and(|win| aspect_viewport_for([size.0, size.1], win).is_some())
+}
+
+/// Whether the window the picture is shown in is wider than 16:9.
+pub fn window_is_wide() -> bool {
+    crate::host::shown_client_size().is_some_and(|[w, h]| w as f32 / h as f32 > 16.0 / 9.0 * 1.01)
+}
+
+/// Where the point `(x, y)` of the window's client area (of size `client`) is
+/// in a panel's picture painted for an output of `size`: the window's stretch
+/// and the bars taken back. Outside the picture the point is past its edges.
+pub fn in_picture(size: (u32, u32), client: (i32, i32), (x, y): (i32, i32)) -> Option<(f32, f32)> {
+    point_in(size, client, (x, y), aspect_viewport([size.0, size.1]))
+}
+
+fn point_in(size: (u32, u32), client: (i32, i32), (x, y): (i32, i32), shown: Option<D3D12_VIEWPORT>) -> Option<(f32, f32)> {
+    if client.0 <= 0 || client.1 <= 0 {
+        return None;
+    }
+    let (w, h) = (size.0 as f32, size.1 as f32);
+    let (bx, by) = (x as f32 / client.0 as f32 * w, y as f32 / client.1 as f32 * h);
+    Some(match shown {
+        Some(v) if v.Width > 0.0 && v.Height > 0.0 => ((bx - v.TopLeftX) / v.Width * w, (by - v.TopLeftY) / v.Height * h),
+        _ => (bx, by),
+    })
+}
+
 pub(crate) fn aspect_viewport(buf: [u32; 2]) -> Option<D3D12_VIEWPORT> {
     static STRETCH: OnceLock<bool> = OnceLock::new();
     if *STRETCH
@@ -581,6 +611,21 @@ mod tests {
         assert!(!maps_interface(true, true, native, [5120, 1440]));
         assert!(!maps_interface(true, false, None, [5120, 1440]));
         assert!(!maps_interface(true, false, native, [3440, 1440]));
+    }
+
+    /// The pointer in the settings menu's picture on a 21:9 window: the middle
+    /// is the middle, and the picture's left edge is where its bar ends.
+    #[test]
+    fn a_point_of_the_window_is_found_in_the_picture() {
+        let (size, client) = ((1920, 1080), (3440, 1440));
+        let shown = aspect_viewport_for([size.0, size.1], [client.0 as u32, client.1 as u32]);
+        assert!(shown.is_some());
+        let near = |a: Option<(f32, f32)>, b: (f32, f32)| a.is_some_and(|a| (a.0 - b.0).abs() < 1.0 && (a.1 - b.1).abs() < 1.0);
+        assert!(near(point_in(size, client, (1720, 720), shown), (960.0, 540.0)));
+        assert!(near(point_in(size, client, (440, 0), shown), (0.0, 0.0)));
+        assert!(near(point_in(size, client, (3000, 1440), shown), (1920.0, 1080.0)));
+        assert!(near(point_in(size, (960, 540), (480, 270), None), (960.0, 540.0)));
+        assert_eq!(point_in(size, (0, 0), (1, 1), None), None);
     }
 
     #[test]

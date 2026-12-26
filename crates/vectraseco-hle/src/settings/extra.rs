@@ -41,7 +41,7 @@ pub(super) const STARTS: &[Start] = &[
     Start {
         key: "vehicle_auto_center",
         store: Store::Controls,
-        values: &[("1", "menu.choice.on"), ("auto", "menu.choice.auto"), ("0", "menu.choice.off")],
+        values: &[("1", "vectra.v.at_once"), ("auto", "vectra.v.after"), ("0", "vectra.v.never")],
         first: Some("VSECO_VEHICLE_AUTO_CENTER"),
     },
     Start {
@@ -130,12 +130,6 @@ pub(super) const STARTS: &[Start] = &[
     },
     Start { key: "advisor", store: Store::Menu, values: ON_OFF, first: Some("VSECO_NO_ADVISOR") },
     Start {
-        key: "panel_shown",
-        store: Store::Menu,
-        values: &[("0", "menu.choice.off"), ("mini", "look.perf.small"), ("1", "look.perf.medium")],
-        first: None,
-    },
-    Start {
         key: "panel_scale",
         store: Store::Menu,
         values: &[("50", "50%"), ("60", "60%"), ("70", "70%"), ("80", "80%"), ("90", "90%"), ("100", "100%"), ("110", "110%"), ("120", "120%"), ("130", "130%"), ("140", "140%"), ("150", "150%")],
@@ -175,23 +169,14 @@ pub(super) const STARTS: &[Start] = &[
     Start {
         key: "stream_budget",
         store: Store::Menu,
-        values: &[("", "menu.value.default"), ("2000", "2000 MB"), ("3000", "3000 MB"), ("4000", "4000 MB"), ("5000", "5000 MB"), ("6000", "6000 MB")],
+        values: &[("", "menu.choice.auto"), ("2000", "2000 MB"), ("3000", "3000 MB"), ("4000", "4000 MB"), ("5000", "5000 MB"), ("6000", "6000 MB")],
         first: Some("--stream-budget"),
     },
     Start {
         key: "card_budget",
         store: Store::Menu,
-        values: &[("", "menu.value.default"), ("4096", "4096 MB"), ("6144", "6144 MB"), ("8192", "8192 MB"), ("10240", "10240 MB"), ("12288", "12288 MB")],
+        values: &[("", "menu.choice.auto"), ("4096", "4096 MB"), ("6144", "6144 MB"), ("8192", "8192 MB"), ("10240", "10240 MB"), ("12288", "12288 MB")],
         first: Some("--card-budget"),
-    },
-    Start {
-        key: "graphics_preset",
-        store: Store::Menu,
-        values: &[
-            ("performance", "menu.choice.performance"),
-            ("restore", "look.preset.performance.restore"),
-        ],
-        first: None,
     },
 ];
 
@@ -285,14 +270,7 @@ fn current_controls_index(o: &Start) -> usize {
 
 /// The index of a start option's value as kept (0, the default, when not kept).
 pub(super) fn current(s: &State, i: usize) -> usize {
-    if STARTS[i].key == "graphics_preset" {
-        return usize::from(performance_backup_available(s));
-    }
     let o = &STARTS[i];
-    if o.key == "panel_shown" {
-        // (What shows now: F9 changes it too.)
-        return vectraseco_gpu::overlay::perf::size() as usize;
-    }
     match o.store {
         Store::Menu => menu::value(s, o.key)
             .and_then(|k| o.values.iter().position(|(v, _)| *v == k))
@@ -303,8 +281,25 @@ pub(super) fn current(s: &State, i: usize) -> usize {
 
 /// The value an option has when the file has none: the first, but for the panels' size, whose
 /// default (100 %) is in the middle so that smaller sizes come before it.
-fn default_of(o: &Start) -> usize {
+pub(super) fn default_of(o: &Start) -> usize {
     if o.key == "panel_scale" { o.values.iter().position(|(v, _)| *v == "100").unwrap_or(0) } else { 0 }
+}
+
+/// Whether a start option's change waits for the next start: not the display
+/// mode (set at once, as Alt+Enter does), not the panel's (read at its next
+/// painting), not live DualSense controls, not the mouse's, nor the vehicle
+/// camera's while its hook is there.
+pub(super) fn needs_restart(key: &str) -> bool {
+    needs_restart_with(key, crate::modules::gameinput::dualsense_haptics_live(), crate::vehicle::auto_center_hook_active())
+}
+
+fn needs_restart_with(key: &str, haptics_live: bool, auto_center_live: bool) -> bool {
+    match key {
+        "display_mode" | "perf_overlay" | "ds_trigger_strength" | "ds_lightbar" | "haptics_gain" | "sensitivity" | "invert_y" | "wheel_invert" => false,
+        "ds_haptics" => !haptics_live,
+        "vehicle_auto_center" => !auto_center_live,
+        _ => !key.starts_with("panel_"),
+    }
 }
 
 /// Whether what goes first (the environment, the command line) fixes the option.
@@ -337,12 +332,6 @@ pub fn set_by_menu(var: &'static str) {
 pub(super) fn set(s: &mut State, i: usize, to: usize) {
     let o = &STARTS[i];
     let value = o.values[to].0;
-    if o.key == "panel_shown" {
-        // At once and not kept: the panel at the start is `perf_overlay`'s.
-        vectraseco_gpu::overlay::perf::set_size(vectraseco_gpu::overlay::perf::Size::of(to as u32));
-        println!("settings       menu: panel_shown -> {}", name(o.values[to].1));
-        return;
-    }
     match o.store {
         Store::Menu => menu::set_value(s, o.key, (to != default_of(o) && !value.is_empty()).then_some(value)),
         Store::Controls => {
@@ -375,6 +364,12 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
         // At once: the panels read it at their next painting.
         vectraseco_gpu::overlay::panels::set(o.key, value);
         println!("settings       menu: {} -> {}", o.key, name(o.values[to].1));
+        return;
+    }
+    if o.key == "perf_overlay" {
+        use vectraseco_gpu::overlay::perf;
+        perf::set_size(perf::Size::of(to as u32));
+        println!("settings       menu: perf_overlay -> {}", name(o.values[to].1));
         return;
     }
     if o.key == "display_mode" {
@@ -434,93 +429,6 @@ pub(super) fn alt_enter_switched(s: &mut State, borderless: bool) {
     println!("settings       Alt+Enter: display_mode -> {} (kept for the next start)", name(o.values[to].1));
 }
 
-const PERFORMANCE_SETTINGS: &[(&str, &str)] = &[
-    ("upscaler_mode", "ultra performance"),
-    ("texture_detail", "2 levels down"),
-];
-const PERFORMANCE_BACKUP_MARKER: &str = "performance_preset_backup";
-
-fn performance_backup_key(key: &str) -> String {
-    format!("{PERFORMANCE_BACKUP_MARKER}_{key}")
-}
-
-pub(super) fn performance_backup_available(s: &State) -> bool {
-    menu::value(s, PERFORMANCE_BACKUP_MARKER).as_deref() == Some("1")
-}
-
-/// Apply only the two graphics options with a documented, direct performance
-/// trade-off. Save their previous values in menu_style.ini for later restore.
-pub(super) fn apply_performance_preset(s: &mut State) {
-    let had_backup = performance_backup_available(s);
-    let targets: Vec<(usize, &str, super::Pick)> = PERFORMANCE_SETTINGS
-        .iter()
-        .filter_map(|&(key, value)| {
-            let index = s.opts.iter().position(|o| o.def.key == key)?;
-            let opt = &s.opts[index];
-            if opt.env.is_some() {
-                return None;
-            }
-            Some((index, key, super::parse(opt.def, value)?))
-        })
-        .collect();
-
-    if targets.is_empty() {
-        s.menu.note = Some(vectraseco_core::i18n::text("look.preset.performance.fixed").to_owned());
-        return;
-    }
-
-    if !had_backup {
-        for &(index, key, _) in &targets {
-            let opt = &s.opts[index];
-            let previous = opt.wanted.map_or_else(
-                || "default".to_owned(),
-                |i| opt.def.choices[i].text.to_owned(),
-            );
-            menu::set_value(s, &performance_backup_key(key), Some(&previous));
-        }
-        menu::set_value(s, PERFORMANCE_BACKUP_MARKER, Some("1"));
-    }
-
-    for (index, _, value) in targets {
-        menu::change(s, index, value);
-    }
-    s.menu.note = Some(vectraseco_core::i18n::text("look.preset.performance.applied").to_owned());
-}
-
-/// Restore the exact values captured before the first preset application.
-pub(super) fn restore_performance_preset(s: &mut State) {
-    if !performance_backup_available(s) {
-        s.menu.note = Some(vectraseco_core::i18n::text("look.preset.performance.no_backup").to_owned());
-        return;
-    }
-
-    let previous: Vec<(usize, super::Pick)> = PERFORMANCE_SETTINGS
-        .iter()
-        .filter_map(|&(key, _)| {
-            let value = menu::value(s, &performance_backup_key(key))?;
-            let index = s.opts.iter().position(|o| o.def.key == key)?;
-            Some((index, super::parse(s.opts[index].def, &value)?))
-        })
-        .collect();
-
-    for (index, value) in previous {
-        menu::change(s, index, value);
-    }
-    for &(key, _) in PERFORMANCE_SETTINGS {
-        menu::set_value(s, &performance_backup_key(key), None);
-    }
-    menu::set_value(s, PERFORMANCE_BACKUP_MARKER, None);
-    s.menu.note = Some(vectraseco_core::i18n::text("look.preset.performance.restored").to_owned());
-}
-
-pub(super) fn toggle_performance_preset(s: &mut State) {
-    if performance_backup_available(s) {
-        restore_performance_preset(s);
-    } else {
-        apply_performance_preset(s);
-    }
-}
-
 // ---------------------------------------------------------------- restart
 
 /// Starts larp again with the same command line and ends this run. The
@@ -576,8 +484,8 @@ pub(super) fn heap() -> Option<Option<u32>> {
     *HEAP.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The sizes `larp nv-profile` sets.
-pub(super) const HEAPS: [u32; 2] = [1024, 2048];
+/// The driver's own size in MiB, without a profile.
+pub(super) const HEAP_DEFAULT: u32 = 512;
 
 /// The heap's size asked of `larp nv-profile` in this run, if any.
 static ASKED: Mutex<Option<u32>> = Mutex::new(None);
@@ -598,13 +506,16 @@ unsafe extern "system" {
     ) -> isize;
 }
 
-/// Runs `larp nv-profile --mb <mb>` as Administrator (Windows asks first)
-/// for vectraseco.exe and the title's executable. True if it was started.
+/// Runs `vectraseco nv-profile --mb <mb>` as Administrator (Windows asks first)
+/// for vectraseco.exe and the title's executable, or `--remove` for the driver's
+/// own size. True if it was started.
 pub(super) fn set_heap(mb: u32) -> bool {
     let Ok(exe) = std::env::current_exe() else { return false };
     let mut params = format!("nv-profile --mb {mb}");
     // `larp run <title exe> ...`: the title's executable by its name.
-    if let Some(title) = std::env::args().nth(2).as_deref().and_then(|a| std::path::Path::new(a).file_name().map(|n| n.to_string_lossy().into_owned()))
+    if mb == HEAP_DEFAULT {
+        params = "nv-profile --remove".to_owned();
+    } else if let Some(title) = std::env::args().nth(2).as_deref().and_then(|a| std::path::Path::new(a).file_name().map(|n| n.to_string_lossy().into_owned()))
         && title.to_ascii_lowercase().ends_with(".exe")
     {
         params.push_str(&format!(" --exe \"{title}\""));
@@ -722,22 +633,6 @@ mod tests {
         assert!(still_a_folder);
     }
 
-    #[test]
-    fn performance_preset_only_uses_known_picture_settings() {
-        for &(key, value) in PERFORMANCE_SETTINGS {
-            let setting = vectraseco_game::settings::SETTINGS
-                .iter()
-                .find(|setting| setting.key == key)
-                .unwrap();
-            assert_eq!(
-                setting.page,
-                vectraseco_game::settings::Page::Picture,
-                "{key} must remain a tested picture setting"
-            );
-            assert!(super::super::parse(setting, value).is_some(), "{key} must offer {value}");
-        }
-    }
-
     /// Alt+Enter keeps the mode it switched to in the menu's file, the way
     /// the menu's row does: borderless written, windowed (the default) taken
     /// out, and a switch to what is already kept writes nothing.
@@ -783,6 +678,17 @@ mod tests {
         assert_eq!(controls_value_in(text, "invert_y").as_deref(), Some("0"));
         assert_eq!(controls_value_in(text, "wheel_invert").as_deref(), Some("1"));
         assert_eq!(controls_value_in(text, "vehicle_auto_center"), None);
+    }
+
+    #[test]
+    fn panels_and_the_display_mode_do_not_ask_for_a_restart() {
+        let needs = |key| needs_restart_with(key, false, false);
+        for key in ["display_mode", "ds_trigger_strength", "panel_anything", "ds_lightbar", "haptics_gain", "sensitivity"] {
+            assert!(!needs(key), "{key}");
+        }
+        assert!(needs("ds_haptics") && needs("vehicle_auto_center") && needs("advisor"));
+        assert!(!needs_restart_with("ds_haptics", true, false));
+        assert!(!needs_restart_with("vehicle_auto_center", false, true));
     }
 
     #[test]

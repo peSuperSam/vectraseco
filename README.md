@@ -51,7 +51,7 @@ From 0.1.2 to 0.1.3: about 7% more FPS on average and a 33% higher 1% low, which
 
 - **PC:** Ryzen 7 5800X3D, RX 9060 XT 16 GB, 16 GB RAM, Windows 11.
 - **Settings:** Series X profile, 1080p, FSR Quality, no frame generation.
-- **Method:** the built-in benchmark (F10) over the same three recorded camera routes, about 8 minutes a run, at a sunny noon, on 2026-12-23. Each figure is the mean of two runs with the shader cache already built (0.1.1 had one more run before them, not counted, as its cache was new). All three versions are the generic Windows build.
+- **Method:** the built-in benchmark (ESC > Vectra > Benchmark) over the same three recorded camera routes, about 8 minutes a run, at a sunny noon, on 2026-12-23. Each figure is the mean of two runs with the shader cache already built (0.1.1 had one more run before them, not counted, as its cache was new). All three versions are the generic Windows build.
 - **Limits:** this is one PC, and results on others will differ. Two runs of the same version were up to 2.1 FPS apart. Rare long frames remain: the first 0.1.3 run had two of about 0.4 seconds, so its 0.1% low was 8.3 against 17.3 in the second.
 
 ---
