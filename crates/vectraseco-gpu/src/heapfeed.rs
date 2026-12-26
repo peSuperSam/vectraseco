@@ -556,7 +556,7 @@ static FEED: Mutex<Feed> = Mutex::new(Feed {
     coalesced_blocks: Vec::new(),
     scratch: Vec::new(),
     block_buf: Vec::new(),
-    staging: Staging::new("upload memory of the fed graphics heap", uploads_made),
+    staging: Staging::new("upload memory of the fed graphics heap", true, uploads_made),
     cards_own: Vec::new(),
     #[cfg(feature = "diagnostics")]
     regions: Vec::new(),
@@ -1374,6 +1374,14 @@ pub fn cards_own(ranges: &[(usize, usize)]) {
         }
     }
     feed().cards_own = joined;
+}
+
+/// Diagnostics: whether the card alone writes title address `at` ([`cards_own`]).
+#[cfg(feature = "diagnostics")]
+pub(crate) fn card_owns(at: usize) -> bool {
+    let feed = feed();
+    let i = feed.cards_own.partition_point(|&(_, b)| b <= at);
+    feed.cards_own.get(i).is_some_and(|&(a, _)| a <= at)
 }
 
 /// The heap's named parts are now `named` (the title's frame heaps' buffers

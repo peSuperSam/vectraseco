@@ -148,6 +148,9 @@ pub(super) struct Deferred {
     /// (`crate::heapfeed::Reads`).
     #[cfg(feature = "diagnostics")]
     pub(super) fed_reads: crate::heapfeed::Reads,
+    /// Diagnostics: the indirect records the CPU wrote, as recorded.
+    #[cfg(feature = "diagnostics")]
+    pub(super) records: crate::argstat::Records,
     /// The list ends at a bottom-of-pipe value write that a queue may wait
     /// for (`crate::list`'s cut at such a write): its submission signals
     /// the host queue's fence right behind it ([`Host::submit`]).
@@ -195,6 +198,8 @@ impl Deferred {
             heap_constants,
             #[cfg(feature = "diagnostics")]
             fed_reads,
+            #[cfg(feature = "diagnostics")]
+            records,
             ends_at_write,
         } = self;
         ALIVE[6].fetch_sub(uploads.len() as u64, Ordering::Relaxed);
@@ -223,6 +228,8 @@ impl Deferred {
         heap_constants.reuse();
         #[cfg(feature = "diagnostics")]
         fed_reads.reuse();
+        #[cfg(feature = "diagnostics")]
+        records.reuse();
         *ends_at_write = false;
     }
 }
@@ -433,6 +440,8 @@ impl HostList {
             // copies are sent.
             #[cfg(feature = "diagnostics")]
             deferred.fed_reads.check();
+            #[cfg(feature = "diagnostics")]
+            deferred.records.check();
             had_work
         };
         // Diagnostics: the pass recorder's executions on the list get their

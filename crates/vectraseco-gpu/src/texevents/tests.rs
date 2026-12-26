@@ -77,7 +77,7 @@ fn take_finds_nothing_waiting_in_an_empty_queue() {
     // drain has nothing to put ahead of the lists and the queue stays empty.
     assert!(super::take().is_none());
     assert!(super::take().is_none());
-    assert!(super::take_objects().is_empty());
+    assert!(super::take_objects(0).is_empty());
 }
 
 #[test]
@@ -206,4 +206,96 @@ fn a_slot_made_again_at_its_address_shows_the_newer_texture() {
     assert!(r.by_address.is_empty() && !r.by_handle.contains_key(&slot));
     r.forget_slot(other);
     assert!(!filter.may_have(slot) && filter.matches(&r.by_handle, &r.lingering));
+}
+
+#[test]
+#[ignore = "requires D3D12 upload buffers"]
+fn texture_object_pieces_lie_on_the_placement_and_apart() {
+    let lens = [1u64, 1000, 4096, 1_044_480];
+    let pieces: Vec<_> = lens
+        .iter()
+        .map(|&len| super::objects::object_piece(len).expect("upload memory"))
+        .collect();
+    let mut last: Option<(usize, u64)> = None;
+    for (piece, len) in pieces.iter().zip(lens) {
+        assert_eq!(piece.offset % super::PLACEMENT, 0);
+        let arena = piece.arena.expect("an arena's");
+        if let Some((_, end)) = last.filter(|&(at, _)| at == arena) {
+            assert!(piece.offset >= end, "pieces of one arena lie apart");
+        }
+        last = Some((arena, piece.offset + len));
+        // SAFETY: the piece's own bytes.
+        unsafe { std::ptr::write_bytes(piece.data, 0x5a, len as usize) };
+    }
+    // Over an arena's largest piece: a buffer of its own.
+    let own = super::objects::object_piece(8 << 20).expect("upload memory");
+    assert!(own.arena.is_none() && own.offset == 0);
+}
+
+#[test]
+fn small_tiled_textures_are_put_together_beside_with_the_same_bytes() {
+    use vectraseco_formats::texture::{Desc, Dimension, Layout, Swizzle};
+    for (swizzle, element_bytes) in [
+        (Swizzle::LINEAR, 4),
+        (Swizzle::SW_4KB_S, 1),
+        (Swizzle::SW_64KB_S, 4),
+        (Swizzle::SW_64KB_S, 8),
+    ] {
+        let (width, height) = (480u32, 272u32);
+        let layout = Layout::new(&Desc {
+            dimension: Dimension::Tex2d,
+            width,
+            height,
+            depth: 1,
+            mips: 1,
+            element_bytes,
+            block: 1,
+            samples: 1,
+            swizzle,
+        })
+        .unwrap();
+        let pitch = (width * element_bytes).next_multiple_of(256);
+        // The last row stops at its texels, as the host says it.
+        let total = u64::from(pitch * (height - 1) + width * element_bytes);
+        let whole = (pitch * height) as usize;
+        let parts = [crate::texture::Part {
+            mip: 0,
+            slice: 0,
+            footprint: super::D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                Offset: 0,
+                Footprint: super::D3D12_SUBRESOURCE_FOOTPRINT {
+                    Width: width,
+                    Height: height,
+                    Depth: 1,
+                    RowPitch: pitch,
+                    ..Default::default()
+                },
+            },
+            rows: height,
+        }];
+        let tiled: Vec<u8> = (0..layout.size).map(|i| (i * 31 + 7) as u8).collect();
+        let (mut straight, mut piece) = (vec![0u8; whole], vec![0u8; whole]);
+        assert!(crate::texture::detile_into(
+            &layout,
+            &tiled,
+            straight.as_mut_ptr(),
+            &parts
+        ));
+        assert!(super::objects::detile_piece(
+            &layout,
+            &tiled,
+            piece.as_mut_ptr(),
+            &parts,
+            total
+        ));
+        let row = (width * element_bytes) as usize;
+        for y in 0..height as usize {
+            let at = y * pitch as usize;
+            assert_eq!(straight[at..at + row], piece[at..at + row]);
+        }
+    }
+    assert!(super::objects::beside(Swizzle::SW_4KB_S, 1, 1 << 20));
+    assert!(!super::objects::beside(Swizzle::SW_4KB_S, 8, 1 << 20));
+    assert!(!super::objects::beside(Swizzle::LINEAR, 1, 1 << 20));
+    assert!(!super::objects::beside(Swizzle::SW_4KB_S, 1, 5 << 20));
 }

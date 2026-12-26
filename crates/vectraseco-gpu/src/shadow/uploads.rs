@@ -313,6 +313,7 @@ static OWNED_SENDS: Mutex<Sends> = Mutex::new(Sends {
     sends: Vec::new(),
     staging: crate::staging::Staging::new(
         "upload memory of buffer objects and taken buffers",
+        true,
         crate::bufobj::upload_memory,
     ),
 });

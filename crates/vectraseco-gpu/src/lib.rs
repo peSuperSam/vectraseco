@@ -20,6 +20,8 @@ mod aftermath;
 mod ahead;
 mod allocators;
 pub mod antilag;
+#[cfg(feature = "diagnostics")]
+mod argstat;
 mod askwhy;
 mod barriers;
 mod bufobj;

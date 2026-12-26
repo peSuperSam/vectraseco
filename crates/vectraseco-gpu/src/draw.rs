@@ -4660,6 +4660,13 @@ impl State {
                 if parts.is_some() { " in parts" } else { "" }
             )
         });
+        #[cfg(feature = "diagnostics")]
+        list.indirect_record(
+            (kind, max),
+            (arguments, len),
+            &args,
+            counter.as_ref().map(|(s, _)| &***s),
+        );
         // SAFETY: an open list with everything set; the scratch buffer and
         // host copies are kept alive by the list, and the signature is cached.
         unsafe {
