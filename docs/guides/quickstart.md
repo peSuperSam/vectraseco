@@ -69,15 +69,15 @@ With VectraSeco's `vectraseco.exe`, you **do not** need NVIDIA Profile Inspector
 
 ### Step 4 — Choose `series-s.cmd` or `series-x.cmd` by VRAM
 
-| GPU VRAM | Recommended Launcher | Recommended `options.ini` | Recommended `F10` Menu Settings |
+| GPU VRAM | Recommended Launcher | Recommended `options.ini` | Recommended Vectra Menu Settings |
 |---|---|---|---|
-| **16–32 GB** (RTX 4080/4090/5070 Ti/5080/5090, RX 7900/9070 XT) | `series-x.cmd` | `stream_budget = default` | DLSS/FSR Quality, Frame Gen 2x–4x, Reflex On |
+| **16–32 GB** (RTX 4080/4090/5070 Ti/5080/5090, RX 7900/9070 XT) | `series-x.cmd` | `stream_budget = default` | DLSS/FSR Quality, Frame Gen 2x–4x, Low latency On |
 | **12 GB** (RTX 3060 12GB, 4070, 5070, RX 6700 XT / 9060 XT) | `series-s.cmd` *(or `series-x.cmd` w/ budget)* | `stream_budget = 3000` (if Series X) | DLSS/FSR Quality or Balanced, Frame Gen 2x |
-| **8–10 GB** (RTX 3070, 3070 Ti, 3080 10GB, 4060 Ti 8GB) | **`series-s.cmd`** | `stream_budget = 2500` (8 GB cards: auto ≈2500 if unset) | DLSS Quality or Balanced, Frame Gen 2x, Texture Detail Default/-1 |
-| **6 GB** (RTX 2060, 3060 Laptop, 4050 Laptop — *tight!*) | **`series-s.cmd`** | `stream_budget = default` (auto ≈1700–2000 on 6 GB cards; do **not** set it lower) | DLSS Performance, Texture Detail -2, close browsers/overlays |
+| **8–10 GB** (RTX 3070, 3070 Ti, 3080 10GB, 4060 Ti 8GB) | **`series-s.cmd`** | `stream_budget = 2500` (8 GB cards: auto ≈2500 if unset) | DLSS Quality or Balanced, Frame Gen 2x, Texture detail Full or Reduced |
+| **6 GB** (RTX 2060, 3060 Laptop, 4050 Laptop — *tight!*) | **`series-s.cmd`** | `stream_budget = default` (auto ≈1700–2000 on 6 GB cards; do **not** set it lower) | DLSS Performance, Texture detail Minimum, close browsers/overlays |
 
 > [!WARNING]
-> **Don't slash `stream_budget` on small cards.** Left at `default`, the title keeps its own streaming budget (just under 4000 MB with `series-s.cmd`, just under 6000 MB with `series-x.cmd`). On cards with less than 10 GiB of dedicated VRAM, VectraSeco lowers it automatically to a third of the card's memory (or of the process's current card budget, whichever is smaller), and `play.log` says so: `streamed memory: the title's pool budget lowered from N MB to M MB`. A manual value far below that starves streaming. Textures and models stay low-detail, missing, or pop in late, and during a scripted streaming wait (prologue, prison → heist, bank heist) the title's own deadlock check can end the run with `0x80000003` at `+0x2279daa` (see [Troubleshooting](troubleshooting.md#3-diagnosing-exit--2147483645-0x80000003-by-exact-crash-offset)). To save VRAM on a 6 GB card, use `series-s.cmd`, lower **Texture Detail** in `F10`, and close other GPU-heavy apps instead.
+> **Don't slash `stream_budget` on small cards.** Left at `default`, the title keeps its own streaming budget (just under 4000 MB with `series-s.cmd`, just under 6000 MB with `series-x.cmd`). On cards with less than 10 GiB of dedicated VRAM, VectraSeco lowers it automatically to a third of the card's memory (or of the process's current card budget, whichever is smaller), and `play.log` says so: `streamed memory: the title's pool budget lowered from N MB to M MB`. A manual value far below that starves streaming. Textures and models stay low-detail, missing, or pop in late, and during a scripted streaming wait (prologue, prison → heist, bank heist) the title's own deadlock check can end the run with `0x80000003` at `+0x2279daa` (see [Troubleshooting](troubleshooting.md#3-diagnosing-exit--2147483645-0x80000003-by-exact-crash-offset)). To save VRAM on a 6 GB card, use `series-s.cmd`, lower **Texture detail** in the Vectra menu, and close other GPU-heavy apps instead.
 
 > [!NOTE]
 > **Do I always launch via `series-s.cmd` or `series-x.cmd`?**
@@ -166,7 +166,7 @@ For which generator works on which card, and the OptiScaler + MFG Unlocker setup
 
 Use this when you want DLSS Frame Generation / Multi-Frame Generation through [MFG Unlocker](https://github.com/dashdogy/MFG-Unlocker) (typically on RTX 30-series cards), or the built-in unlocker on RTX 40/50. An external unlocker hooks NVIDIA Streamline, not VectraSeco's default NGX path. The Streamline backend is picked automatically for the unlocker when the files are there (#133, #492, #438, #473).
 
-Set this in `VectraSeco\bin\launch.ps1` (or in the shell before `vectraseco.exe run`), or turn on **MFG Unlocker** in the `F10` menu (**Frames** tab, under *Compatibility mods*):
+Set this in `VectraSeco\bin\launch.ps1` (or in the shell before `vectraseco.exe run`), or turn on **MFG Unlocker** in ESC → Vectra → Advanced:
 
 ```powershell
 $env:VSECO_MFG_UNLOCKER = '1'
@@ -194,7 +194,7 @@ On RTX 40 Ada and RTX 50 Blackwell, `VSECO_MFG_UNLOCKER=1` enables VectraSeco's 
 
    The DLSS Super Resolution model (`nvngx_dlss.dll`) can stay in the usual `bin\dlss` folder even if Streamline is in `bin\streamline`: Streamline is also given that model folder as a plugin search path (#1080, #1250).
 
-3. **In game.** In the `F10` menu, set the frame generator to DLSS and turn frame generation on. Then choose the multiplier in the **MFG Unlocker menu** (Backspace by default), not only in `F10`.
+3. **In game.** In ESC → Vectra → Performance, turn **Frame generation** on and set **Technology** to DLSS. Then choose the multiplier in the **MFG Unlocker menu** (Backspace by default), not only in the Vectra menu.
 
 On some setups an external unlocker stays at 2x even when a higher multiplier is asked for — for example an RTX 30-series card when the title is not on NVIDIA's list. That cap comes from the unlocker / DLSS-G, not from a VectraSeco switch. On RTX 20/30, an external unlocker's NGX detours can also make VectraSeco's DLSS Super Resolution fail with `0xBAD00004` while Streamline frame generation still works (#818, #1080); a warning is logged.
 

@@ -174,7 +174,7 @@ pub unsafe fn install(blake3_hex: &str, base: usize) {
         Ok(()) => {
             // SAFETY: the caller's image, of the build checked above.
             unsafe { vehicle::know_image(base) };
-            tracing::info!("field of view: hook installed (F10, the four FOV rows)");
+            tracing::info!("field of view: hook installed (the field of view options)");
         }
         Err(e) => tracing::warn!(error = %e, "field of view: not hooked, the FOV options do nothing"),
     }

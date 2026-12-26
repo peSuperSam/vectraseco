@@ -245,7 +245,7 @@ pub unsafe fn install(blake3_hex: &str, base: usize) {
     RETURN_STUB.store(stub, Ordering::Release);
     // SAFETY: the caller's promise; the bytes are checked to be that call first.
     match unsafe { callhook::redirect_call(base + BUILD_CALL_SITE, base + BUILDER, building) } {
-        Ok(()) => tracing::info!("screen effects: hook installed (F10: vignette, film grain, lens flares)"),
+        Ok(()) => tracing::info!("screen effects: hook installed (vignette, film grain, lens flares)"),
         Err(e) => tracing::warn!(error = %e, "screen effects: not hooked, the vignette, film grain and lens flares options do nothing"),
     }
 }

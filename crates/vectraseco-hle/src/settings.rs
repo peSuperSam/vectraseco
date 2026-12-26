@@ -1,7 +1,8 @@
 //! The layer's settings for the title (`vectraseco_game::settings`): the
 //! settings file beside the saves, the values it gives put into the
 //! title's settings blocks at the title's own points, and the menu over
-//! the game that changes them (F10, [`input`]).
+//! the game that changes them ([`input_with_state`], opened from the title's
+//! pause menu, [`pause`]).
 //!
 //! How a value reaches the title: at the entry of every
 //! `frame_settings_mgr_apply` ([`applying`]), the block the title is about
@@ -18,11 +19,15 @@
 //! boundary before it makes the renderer's resources again
 //! (`vectraseco_game::settings::When::Reset`).
 
+mod canvas;
 mod extra;
 mod file;
 mod look;
 mod menu;
+pub mod pause;
+mod pointer;
 pub mod recommend;
+mod rows;
 mod share;
 
 use std::path::{Path, PathBuf};
@@ -36,6 +41,9 @@ pub use menu::{
     BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, TOGGLE, UP, from_pad,
     input_with_state, is_open,
 };
+pub(crate) use menu::{VK_F10, f10_tells};
+#[cfg(windows)]
+pub(crate) use pointer::{closed as pointer_closed, message as pointer_message};
 #[cfg(test)]
 pub(crate) use menu::{SWALLOW_MAX, Swallow};
 
@@ -102,33 +110,6 @@ impl Opt {
                 Some(v) => format!("title ({})", self.number(v)),
                 None => "title".to_owned(),
             },
-        }
-    }
-
-    /// Display text for the F10 overlay menu (localised, unlike [`Self::text`]).
-    fn display_text(&self, pick: Pick) -> String {
-        match pick {
-            Some(i) => display_choice(self.def.target, self.def.choices[i].text),
-            None if let Some(ours) = self.def.target.layer_default() => {
-                let default_word = vectraseco_core::i18n::text("menu.value.default");
-                let ours_label = match self.def.target {
-                    Target::Upscaler | Target::FrameGenerator => {
-                        vectraseco_core::i18n::text("menu.default.dlss_or_fsr").to_owned()
-                    }
-                    _ => display_choice(self.def.target, ours),
-                };
-                format!("{default_word} ({ours_label})")
-            }
-            None => {
-                let title_word = vectraseco_core::i18n::text("menu.value.title");
-                match self.title {
-                    Some(v) => {
-                        let shown = display_choice(self.def.target, &self.number(v));
-                        format!("{title_word} ({shown})")
-                    }
-                    None => title_word.to_owned(),
-                }
-            }
         }
     }
 
@@ -206,6 +187,14 @@ pub(super) fn set_menu_open(open: bool) {
 /// (`crate::modules::gameinput::bench`).
 pub(crate) fn show_benchmark(note: String) {
     menu::show_benchmark(note);
+}
+
+/// F9 changed the performance panel's size: kept for the next start, as the
+/// menu's row keeps it.
+pub(crate) fn panel_sized(size: usize) {
+    if let Some(s) = state().as_mut() {
+        rows::keep_panel(s, size);
+    }
 }
 
 #[cfg(test)]
@@ -521,36 +510,6 @@ fn display_choice(target: Target, text: &str) -> String {
         _ => None,
     };
     key.map_or_else(|| text.to_owned(), |k| vectraseco_core::i18n::text(k).to_owned())
-}
-
-/// How one of the layer's own options stands, where it can say: a line
-/// for the menu, empty with nothing to say.
-fn ours_status(target: Target) -> String {
-    match target {
-        Target::Reflex => vectraseco_gpu::reflex::status(),
-        Target::AntiLag2 => vectraseco_gpu::antilag::status(),
-        Target::FrameGeneration => vectraseco_gpu::dlssfg::status(),
-        Target::Upscaler | Target::UpscalerScale => vectraseco_gpu::dlss::status(),
-        Target::Sharpening => vectraseco_gpu::sharpen::status(),
-        Target::Exposure => vectraseco_gpu::planes::exposure_status(),
-        Target::HudPlacement | Target::HudScale => String::new(),
-        Target::FrameGenerator => vectraseco_gpu::dlssfg::status(),
-        Target::LimiterMode => String::new(),
-        Target::TextureDetail => vectraseco_gpu::cardmem::texture_drop_status(),
-        Target::NvapiCvv => vectraseco_gpu::nvapi::status(),
-        Target::WeatherFix => crate::weather::status(),
-        Target::Language
-        | Target::FirstPerson
-        | Target::Vignette
-        | Target::FilmGrain
-        | Target::LensFlares
-        | Target::HdrOutput
-        | Target::HdrPaperWhite
-        | Target::HdrPeakNits
-        | Target::Fov(_)
-        | Target::Field { .. }
-        | Target::OutputSize { .. } => String::new(),
-    }
 }
 
 pub use extra::{env_chooses, set_by_menu, shader_heap_is};
@@ -1982,35 +1941,4 @@ mod tests {
         assert_eq!(parse(vol_custom.def, "5"), None);
     }
 
-    /// The only test of this module that switches `vectraseco_core::i18n`.
-    #[test]
-    fn display_text_localizes_title_defaults() {
-        struct RestoreEnglish;
-        impl Drop for RestoreEnglish {
-            fn drop(&mut self) {
-                vectraseco_core::i18n::set_language(Some("en"));
-            }
-        }
-        let _guard = RestoreEnglish;
-
-        let vol_custom = opt_with_title("volumetrics_quality", 4.0);
-        let vol_special = opt_with_title("volumetrics_quality", 5.0);
-        let shadow_med = opt_with_title("directional_shadow_quality", 1.0);
-        let blur_on = opt_with_title("motion_blur", 1.0);
-        let ssro_four = opt_with_title("ssro_sample_count", 4.0);
-
-        vectraseco_core::i18n::set_language(Some("en"));
-        assert_eq!(vol_custom.display_text(None), "title (custom)");
-        assert_eq!(vol_special.display_text(None), "title (special)");
-        assert_eq!(shadow_med.display_text(None), "title (medium)");
-        assert_eq!(blur_on.display_text(None), "title (on)");
-        assert_eq!(ssro_four.display_text(None), "title (4)");
-
-        vectraseco_core::i18n::set_language(Some("zh-CN"));
-        assert_eq!(vol_custom.display_text(None), "游戏原值 (自定义)");
-        assert_eq!(vol_special.display_text(None), "游戏原值 (特殊)");
-        assert_eq!(shadow_med.display_text(None), "游戏原值 (中)");
-        assert_eq!(blur_on.display_text(None), "游戏原值 (开)");
-        assert_eq!(ssro_four.display_text(None), "游戏原值 (4)");
-    }
 }

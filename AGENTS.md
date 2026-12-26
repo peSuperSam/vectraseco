@@ -57,7 +57,7 @@ Every shader, GPU, or performance change must include:
 ## 5. Documentation & Root Plan Hygiene
 
 Read relevant docs before editing a subsystem (progressive disclosure):
-- `docs/architecture/` — `overview.md`, `launcher.md`, `shader-translator.md`, `gpu-bindings-and-pso.md`, `caching-and-hashing.md`, `benchmarking-and-profiling.md`
+- `docs/architecture/` — `overview.md`, `launcher.md`, `settings-menu.md`, `shader-translator.md`, `gpu-bindings-and-pso.md`, `caching-and-hashing.md`, `benchmarking-and-profiling.md`
 - `docs/guides/` — User quickstart, `VSECO_*` env vars, controls, frame generation, and crash troubleshooting
 
 **Root `.md` plans are temporary execution inputs, not permanent docs.** Once a root plan is implemented, delete the `.md` from the repository root and fold what shipped into the matching page under `docs/` (e.g., launcher work → `docs/architecture/launcher.md`).

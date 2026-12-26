@@ -203,27 +203,6 @@ pub(super) fn when(when: When) -> String {
     }
 }
 
-/// Localised version of [`when`] for the F10 overlay menu.
-pub(super) fn when_localized(when: When) -> String {
-    match when {
-        When::Now => vectraseco_core::i18n::text("menu.effect.now").to_owned(),
-        When::Reset => vectraseco_core::i18n::text("menu.effect.reset").to_owned(),
-        When::Start(why) => vectraseco_core::i18n::format("menu.effect.start", &[&localize_start_reason(why)]),
-    }
-}
-
-fn localize_start_reason(why: &str) -> &str {
-    let key = match why {
-        "the title makes its window and back buffers at this size once, at start" => "setting.start_reason.resolution",
-        "no hook of the condition of the settings manager's update" => "setting.start_reason.no_update_hook",
-        "neither DLSS nor FSR is there, or no hook of the title's frame reset" => "setting.start_reason.no_upscaler_or_reset",
-        "host GPU upload buffers are chosen once at device startup" => "setting.start_reason.upload_buffers",
-        "the experimental HUD frame reset is unavailable" => "setting.start_reason.hud_reset",
-        _ => return why,
-    };
-    vectraseco_core::i18n::text(key)
-}
-
 /// The file as it is written when there is none: every option at its
 /// default, which leaves the title's own values.
 pub(super) fn default_text() -> String {
@@ -232,7 +211,7 @@ pub(super) fn default_text() -> String {
 ; console build has no menu for, and the layer's own options.
 ;
 ; `default` leaves the title's own value (the layer's, for one of the layer's options): with every key at
-; default this file changes nothing. The menu over the game (F10) shows the same options and writes
+; default this file changes nothing. The game's pause menu (ESC > Vectra) shows most of them and writes
 ; each change here at once, keeping these comments. An environment variable that sets the same thing
 ; (each option's comment names it) wins over this file. Unknown keys and values not listed are
 ; reported in the log and ignored.
@@ -399,44 +378,4 @@ mod tests {
         assert_eq!(entries, [("upscaler", "dlss"), ("reflex", "off"), ("sharpening", "0.2")]);
     }
 
-    /// The reasons already mapped to a locale key keep their localised text
-    /// under the default (English) catalog.
-    #[test]
-    fn mapped_start_reasons_keep_their_localised_text() {
-        let mapped = [
-            ("the title makes its window and back buffers at this size once, at start", "setting.start_reason.resolution"),
-            ("no hook of the condition of the settings manager's update", "setting.start_reason.no_update_hook"),
-            ("neither DLSS nor FSR is there, or no hook of the title's frame reset", "setting.start_reason.no_upscaler_or_reset"),
-        ];
-        for (why, key) in mapped {
-            let expected = vectraseco_core::i18n::format("menu.effect.start", &[&vectraseco_core::i18n::text(key)]);
-            assert_eq!(when_localized(When::Start(why)), expected);
-        }
-    }
-
-    /// The two reasons that used to fall through to raw English (upload
-    /// buffers, HUD reset) now have locale keys of their own: the key must
-    /// exist in the catalog (not fall back to the raw key) and the menu
-    /// text must be built from the catalog entry, like the mapped reasons.
-    #[test]
-    fn unmapped_start_reasons_have_locale_keys() {
-        for (why, key) in [
-            (
-                "host GPU upload buffers are chosen once at device startup",
-                "setting.start_reason.upload_buffers",
-            ),
-            (
-                "the experimental HUD frame reset is unavailable",
-                "setting.start_reason.hud_reset",
-            ),
-        ] {
-            assert!(
-                vectraseco_core::i18n::lookup(key).is_some(),
-                "{key} is missing from every locale catalog"
-            );
-            let out = when_localized(When::Start(why));
-            let expected = vectraseco_core::i18n::format("menu.effect.start", &[&vectraseco_core::i18n::text(key)]);
-            assert_eq!(out, expected);
-        }
-    }
 }

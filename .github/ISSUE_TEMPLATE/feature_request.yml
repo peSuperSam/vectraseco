@@ -15,7 +15,7 @@ body:
     id: proposal
     attributes:
       label: Proposed Solution
-      description: Describe the option, env var, F10 menu row, or behavior you want (and whether it should be opt-in).
+      description: Describe the option, env var, Vectra menu row, or behavior you want (and whether it should be opt-in).
     validations:
       required: true
 

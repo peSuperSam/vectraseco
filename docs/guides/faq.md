@@ -18,8 +18,8 @@ Console titles expect a 16 GB **Unified Memory Architecture (UMA)** where CPU an
 - **Resolution:**
   - **`series-s.cmd`** outputs a `1920x1080` picture (upscaled via DLSS or FSR from internal render scale, e.g. 720p at Quality or 540p at Performance).
   - **`series-x.cmd`** defaults to `3840x2160` (4K) output (upscaled via DLSS or FSR from internal render scale, e.g. 1440p at Quality or 1080p at Performance).
-  - **Playing Series X below 4K (to reduce VRAM usage):** You can set output resolution to `2560x1440` (`1440p`), `1920x1080` (`1080p`), `1664x936` (`936p`), or `1280x720` (`720p`) via **`F10` → Picture → `Resolution`** (requires restart), `settings.ini` (`resolution = 1440p`), or `$env:VSECO_RESOLUTION = '1440p'`. The retail UI pool (`+0x247AD4A`) is patched automatically so HUD/menus stay scaled properly while render-target/G-buffer VRAM drops substantially. Combine with **`--card-budget <MB>`** / **`--stream-budget <MB>`** or **`Texture Detail`** in `F10` if needed.
-  - **Custom output sizes:** `VSECO_RESOLUTION` accepts only the seven listed output sizes (plus `4k`/`2160p`, `1440p`, `1080p`, `936p`, and `720p` aliases); arbitrary sizes such as `854x480` are ignored. For a smaller internal render, keep a supported output size and lower **`Upscaler Scale`** in `F10`.
+  - **Playing Series X below 4K (to reduce VRAM usage):** You can set output resolution to `2560x1440` (`1440p`), `1920x1080` (`1080p`), `1664x936` (`936p`), or `1280x720` (`720p`) via **ESC → Vectra → Video → Resolution** (requires restart), `settings.ini` (`resolution = 1440p`), or `$env:VSECO_RESOLUTION = '1440p'`. The retail UI pool (`+0x247AD4A`) is patched automatically so HUD/menus stay scaled properly while render-target/G-buffer VRAM drops substantially. Combine with **`--card-budget <MB>`** / **`--stream-budget <MB>`** or **Texture detail** in the Vectra menu if needed.
+  - **Custom output sizes:** `VSECO_RESOLUTION` accepts only the seven listed output sizes (plus `4k`/`2160p`, `1440p`, `1080p`, `936p`, and `720p` aliases); arbitrary sizes such as `854x480` are ignored. For a smaller internal render, keep a supported output size and lower **Upscaler quality** in ESC → Vectra → Performance.
   - When you press **`Alt + Enter`** for Borderless Fullscreen, the window stretches cleanly to fill your monitor.
 
 ---
@@ -52,7 +52,7 @@ Press `Alt + Enter` in-game to toggle borderless fullscreen. To start that way e
 - **Crashes after 5–10 minutes:**
   1. Verify the NVIDIA shader heap (`0x001ABC0F`) is actually applied to **`vectraseco.exe`** (`& "C:\path\to\VectraSeco\bin\vectraseco.exe" nv-profile` should say `1024 MiB` or `2048 MiB`, not `512 MiB`).
   2. Launch with **`series-s.cmd`** and leave **`stream_budget = default`** in `VectraSeco\options.ini`: on cards under 10 GiB VectraSeco already lowers the streaming budget to a third of the card's memory (about 2500 MB on an 8 GB card; `play.log` says `the title's pool budget lowered from ...`). Do not set it lower: a starved stream budget leaves textures missing or popping in and can crash at `+0x2279daa` during scripted streaming waits (see [Troubleshooting](troubleshooting.md#3-diagnosing-exit--2147483645-0x80000003-by-exact-crash-offset)).
-  3. Press **`F10`** in-game and set **Texture Detail** to **`-1`** if VRAM still hits 100%.
+  3. Open ESC → Vectra → Performance and set **Texture detail** to **Reduced** if VRAM still hits 100%.
   4. On 16 GB RAM PCs, make sure your Windows **Pagefile (Virtual Memory)** is enabled on an SSD (System Managed or 16–32 GB). Windows counts all of VectraSeco's graphics-card memory in its commit, so VectraSeco's commit is about RAM in use + VRAM in use (see [Troubleshooting](troubleshooting.md#f-high-memory-use-commit-and-the-page-file)).
 - **Stutters / frame drops in new areas:**
   - Every VectraSeco release keeps the pipelines earlier runs drew with (`drawn-pipelines.txt`), so first-use driving hitches ease from launch #2 onward on 16–32 GB PCs. If audio crackles over long sessions, try `VSECO_AUDIO_LOCK=1`.
@@ -65,7 +65,7 @@ Press `Alt + Enter` in-game to toggle borderless fullscreen. To start that way e
 ### 7. How do I switch between Gamepad and Keyboard/Mouse?
 Both work at the same time by default: press a controller button or move the mouse.
 
-- **To use only one:** set **Input mode** under `F10` → Controls → Controller and restart the game, or set `$env:VSECO_CONTROLS = 'pad'` (or `'mnk'`) in `VectraSeco\bin\launch.ps1`. The button icons can be changed beside it in `F10`.
+- **To use only one:** set **Device** under ESC → Vectra → Controls and restart the game, or set `$env:VSECO_CONTROLS = 'pad'` (or `'mnk'`) in `VectraSeco\bin\launch.ps1`. The button icons can be changed beside it.
 - **Mouse camera:** the mouse moves the camera directly. Set `VSECO_MOUSE_CAMERA=stick` to emulate the right stick instead.
 
 ---
@@ -84,7 +84,7 @@ If you'd rather not run a prebuilt `.exe`, [build it from source](../README.md#b
 ---
 
 ### 10. Can I disable lens flares or the vignette effect?
-Yes, on game build 1.0.2.1. The `F10` menu has a **Vignette** row (`vignette` in `settings.ini`) that leaves out the darkened corners and edges, and experimental **Lens flares** (`lens_flares`) and **Film grain** (`film_grain`) rows; the last two are not yet confirmed in game. Each is on by default (the title's own look), changes while playing, and is set in the menu or `settings.ini` only (no variable). **Motion blur** has its own rows (`motion_blur`, `motion_blur_limit`, `motion_blur_scale`). There is no switch yet for depth of field or chromatic aberration. The **Untested** option **Lens flare resolution shift** (`lens_flares_screen_res_div_exponent`, values `0`–`4`) is a resolution control, not an on/off switch. For a useful bug report, include the VectraSeco build, GPU/driver, HDR state, frame-generation mode, and a comparison with the row at its default.
+Yes, on game build 1.0.2.1. The Vectra menu (ESC → Vectra → Video) has a **Vignette** row (`vignette` in `settings.ini`) that leaves out the darkened corners and edges, and experimental **Lens flares** (`lens_flares`) and **Film grain** (`film_grain`) rows; the last two are not yet confirmed in game. Each is on by default (the title's own look), changes while playing, and is set in the menu or `settings.ini` only (no variable). **Motion blur** and **Blur strength** have rows of their own (`motion_blur`, `motion_blur_scale`); `motion_blur_limit` is in `settings.ini` only. There is no switch yet for depth of field or chromatic aberration. The `settings.ini` option `lens_flares_screen_res_div_exponent` (values `0`–`4`) is a resolution control, not an on/off switch. For a useful bug report, include the VectraSeco build, GPU/driver, HDR state, frame-generation mode, and a comparison with the row at its default.
 
 ---
 

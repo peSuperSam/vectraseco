@@ -70,7 +70,7 @@ const KNOWN_ENDS: &[KnownEnd] = &[
     KnownEnd {
         rvas: &[0x247af2d],
         cause: "the title's check of its UI render-target pool, after `resolution` was set to an output size this build has no pool for",
-        what_helps: "delete the `resolution` line from data\\7952987A\\settings.ini, or pick one of the sizes F10 lists under Picture, Resolution",
+        what_helps: "delete the `resolution` line from data\\7952987A\\settings.ini, or pick a size under Video, Resolution in the Vectra menu (ESC > Vectra)",
     },
     KnownEnd {
         rvas: &[0x2473e88],
@@ -100,7 +100,7 @@ const KNOWN_ENDS: &[KnownEnd] = &[
     KnownEnd {
         rvas: &[0x2279daa],
         cause: "the title's own streaming deadlock check: it was paused for a scripted prestream while its stream pool was full, which happens when the pool's budget is far below what the title is sized for (6 GB and 8 GB cards, or a low `stream_budget`)",
-        what_helps: "set `stream_budget = default` in options.ini (never below the automatic value); on 6 GB and 8 GB cards choose Series S in the launcher and lower Texture Detail in F10 instead",
+        what_helps: "set `stream_budget = default` in options.ini (never below the automatic value); on 6 GB and 8 GB cards choose Series S in the launcher and lower Texture detail in the Vectra menu (ESC > Vectra) instead",
     },
     KnownEnd {
         rvas: &[0x2215c35, WATCHDOG_TRAP],

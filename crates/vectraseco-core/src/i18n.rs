@@ -55,6 +55,12 @@ pub fn language_name(tag: &str) -> Option<&'static str> {
     find_index(tag).map(|idx| CATALOGS[idx].name)
 }
 
+/// Every message of a language, by its tag, sorted by key (for the checks of
+/// what the texts say in each language).
+pub fn messages(tag: &str) -> &'static [(&'static str, &'static str)] {
+    find_index(tag).map_or(&[], |idx| CATALOGS[idx].messages)
+}
+
 fn select_index<T: AsRef<str>>(
     explicit: Option<&str>,
     env: Option<&str>,
@@ -78,7 +84,7 @@ pub fn initialize(explicit: Option<&str>) {
     SELECTED.store(idx, Ordering::Release);
 }
 
-/// Switches the active language at runtime (for example from the F10 settings menu).
+/// Switches the active language at runtime (for example from the settings menu).
 /// Passing `None`, `"auto"`, or `"system"` falls back to the OS language.
 pub fn set_language(tag: Option<&str>) {
     let idx = match tag.map(str::trim).filter(|s| !s.is_empty()) {
@@ -88,6 +94,12 @@ pub fn set_language(tag: Option<&str>) {
         _ => system_languages().into_iter().find_map(|t| find_index(&t)).unwrap_or(ENGLISH),
     };
     SELECTED.store(idx, Ordering::Release);
+}
+
+/// The language of the system's that a start without a chosen one uses.
+pub fn system_language() -> &'static str {
+    let idx = system_languages().into_iter().find_map(|t| find_index(&t)).unwrap_or(ENGLISH);
+    CATALOGS[idx].tag
 }
 
 #[cfg(windows)]

@@ -194,6 +194,12 @@ pub(crate) fn why_missing(upscaler: u32) -> Option<&'static str> {
         .map(String::as_str)
 }
 
+/// Whether nothing was found to keep `upscaler` from answering in this run
+/// (what the settings menu offers).
+pub fn there(upscaler: u32) -> bool {
+    why_missing(upscaler).is_none()
+}
+
 /// Asks for a render size of `scale` of the output size (to the title's
 /// grid: [`render_size`]); from any thread, taken at the title's frame
 /// reset.

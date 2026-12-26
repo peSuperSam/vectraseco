@@ -5,15 +5,15 @@ VectraSeco can look at your PC and propose the settings that players with the sa
 ## How you are asked
 
 - **First start of a new install** (no `settings.ini` yet): once the game takes input, a panel shows *Recommended settings for this PC* with your card, its memory, system memory, processor threads, Windows version and display, then the lines that would change and three buttons: **Apply**, **Not now**, **Never ask**. The cursor starts on *Not now*; Esc / B is *Not now* too.
-  - *Apply* writes the lines, exactly as if you had set each row in F10.
+  - *Apply* writes the lines, exactly as if you had set each row in the Vectra menu.
   - *Not now* changes nothing and asks again at the next start.
   - *Never ask* changes nothing and is remembered (`recommend_prompt = never` in `menu_style.ini` beside `settings.ini`). Writing that line yourself before the first start turns the question off; there is no environment variable for it.
-- **Any time:** F10 > **Recommend settings for my PC** (Display tab of the new look, end of the Picture page of the classic panel). It shows the same review with **Apply** and **Cancel**.
+- **Any time:** ESC → Vectra → General → **Recommended settings**. It shows the same review with **Apply** and **Cancel**.
 - **Command line:** `vectraseco.exe recommend [<game exe or folder>]` prints the proposal with the source of each line and changes nothing; `vectraseco.exe recommend --apply` writes it.
 
 An option that an environment variable or the command line fixes (`VSECO_UPSCALER_SCALE`, `--stream-budget`, the `--console` the `series-s.cmd` / `series-x.cmd` launchers pass) is shown as fixed and left alone; for the console the advice names the launcher to start instead.
 
-Only options you can see in F10 and `settings.ini` are proposed. Everything outside VectraSeco (the NVIDIA driver's shader heap, OptiScaler, MFG Unlocker, Lossless Scaling, the Windows page file) is **advice text**, never an action.
+Only options you can see in the Vectra menu and `settings.ini` are proposed. Everything outside VectraSeco (the NVIDIA driver's shader heap, OptiScaler, MFG Unlocker, Lossless Scaling, the Windows page file) is **advice text**, never an action.
 
 ## What is detected
 

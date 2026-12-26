@@ -1,6 +1,6 @@
 # Frame generation: what VectraSeco does itself, and the OptiScaler + MFG Unlocker setup
 
-VectraSeco generates frames itself (F10 → **Frame generation** and **Frame generator**). This page says what works on which card, and how to add **OptiScaler** and **MFG Unlocker** yourself for 2x–6x on RTX 20/30 cards.
+VectraSeco generates frames itself (ESC → Vectra → Performance → **Frame generation** and **Technology**). This page says what works on which card, and how to add **OptiScaler** and **MFG Unlocker** yourself for 2x–6x on RTX 20/30 cards.
 
 The OptiScaler + MFG Unlocker method for VectraSeco was worked out and tested by **maraciuca** and **ProcyonVan** (Fluxer thread *Frame Generation Method | MFG Unlocker & Optiscaler*, pack: [chelugrasu/larpcity_mfg](https://github.com/chelugrasu/larpcity_mfg)). Thank you both.
 
@@ -11,7 +11,7 @@ VectraSeco ships none of these third-party files, and their licences do not let 
 | Card | Frame generator | Multiplier |
 |---|---|---|
 | RTX 50 | DLSS | 2x–6x |
-| RTX 40 | DLSS | 2x; 3x–6x with F10 → Frames → **MFG Unlocker** on (under *Compatibility mods*) (built in, no extra file; needs DLSS-G 310.1 or newer) |
+| RTX 40 | DLSS | 2x; 3x–6x with ESC → Vectra → Advanced → **MFG Unlocker** on (built in, no extra file; needs DLSS-G 310.1 or newer) |
 | RTX 20/30, GTX | FSR, or MVFG | FSR 2x; MVFG up to 6x |
 | AMD, Intel | FSR, or MVFG | FSR 2x; MVFG up to 6x |
 
@@ -57,15 +57,14 @@ Start at 2x. Leave `[DLSS] RenderPresetOverride` at `auto` (see *Known issues*).
 
 ### In the game
 
-1. F10: **Upscaler** DLSS, **Frame generator** DLSS, **Frame generation** 2x, Reflex on.
+1. ESC → Vectra → Performance: **Upscaler** DLSS, **Frame generation** 2x, **Technology** DLSS, **Low latency** on.
 2. Load a save. On the main menu and loading screens no frames are generated.
-3. Insert opens OptiScaler's menu (the unlocker's panel is in it). The multiplier is OptiScaler's and the unlocker's to set: `InterpolationCount`, their menu, or with the unlocker's "follow" mode VectraSeco's F10 multiplier.
+3. Insert opens OptiScaler's menu (the unlocker's panel is in it). The multiplier is OptiScaler's and the unlocker's to set: `InterpolationCount`, their menu, or with the unlocker's "follow" mode the multiplier of the Vectra menu.
 
 From this build on, VectraSeco finds the two tools by their version resource at start and does the rest itself:
 
-- MFG Unlocker in `bin\` (as `winmm.dll`), `bin\mfg\` or `VectraSeco\mfg\` is used without turning on **MFG Unlocker** in F10, and F10 then offers up to 6x.
+- MFG Unlocker in `bin\` (as `winmm.dll`), `bin\mfg\` or `VectraSeco\mfg\` is used without turning on **MFG Unlocker** in the Vectra menu, which then offers up to 6x.
 - With OptiScaler answering for DLSS-G (`FGInput=dlssg` or `nukems`, `Enabled=true`), the Streamline backend is picked. `play.log` says `frame generation: Streamline backend picked for OptiScaler`, and names any Streamline file that is missing.
-- The F10 frame generation status says whose frames they are.
 
 
 To keep VectraSeco from doing this, put one of these in `VectraSeco\user.ps1` where your build has that file (updates keep it), else in `VectraSeco\bin\launch.ps1`:
@@ -84,13 +83,13 @@ Delete from `VectraSeco\bin\`: `dxgi.dll`, `winmm.dll`, `OptiScaler.ini`, `libxe
 - **Flicker of things that stand still on screen while the camera moves (a driven car's bumper and wheels).** The Streamline backend is giving the generator no camera (#3838): make sure `VSECO_SLFG_NO_CAMERA` is not set to `1`.
 - **Surfaces shimmer or flicker after installing a pack.** Some packs' `OptiScaler.ini` force a DLSS preset (`[DLSS] RenderPresetOverride = true`, `RenderPresetForAll = 1`). Set `RenderPresetOverride = auto`. VectraSeco warns about this line in `play.log`.
 - **Black, wrong or late textures, stutter.** XeFG, OptiScaler and DLSS all take video memory that VectraSeco's streaming budget does not know about. On an 8 GB card lower the stream budget by about 1 GB, use 2x or 3x, and DLSS Balanced or Performance. 16 GB of system memory is tight as well.
-- **"DLSS frame generation could not start on this GPU" (#4478).** That is MFG Unlocker's own message: its DLSS-G start failed on an RTX 20/30 card and it holds frame generation off. Without OptiScaler it has no other route. Add OptiScaler as above, or set the frame generator to FSR. VectraSeco now says this at start and in F10 when frame generation is on and nothing is generated.
-- **Nothing above 2x in F10.** The unlocker is known by its file. If one of the tools' own files was edited, put the original back.
+- **"DLSS frame generation could not start on this GPU" (#4478).** That is MFG Unlocker's own message: its DLSS-G start failed on an RTX 20/30 card and it holds frame generation off. Without OptiScaler it has no other route. Add OptiScaler as above, or set the frame generator to FSR. VectraSeco now says this at start when frame generation is on and nothing is generated.
+- **Nothing above 2x in the Vectra menu.** The unlocker is known by its file. If one of the tools' own files was edited, put the original back.
 - **An FPS counter disappears when it is moved out of the top left corner.** Reported once and not traced yet (it is not established whether it was OptiScaler's counter, the unlocker's or VectraSeco's F9 panel). Leave the position at its default.
 - **`nv-profile --mb`** sets the NVIDIA driver's shader heap for VectraSeco. It has nothing to do with frame generation and is not needed for this.
 - **Generated frames are not free.** They do not lower input delay; 5x on a card that renders 20 frames a second still answers like 20.
-- **FPS cap under frame generation.** F10 **FPS cap clock** (`VSECO_LIMITER_MODE`): `rendered` (default) caps the title's frames, so 2x can show about twice the cap. `displayed` caps the screen and the title renders at about half. With the cap off, or with frame generation off, the row does nothing. It does not change the interpolator or shadow crawl.
+- **FPS cap under frame generation.** The Vectra menu's **FPS limit counts** row (`VSECO_LIMITER_MODE`): **Game frames** (`rendered`, default) caps the title's frames, so 2x can show about twice the cap. **Frames shown** (`displayed`) caps the screen and the title renders at about half. With the cap off, or with frame generation off, the row is not shown. It does not change the interpolator or shadow crawl.
 
 ## 4. AMD and Intel
 
-FSR frame generation (2x) and MVFG (up to 6x) are built in and need nothing added. On AMD, FSR FG 2x uses the FidelityFX swap-chain proxy by default (`VSECO_FSR_FG_PROXY`, version **3.1**). F9/F10 overlays are composited on real and generated frames. Shadow edges on cars/peds can crawl under 2x — turn FG off in F10 to confirm. `route: all` stays FG-off for base FPS. FSR's multi-frame mode is not in the FidelityFX runtime VectraSeco loads. The OptiScaler route above starts from DLSS frame generation's inputs, which VectraSeco offers on NVIDIA cards only; it is untested on AMD and Intel.
+FSR frame generation (2x) and MVFG (up to 6x) are built in and need nothing added. On AMD, FSR FG 2x uses the FidelityFX swap-chain proxy by default (`VSECO_FSR_FG_PROXY`, version **3.1**). The F9 panel and the Vectra menu are composited on real and generated frames. Shadow edges on cars/peds can crawl under 2x — turn frame generation off to confirm. `route: all` stays FG-off for base FPS. FSR's multi-frame mode is not in the FidelityFX runtime VectraSeco loads. The OptiScaler route above starts from DLSS frame generation's inputs, which VectraSeco offers on NVIDIA cards only; it is untested on AMD and Intel.

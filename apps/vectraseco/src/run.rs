@@ -213,6 +213,18 @@ pub fn run(
         }
         vectraseco_hle::modules::gameinput::install_dualsense_triggers();
     }
+    // The "Vectra" row of the title's pause menu, before the title runs. Its
+    // event comes through the one script-event hook, so that goes in first.
+    if build.is_some() {
+        // SAFETY: the known build's mapped image; no title thread runs yet.
+        let placed = unsafe {
+            vectraseco_hle::scriptevents::install(&image)
+                .and_then(|()| vectraseco_hle::settings::pause::install(&image))
+        };
+        if let Err(why) = placed {
+            tracing::warn!(why, "pause menu: no Vectra row, F10 opens the settings menu");
+        }
+    }
     // Reserve a virtual-only cushion below 4 GiB before the host D3D12 device
     // (e.g. AMD `amdxc64.dll`) is created, so the title's 32-bit descriptor
     // heap reservation always fits.
