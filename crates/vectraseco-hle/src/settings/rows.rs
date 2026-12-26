@@ -4,8 +4,9 @@
 //!
 //! Each value is offered once. The default is one of them and is marked:
 //! choosing it is the same as putting the option back to its default, so
-//! nothing is kept for it. A row that does nothing on this PC, or as the
-//! other options stand, is not there ([`Here`]). An option without a row
+//! nothing is kept for it. Every row and value is there on every PC: one that
+//! this PC cannot have is dim and cannot be chosen, and a row without effect
+//! as the other options stand is dim ([`Here`]). An option without a row
 //! still counts from the settings file.
 
 use vectraseco_game::settings::{Target, When, size_of};
@@ -37,7 +38,6 @@ pub(super) enum Id {
     Console,
     /// The size of this screen's text.
     Text,
-    /// How much of the game shows behind this screen.
     /// NVIDIA's shader heap.
     Heap,
     /// Opens the keys' screen.
@@ -76,6 +76,8 @@ pub(super) struct Row {
     pub(super) values: Vec<String>,
     /// What [`set`] takes for each value.
     pub(super) picks: Vec<usize>,
+    /// The values this PC cannot have: shown, not chosen (none when empty).
+    pub(super) blocked: Vec<bool>,
     /// The value it has, where that is one of them.
     pub(super) at: Option<usize>,
     pub(super) default: Option<usize>,
@@ -91,6 +93,13 @@ pub(super) struct Row {
     pub(super) unavailable: bool,
 }
 
+impl Row {
+    /// Whether this PC cannot have the value at `k`.
+    pub(super) fn is_blocked(&self, k: usize) -> bool {
+        self.blocked.get(k).copied().unwrap_or(false)
+    }
+}
+
 #[cfg(test)]
 impl Row {
     /// A row for a painting's test.
@@ -102,6 +111,7 @@ impl Row {
             about: "What it does.".to_owned(),
             values: values.iter().map(|v| (*v).to_owned()).collect(),
             picks: (0..values.len()).collect(),
+            blocked: Vec::new(),
             at: Some(0),
             default: Some(0),
             locked: false,
@@ -297,35 +307,43 @@ impl Here {
         }
     }
 
-    /// Whether the row has a use here.
-    fn shows(&self, id: Id) -> bool {
+    /// Whether this PC cannot have what the row sets: another make of card, or
+    /// something it needs that is not there.
+    fn lacks(&self, id: Id) -> bool {
+        match id {
+            Id::Opt("reflex") | Id::Start("mfg_unlocker") => self.vendor != Vendor::Nvidia,
+            Id::Opt("antilag2") => self.vendor != Vendor::Amd,
+            Id::Opt("nvapi_cvv") => !self.mapped,
+            Id::Start("fg_backend") => !self.streamline,
+            Id::Heap => !self.heap,
+            _ => false,
+        }
+    }
+
+    /// Whether the row has no effect as the other options, the window and the
+    /// pad stand now. It can still be set, for when they change.
+    fn idle(&self, id: Id) -> bool {
         match id {
             Id::Opt(key) => match key {
-                "hdr_paper_white" | "hdr_peak_nits" => self.hdr,
-                "motion_blur_scale" => self.blurs,
-                "upscaler_mode" | "upscaler_sharpening" => self.upscales,
-                "scaling_mode" => !self.upscales,
-                "frame_generator" => self.generates,
-                "limiter_mode" => self.generates && self.capped,
-                "reflex" => self.vendor == Vendor::Nvidia,
-                "antilag2" => self.vendor == Vendor::Amd,
-                "hud_placement" => self.wide,
-                "nvapi_cvv" => self.mapped,
-                _ => true,
+                "hdr_paper_white" | "hdr_peak_nits" => !self.hdr,
+                "motion_blur_scale" => !self.blurs,
+                "upscaler_mode" | "upscaler_sharpening" | "frame_generation" => !self.upscales,
+                "scaling_mode" => self.upscales,
+                "frame_generator" => !self.generates,
+                "limiter_mode" => !(self.generates && self.capped),
+                "antilag2" => self.generates,
+                "hud_placement" => !self.wide,
+                _ => false,
             },
             Id::Start(key) => match key {
-                "stretch" => self.bars,
-                "haptics_gain" => self.dualsense && self.haptics,
-                "ds_lightbar" => self.dualsense,
-                "panel_corner" | "panel_scale" | "panel_opacity" | "panel_color" => self.panel,
-                "fg_backend" => self.streamline,
-                "mfg_unlocker" => self.vendor == Vendor::Nvidia,
-                _ => true,
+                "stretch" => !self.bars,
+                "haptics_gain" => !(self.dualsense && self.haptics),
+                "ds_lightbar" => !self.dualsense,
+                "panel_corner" | "panel_scale" | "panel_opacity" | "panel_color" => !self.panel,
+                _ => false,
             },
-            Id::Triggers | Id::Haptics => self.dualsense,
-            Id::Heap => self.heap,
-            Id::BenchRecord => crate::modules::gameinput::bench::can_record(),
-            _ => true,
+            Id::Triggers | Id::Haptics => !self.dualsense,
+            _ => false,
         }
     }
 
@@ -583,6 +601,7 @@ struct Value {
     /// What [`set`] takes: an option's pick as `menu::pick` counts, a start
     /// option's index.
     pick: usize,
+    blocked: bool,
     text: String,
     rank: Option<f64>,
 }
@@ -597,14 +616,11 @@ fn opt_row(s: &State, here: &Here, id: Id, key: &'static str) -> Option<Row> {
         about: about(id),
         values: Vec::new(),
         picks: Vec::new(),
+        blocked: Vec::new(),
         at: None,
         default: None,
         locked: false,
-        dim: match key {
-            "antilag2" => here.generates,
-            "frame_generation" => !here.upscales,
-            _ => false,
-        },
+        dim: false,
         restarts: when,
         pending: when && opt.env.is_none() && opt.wanted != opt.running,
         unavailable: key == "frame_generation" && here.generates && here.upscales && !here.offered,
@@ -623,20 +639,18 @@ fn opt_row(s: &State, here: &Here, id: Id, key: &'static str) -> Option<Row> {
     let mut found = false;
     for (i, c) in opt.def.choices.iter().enumerate() {
         let is_default = matches!(default, Unset::Value(v) if same(v, c.value));
-        if !(is_default || opt.wanted == Some(i) || here.offers(key, c.value)) {
-            continue;
-        }
         found |= is_default;
         let pick = if is_default { 0 } else { i + 1 };
-        values.push(Value { pick, text: shown(s, opt, c.value, c.text), rank: rank(key, c.value, c.text) });
+        let blocked = !(is_default || here.offers(key, c.value));
+        values.push(Value { pick, blocked, text: shown(s, opt, c.value, c.text), rank: rank(key, c.value, c.text) });
     }
     match default {
         // The title's own value is none of those offered.
         Unset::Value(v) if !found => {
             let text = opt.number(v);
-            values.insert(0, Value { pick: 0, text: shown(s, opt, v, &text), rank: rank(key, v, &text) });
+            values.insert(0, Value { pick: 0, blocked: false, text: shown(s, opt, v, &text), rank: rank(key, v, &text) });
         }
-        Unset::Automatic => values.insert(0, Value { pick: 0, text: t("menu.choice.auto").to_owned(), rank: None }),
+        Unset::Automatic => values.insert(0, Value { pick: 0, blocked: false, text: t("menu.choice.auto").to_owned(), rank: None }),
         _ => {}
     }
     if values.iter().all(|v| v.rank.is_some()) {
@@ -652,6 +666,9 @@ fn opt_row(s: &State, here: &Here, id: Id, key: &'static str) -> Option<Row> {
         Some(i) => values.iter().position(|v| v.pick == i + 1).or(row.default),
         None => row.default,
     };
+    row.blocked = values.iter().map(|v| v.blocked).collect();
+    // (Kept from another PC, or by hand.)
+    row.unavailable |= row.at.is_some_and(|at| row.is_blocked(at));
     (row.picks, row.values) = values.into_iter().map(|v| (v.pick, v.text)).unzip();
     Some(row)
 }
@@ -679,6 +696,7 @@ fn start_row(s: &State, id: Id, key: &'static str) -> Option<Row> {
         .enumerate()
         .map(|(j, &(value, text))| Value {
             pick: j,
+            blocked: false,
             text: start_value(key, value, text),
             rank: on_bar(key).then(|| value.parse().unwrap_or(0.0)),
         })
@@ -707,6 +725,7 @@ fn start_row(s: &State, id: Id, key: &'static str) -> Option<Row> {
         at: find(&values, now),
         default: find(&values, default),
         picks: values.iter().map(|v| v.pick).collect(),
+        blocked: Vec::new(),
         values: values.into_iter().map(|v| v.text).collect(),
         locked,
         dim: false,
@@ -724,6 +743,7 @@ fn plain(id: Id, kind: Kind, values: Vec<String>, at: usize, default: usize) -> 
         name: name(id),
         about: about(id),
         picks: (0..values.len()).collect(),
+        blocked: Vec::new(),
         values,
         at: Some(at),
         default: Some(default),
@@ -768,9 +788,21 @@ fn start_fixed(key: &str) -> bool {
 }
 
 fn row(s: &State, here: &Here, id: Id) -> Option<Row> {
-    if !here.shows(id) {
+    if id == Id::BenchRecord && !crate::modules::gameinput::bench::can_record() {
         return None;
     }
+    let mut row = made(s, here, id)?;
+    row.dim |= here.idle(id);
+    if here.lacks(id) {
+        row.dim = true;
+        row.unavailable = true;
+        // (What it has now, and the way back to the default, stay.)
+        row.blocked = (0..row.values.len()).map(|k| Some(k) != row.at && Some(k) != row.default).collect();
+    }
+    Some(row)
+}
+
+fn made(s: &State, here: &Here, id: Id) -> Option<Row> {
     Some(match id {
         Id::Opt(key) => return opt_row(s, here, id, key),
         Id::FovFoot => return opt_row(s, here, id, fov_key(here, false)),
@@ -815,7 +847,7 @@ fn row(s: &State, here: &Here, id: Id) -> Option<Row> {
         }
         Id::Text => plain(id, Kind::List, TEXTS.iter().map(|x| t(x.1).to_owned()).collect(), text_size(s), 0),
         Id::Heap => {
-            let read = extra::heap()?.unwrap_or(extra::HEAP_DEFAULT);
+            let read = extra::heap().flatten().unwrap_or(extra::HEAP_DEFAULT);
             let now = extra::asked().unwrap_or(read);
             let names = HEAPS.iter().map(|&mb| if mb < 1024 { format!("{mb} MB") } else { format!("{} GB", mb / 1024) });
             Row {
@@ -848,15 +880,15 @@ fn row(s: &State, here: &Here, id: Id) -> Option<Row> {
     })
 }
 
-/// The value next to the one a row has: a bar ends at its ends, a list goes round.
+/// The value next to the one a row has: a bar ends at its ends, a list goes
+/// round and past the values this PC cannot have.
 pub(super) fn next(row: &Row, back: bool) -> usize {
     let n = row.values.len().max(1);
     let at = row.at.unwrap_or(0);
     match (row.kind, back) {
         (Kind::Bar, true) => at.saturating_sub(1),
         (Kind::Bar, false) => (at + 1).min(n - 1),
-        (_, true) => (at + n - 1) % n,
-        (_, false) => (at + 1) % n,
+        _ => (1..n).map(|by| (at + if back { n - by } else { by }) % n).find(|&k| !row.is_blocked(k)).unwrap_or(at),
     }
 }
 
@@ -867,6 +899,10 @@ pub(super) fn set(s: &mut State, row: &Row, to: usize) {
         return;
     }
     if row.at == Some(to) {
+        return;
+    }
+    if row.is_blocked(to) {
+        s.menu.note = Some(t("vectra.note.unavailable").to_owned());
         return;
     }
     let Some(&pick) = row.picks.get(to) else { return };
@@ -1144,21 +1180,66 @@ pub(super) mod tests {
         assert_eq!((row.at, row.default), (None, None));
     }
 
+    /// Every PC has the same rows and values: a player with another card finds
+    /// DLSS, Reflex and the rest where the guides say they are.
     #[test]
-    fn rows_without_a_use_here_are_not_there() {
-        let shows = |here: Here, id| here.shows(id);
-        assert!(!shows(Here { hdr: false, ..ALL }, Id::Opt("hdr_paper_white")));
-        assert!(!shows(Here { upscales: false, ..ALL }, Id::Opt("upscaler_mode")));
-        assert!(shows(Here { upscales: false, ..ALL }, Id::Opt("scaling_mode")) && !shows(ALL, Id::Opt("scaling_mode")));
-        assert!(!shows(ALL, Id::Opt("antilag2")) && shows(ALL, Id::Opt("reflex")));
-        let amd = Here { vendor: Vendor::Amd, ..ALL };
-        assert!(shows(amd, Id::Opt("antilag2")) && !shows(amd, Id::Opt("reflex")) && !shows(amd, Id::Start("mfg_unlocker")));
-        assert!(!shows(Here { dualsense: false, ..ALL }, Id::Triggers));
-        assert!(!shows(Here { haptics: false, ..ALL }, Id::Start("haptics_gain")));
-        assert!(!shows(Here { panel: false, ..ALL }, Id::Start("panel_corner")));
-        let few = Here { generated: 1, dlss: false, ..ALL };
+    fn every_row_and_value_is_there_on_every_pc() {
+        let _held = crate::settings::test_globals();
+        let s = state();
+        let least = Here {
+            vendor: Vendor::Amd,
+            dlss: false,
+            fsr: false,
+            ditto: false,
+            dlss_frames: false,
+            generated: 1,
+            offered: false,
+            streamline: false,
+            heap: false,
+            mapped: false,
+            hdr: false,
+            bars: false,
+            wide: false,
+            dualsense: false,
+            haptics: false,
+            upscales: false,
+            generates: false,
+            capped: false,
+            blurs: false,
+            panel: false,
+            first_person: false,
+        };
+        for tab in 0..TABS.len() {
+            let of = |here: &Here| of_tab(&s, here, tab).iter().map(|r| (r.id, r.values.len())).collect::<Vec<_>>();
+            assert_eq!(of(&least), of(&ALL));
+        }
+    }
+
+    #[test]
+    fn what_this_pc_cannot_have_is_dim_and_not_chosen() {
+        let _held = crate::settings::test_globals();
+        let mut s = state();
+        let amd = Here { vendor: Vendor::Amd, dlss: false, dlss_frames: false, heap: false, streamline: false, mapped: false, generates: false, ..ALL };
+        for id in [Id::Opt("reflex"), Id::Opt("nvapi_cvv"), Id::Start("mfg_unlocker"), Id::Start("fg_backend"), Id::Heap] {
+            let r = row(&s, &amd, id).expect("a row");
+            assert!(r.dim && r.unavailable, "{id:?}");
+            assert!(!row(&s, &ALL, id).expect("a row").unavailable, "{id:?}");
+        }
+        assert!(!row(&s, &amd, Id::Opt("antilag2")).expect("a row").dim);
+        let upscaler = row(&s, &amd, Id::Opt("upscaler")).expect("a row");
+        assert_eq!(texts(&upscaler)[1..], ["DLSS", "FSR", "DittoSR"]);
+        assert_eq!(upscaler.blocked, [false, true, false, false]);
+        assert!(!upscaler.unavailable);
+        // Asked for by name: said, not taken. Stepping goes past it.
+        set(&mut s, &upscaler, 1);
+        assert_eq!(s.opts[opt_at(&s, "upscaler").expect("there")].wanted, None);
+        assert_eq!(s.menu.note.as_deref(), Some(t("vectra.note.unavailable")));
+        assert_eq!((next(&upscaler, true), next(&upscaler, false)), (0, 3));
+        // Off now, but it can be: no effect yet, still set.
+        let generator = row(&s, &amd, Id::Opt("frame_generator")).expect("a row");
+        assert!(generator.dim && !generator.unavailable && generator.blocked[0]);
+        let few = Here { generated: 1, ..ALL };
         assert!(few.offers("frame_generation", 1.0) && !few.offers("frame_generation", 2.0));
-        assert!(!few.offers("upscaler", 1.0) && few.offers("upscaler", 0.0));
     }
 
     #[test]

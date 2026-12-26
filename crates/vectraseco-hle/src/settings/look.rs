@@ -874,7 +874,7 @@ fn aside(c: &mut Canvas, geo: Geo, v: &View, hits: &mut Vec<(Rect, Hit)>) {
         let mark = if row.default == Some(n) { t("vectra.v.default") } else { "" };
         let mark_w = if mark.is_empty() { 0.0 } else { c.width(mark, plain) + geo.s(40.0) };
         let value = c.fitted(value, font, room - geo.s(60.0) - mark_w);
-        c.text(geo.x(x0 + 44.0), geo.y(y), &value, font, if current { AMBER_BRIGHT } else { WHITE });
+        c.text(geo.x(x0 + 44.0), geo.y(y), &value, font, if row.is_blocked(n) { DIM } else if current { AMBER_BRIGHT } else { WHITE });
         c.text_right(geo.x(x1 - 16.0), geo.y(y), mark, plain, DIM);
         // More past an end of what fits.
         if (n == first && first > 0) || (n + 1 == first + fit && first + fit < row.values.len()) {

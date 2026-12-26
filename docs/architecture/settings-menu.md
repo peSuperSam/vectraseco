@@ -16,7 +16,7 @@ The layer's settings open from the title's own pause menu. `Cache: NONE`: nothin
 
 - **F10**: with the row there, a tap says where the settings are and a hold of 2 seconds opens them. Without the row, F10 opens them at once.
 - **One value, one name.** The default is marked in the list (`default`), never a value beside the others. Choosing it writes nothing to the file.
-- **A row that can do nothing here is not shown** (`Here` in `rows.rs`): HDR rows with HDR off, DualSense rows without one, NVIDIA rows on AMD, and so on.
+- **Every row and value is shown on every PC** (`Here` in `rows.rs`), so nobody looks for an option that seems gone. What this PC cannot have (DLSS or Reflex on AMD) is dim, says so and cannot be chosen; a row without effect as the other options stand (HDR brightness with HDR off, the DualSense's without one) is dim and can still be set.
 - **An option set by the environment or the command line** is shown, locked, with "Set in the launcher".
 - Options left out of the menu stay in `settings.ini` and are read as before.
 
