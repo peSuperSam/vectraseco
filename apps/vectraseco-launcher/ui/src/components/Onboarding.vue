@@ -98,7 +98,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
         <template v-else>
           <p class="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-[14px]">
             <span><kbd class="border border-line bg-elevated px-1.5 py-0.5 font-sans font-bold text-ivory">F9</kbd> {{ t("settings.keyF9") }}</span>
-            <span><kbd class="border border-line bg-elevated px-1.5 py-0.5 font-sans font-bold text-ivory">F10</kbd> {{ t("settings.keyF10") }}</span>
+            <span><kbd class="border border-line bg-elevated px-1.5 py-0.5 font-sans font-bold text-ivory">ESC</kbd> {{ t("settings.keyMenu") }}</span>
           </p>
           <button v-if="state?.fluxer_url" class="oly-btn mt-4" @click="openLink('fluxer')">
             <Icon name="users" :size="16" />{{ t("setup.community") }}

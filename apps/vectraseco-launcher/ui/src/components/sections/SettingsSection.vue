@@ -263,7 +263,7 @@ const card = "oly-card divide-y divide-line/60 px-4";
       <div class="oly-card mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 px-4 py-3 text-[13px] text-secondary">
         <span class="font-semibold text-ivory">{{ t("settings.inGameKeys") }}</span>
         <span><kbd class="rounded border border-line bg-elevated px-1.5 py-0.5 font-mono text-[13px] text-ivory">F9</kbd> {{ t("settings.keyF9") }}</span>
-        <span><kbd class="rounded border border-line bg-elevated px-1.5 py-0.5 font-mono text-[13px] text-ivory">F10</kbd> {{ t("settings.keyF10") }}</span>
+        <span><kbd class="rounded border border-line bg-elevated px-1.5 py-0.5 font-mono text-[13px] text-ivory">ESC</kbd> {{ t("settings.keyMenu") }}</span>
       </div>
       <KeysEditor />
       <ProfilesCard @changed="revision++" />
