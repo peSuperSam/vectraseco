@@ -24,10 +24,15 @@
 //!   menu while the title runs). The ask reaches the driver at the next
 //!   game tick; turning it off gives the driver `MODE_OFF` at that tick,
 //!   once, and then nothing more (the interface stays, unused).
-//! - Automatically off while frame generation runs (Anti-Lag 2 and
-//!   generated frames both pace the queue): the driver is told off once as
-//!   soon as [`crate::dlssfg`] or Streamline's DLSS-G generates, and on
-//!   again once it stops.
+//! - Beside FSR frame generation on AMD's own swap chain it stays on, as the
+//!   SDK provides for: the end of each of the title's frames is marked before
+//!   its present ([`before_present`]), and AMD's swap chain, given our context
+//!   as private data of the swap chain, tells the driver which pictures are
+//!   generated. A driver that refuses the mark (or the delay) ends that for
+//!   the run ([`BESIDE_REFUSED`]), and the next rule holds.
+//! - Off while any other frame generation runs (both pace the queue): the
+//!   driver is told off once as soon as [`crate::dlssfg`] or Streamline's
+//!   DLSS-G generates, and on again once it stops.
 //! - A silent no-op, logged once, when the AMD driver extension is
 //!   unavailable: a card of another make (`amdxc64.dll` not loaded) or a
 //!   driver that does not export `AmdExtD3DCreateInterface`/refuses the
@@ -39,7 +44,7 @@
 #![cfg(windows)]
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use windows::core::{GUID, HRESULT, Interface};
@@ -79,6 +84,47 @@ impl ApiDataV1 {
     }
 }
 
+/// SDK `APIData_v2`: 176 bytes, a mark of frame generation's.
+#[repr(C)]
+struct ApiDataV2 {
+    size: u32,
+    version: u32,
+    flags: u32,
+    frame: u64,
+    reserved: [u64; 19],
+}
+const _: () = assert!(std::mem::size_of::<ApiDataV2>() == 176);
+const _: () = assert!(std::mem::offset_of!(ApiDataV2, frame) == 16);
+
+/// `signalEndOfFrameIdx` of the flags.
+const END_OF_FRAME: u32 = 1 << 5;
+
+/// The SDK's `Context`, which AMD's swap chain reads through the private data
+/// ([`SwapChainData`]); written once, before it is given.
+#[repr(C)]
+struct SdkContext {
+    api: *mut c_void,
+    enabled: bool,
+    max_fps: u32,
+}
+const _: () = assert!(std::mem::size_of::<SdkContext>() == 16);
+// SAFETY: the driver's interface, as for [`Api`], and plain values never
+// written again.
+unsafe impl Send for SdkContext {}
+// SAFETY: as above.
+unsafe impl Sync for SdkContext {}
+
+/// What FSR's swap chain (3.1.1 and later) looks for in the swap chain's
+/// private data at each present (the SDK's README, `AntiLag2Data`).
+#[repr(C)]
+struct SwapChainData {
+    context: *const SdkContext,
+    enabled: bool,
+}
+const _: () = assert!(std::mem::size_of::<SwapChainData>() == 16);
+/// `IID_IFfxAntiLag2Data`.
+const SWAP_CHAIN_DATA: GUID = GUID::from_u128(0x5083ae5b_8070_4fca_8ee5_3582dd367d13);
+
 /// `IUnknown` + `Update`.
 #[repr(C)]
 struct Vtbl {
@@ -89,10 +135,11 @@ struct Vtbl {
 }
 
 struct Api(*mut c_void);
-// SAFETY: driver interface is invoked serially at tick_start(), matching SDK rules.
+// SAFETY: the driver's interface, free-threaded as the SDK uses it (below).
 unsafe impl Send for Api {}
-// SAFETY: shared through the OnceLock; every call on it (`update`) is made
-// with GIVING held, so no two overlap.
+// SAFETY: shared through the OnceLock; the tick's calls (`update`) are made
+// with GIVING held. The end-of-frame mark comes from the thread that presents
+// and AMD's swap chain calls from its own, without it, as the SDK has them.
 unsafe impl Sync for Api {}
 
 impl Api {
@@ -102,6 +149,22 @@ impl Api {
         let mut data = ApiDataV1::mode(mode, max_fps);
         // SAFETY: live interface returned by AmdExtD3DCreateInterface; first word is its vtable;
         // `data` lives through the call.
+        unsafe {
+            let vtbl = *(self.0 as *const *const Vtbl);
+            ((*vtbl).update)(self.0, (&raw mut data).cast())
+        }
+    }
+
+    /// The SDK's `MarkEndOfFrameRendering`: the title's frame is on the queue.
+    fn mark_end_of_frame(&self) -> HRESULT {
+        let mut data = ApiDataV2 {
+            size: 176,
+            version: 2,
+            flags: END_OF_FRAME,
+            frame: 0,
+            reserved: [0; 19],
+        };
+        // SAFETY: as `update_state`.
         unsafe {
             let vtbl = *(self.0 as *const *const Vtbl);
             ((*vtbl).update)(self.0, (&raw mut data).cast())
@@ -147,6 +210,11 @@ static REFUSED: AtomicBool = AtomicBool::new(false);
 /// asked for Anti-Lag 2 at that call, which tells a change of the option
 /// from one of frame generation in the log.
 static ASKED: AtomicBool = AtomicBool::new(false);
+/// The driver refused to go beside frame generation: off while that runs, as
+/// with the generators it cannot go beside.
+static BESIDE_REFUSED: AtomicBool = AtomicBool::new(false);
+/// The swap chain last told that Anti-Lag 2 is on (0: none).
+static TOLD: AtomicUsize = AtomicUsize::new(0);
 const NONE: u32 = u32::MAX;
 /// Serializes the driver's calls (the SDK's are not to overlap).
 static GIVING: Mutex<()> = Mutex::new(());
@@ -168,7 +236,7 @@ pub fn status() -> String {
     if let Some(Err(why)) = API.get() {
         return vectraseco_core::i18n::format("status.not_there", &[why]);
     }
-    if fg_enabled() {
+    if fg_enabled() && !beside_generation() {
         return vectraseco_core::i18n::text("status.antilag2_frame_generation").to_owned();
     }
     match API.get() {
@@ -177,8 +245,78 @@ pub fn status() -> String {
     }
 }
 
-pub(crate) fn should_run(wanted: bool, fg_enabled: bool) -> bool {
-    wanted && !fg_enabled
+/// `beside`: the frame generation is one it can run together with.
+fn should_run(wanted: bool, fg_enabled: bool, beside: bool) -> bool {
+    wanted && (!fg_enabled || beside)
+}
+
+/// The SDK's maximum rate: the title's cap. None beside frame generation,
+/// where the driver might count the generated pictures too; the layer's own
+/// clock keeps the cap there.
+fn max_fps(run: bool, fg_enabled: bool) -> u32 {
+    if run && !fg_enabled { crate::frame::target_fps() } else { 0 }
+}
+
+/// Whether Anti-Lag 2 can stay on while the generator in use generates: only
+/// FSR's on AMD's own swap chain, until the driver refuses it.
+pub fn beside_generation() -> bool {
+    !BESIDE_REFUSED.load(Relaxed) && crate::dlssfg::amd_swap_chain_generates()
+}
+
+/// The driver refused a call it needs beside frame generation: back to off
+/// while frames are generated.
+fn refuse_beside(what: &str, hr: HRESULT) {
+    if !BESIDE_REFUSED.swap(true, Relaxed) {
+        tracing::warn!(?hr, "Anti-Lag 2: the driver refused {what} with frame generation; off while that runs");
+    }
+}
+
+/// Before the present of a frame of the title's that AMD's swap chain
+/// generates from, with everything of the frame on the queue: its end marked,
+/// and the swap chain told whether to name its pictures to the driver.
+///
+/// On the thread that presents, and without [`GIVING`]: the tick may be asleep
+/// in the driver's delay with it, waiting for this very frame.
+pub(crate) fn before_present(swap_chain: &windows::Win32::Graphics::Dxgi::IDXGISwapChain3) {
+    let api = match API.get() {
+        Some(Ok(api)) if GIVEN.load(Relaxed) == MODE_ON && beside_generation() => Some(api),
+        _ => None,
+    };
+    let api = api.filter(|api| {
+        let hr = api.mark_end_of_frame();
+        if hr.is_err() {
+            refuse_beside("the end of a frame", hr);
+        }
+        hr.is_ok()
+    });
+    let at = swap_chain.as_raw() as usize;
+    // On is told at every present, as the SDK's sample does; off, once.
+    if api.is_none() && TOLD.load(Relaxed) != at {
+        return;
+    }
+    static CONTEXT: OnceLock<SdkContext> = OnceLock::new();
+    let context = match api {
+        Some(api) => std::ptr::from_ref(CONTEXT.get_or_init(|| SdkContext { api: api.0, enabled: true, max_fps: 0 })),
+        None => std::ptr::null(),
+    };
+    let data = SwapChainData { context, enabled: api.is_some() };
+    // SAFETY: the swap chain copies the 16 bytes; what they point to is kept
+    // for the run, as the interface in it is.
+    let set = unsafe {
+        swap_chain.SetPrivateData(
+            &SWAP_CHAIN_DATA,
+            std::mem::size_of::<SwapChainData>() as u32,
+            (&raw const data).cast(),
+        )
+    };
+    if let Err(e) = &set {
+        refuse_beside("the swap chain's data", e.code());
+    }
+    let told = if api.is_some() && set.is_ok() { at } else { 0 };
+    if told != 0 && TOLD.load(Relaxed) == 0 {
+        tracing::info!("Anti-Lag 2: on together with FSR frame generation");
+    }
+    TOLD.store(told, Relaxed);
 }
 
 fn wanted() -> bool {
@@ -250,7 +388,7 @@ fn create(device: &windows::Win32::Graphics::Direct3D12::ID3D12Device) -> Result
     // is reported as unavailable (as before) and the interface is not kept,
     // instead of the state being tried again on every tick. The first tick's
     // null update then inserts the delay.
-    let max_fps = crate::frame::target_fps();
+    let max_fps = max_fps(true, fg_enabled());
     let hr = api.update_state(MODE_ON, max_fps);
     if hr.is_err() {
         return Err(format!("driver refused Anti-Lag 2 initialization ({hr:?})"));
@@ -283,11 +421,12 @@ pub fn tick_start() {
     if !wanted && GIVEN.load(Relaxed) != MODE_ON {
         return;
     }
-    let run = should_run(wanted, fg_enabled());
+    let generates = fg_enabled();
+    let run = should_run(wanted, generates, beside_generation());
     let mode = if run { MODE_ON } else { MODE_OFF };
     // The SDK's `maxFPS` is an optional limiter, not a refresh multiplier:
     // it is the title's maximum target rate. 0 disables it.
-    let max_fps = if run { crate::frame::target_fps() } else { 0 };
+    let max_fps = max_fps(run, generates);
     let _one = GIVING.lock().unwrap_or_else(PoisonError::into_inner);
     let given = GIVEN.load(Relaxed);
     // Off, and the driver already knows (or was never told): nothing more
@@ -340,7 +479,9 @@ pub fn tick_start() {
     }
     if run {
         let hr = api.insert_delay();
-        if hr.is_err() {
+        if hr.is_err() && generates {
+            refuse_beside("a tick's delay", hr);
+        } else if hr.is_err() {
             static SAID: std::sync::Once = std::sync::Once::new();
             SAID.call_once(|| {
                 tracing::warn!(
@@ -355,10 +496,16 @@ pub fn tick_start() {
 
 #[cfg(test)]
 mod tests {
-    use super::{set, should_run, wanted};
+    use super::{max_fps, set, should_run, wanted};
 
     #[test]
-    fn antilag2_starts_off_is_asked_and_yields_to_framegen() {
+    fn beside_frame_generation_the_driver_gets_no_cap() {
+        assert_eq!(max_fps(true, true), 0);
+        assert_eq!(max_fps(false, false), 0);
+    }
+
+    #[test]
+    fn antilag2_starts_off_is_asked_and_yields_to_a_framegen_it_cannot_go_beside() {
         // Off until the settings ask; asking loads nothing.
         assert!(!wanted());
         set(true);
@@ -366,9 +513,12 @@ mod tests {
         set(false);
         assert!(!wanted());
 
-        assert!(!should_run(false, false));
-        assert!(!should_run(false, true));
-        assert!(should_run(true, false));
-        assert!(!should_run(true, true));
+        for beside in [false, true] {
+            assert!(!should_run(false, false, beside));
+            assert!(!should_run(false, true, beside));
+            assert!(should_run(true, false, beside));
+        }
+        assert!(!should_run(true, true, false));
+        assert!(should_run(true, true, true));
     }
 }

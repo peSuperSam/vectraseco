@@ -34,14 +34,14 @@ After `#3458`, **generic translator PRs with measured AMD frame-time wins are ex
 | Opt-in `VSECO_SHADER_OPT` bits `HOIST` / `LICM` / extra `GUARDED` | Can raise VGPR pressure. Keep off the default mask unless an RGP A/B on a named shader shows a win. |
 | `#5294` (`capped_base`) | Wine-heavy; tiny ALU save. Revisit only if RGP shows extra `s_min_u32` on a hot path. |
 
-FidelityFX swapchain proxy (`#3624` / `VSECO_FSR_FG_PROXY`) **is in tree** (`Cache: NONE`). Unset defaults **on for AMD**. Pin FG **3.1** under the proxy (`VSECO_FSR_FG_VERSION`; 4.0 took an RX 9070 XT down at context create). Hudless capture ring of 4 in `dlssfg::Pictures`. The F9 panel and the Vectra menu are prepared on the title thread (`overlay::prepare`) and composited in AMD's present callback so they show on real and generated frames. It does not change base FPS with FG off; measure FG by playing with FSR FG 2x, not `route: all`. Shadow crawl on cars/peds under 2x is the interpolator (geometry MVs, not a shader miss). `VSECO_FSR_FG_PROXY=0` restores the layer's hand-driven generate-and-pace path.
+FidelityFX swapchain proxy (`#3624` / `VSECO_FSR_FG_PROXY`) **is in tree** (`Cache: NONE`). Unset defaults **on for AMD**. The swap chain is pinned to **3.1.x**; the generation is the newest the card has (**4.0.2** on an RX 9060 XT), but 3.1 on the RX 9070 line, whose XT was reported down as a 4.0 context was made on a 4.0 swap chain, and on Wine (`fsrfg::keeps_3_1`; `VSECO_FSR_FG_VERSION` names another). `fsrfg/card_tests.rs` measures a version against true middle frames, off the game: on an RX 9060 XT 3.1.6 was wrong at 8 to 10% of the pixels beside what moves, 4.0.2 at 1 to 2% in three frames of four (9% in the fourth), for up to 1 ms more of the card at 1080p. Hudless capture ring of 4 in `dlssfg::Pictures`. The F9 panel and the Vectra menu are prepared on the title thread (`overlay::prepare`) and composited in AMD's present callback so they show on real and generated frames. It does not change base FPS with FG off; measure FG by playing with FSR FG 2x, not `route: all`. Shadow crawl on cars/peds under 2x is the interpolator (geometry MVs, not a shader miss); 4.0.2 keeps the shadow in one piece where 3.1.6 doubles its edge. `VSECO_FSR_FG_PROXY=0` restores the layer's hand-driven generate-and-pace path.
 
 Left for a later opt-in (not this cycle):
 
 | Item | Why it waits |
 | --- | --- |
 | `VSECO_HEAP_DIRECT=1` | Not in tree. `written_sharded` was found faster on CPU-bound; default would stay off. |
-| Sampler 16× / mip-bias (R5.3) | Visual GPU cost; sampler already clamps anisotropy to 16 when the title asks. |
+| Sampler 16× by default (R5.3) | Visual GPU cost. Opt-in since 0.1.4: `visual_quality` above console raises the title's own anisotropic samplers to 16 (`sampler.rs` `anisotropy`), not comparison ones nor those compiled into a root signature. |
 
 ---
 

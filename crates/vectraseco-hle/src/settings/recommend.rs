@@ -482,6 +482,20 @@ impl Review {
         k < self.buttons().len() && std::mem::replace(&mut self.button, k) != k
     }
 
+    /// The question in few lines, for one of the title's own: this PC, what
+    /// would change and the advice. And whether anything would.
+    pub(super) fn brief(&self) -> (String, bool) {
+        let t = vectraseco_core::i18n::text;
+        let changes: Vec<&Listed> = self.changes.iter().filter(|c| c.fixed.is_none()).collect();
+        let mut lines = vec![self.hardware.clone()];
+        if changes.is_empty() {
+            lines.push(t("recommend.none").to_owned());
+        }
+        lines.extend(changes.iter().map(|c| format!("{}: {}", c.name, c.becomes)));
+        lines.extend(self.advice.iter().map(Advice::text));
+        (lines.join("\n"), !changes.is_empty())
+    }
+
     /// The question as it is shown.
     pub(super) fn sheet(&self) -> Sheet {
         let t = vectraseco_core::i18n::text;
@@ -1039,6 +1053,9 @@ mod tests {
         let r = review(&s, &hw, &p, true);
         assert_eq!(r.buttons(), [Button::Apply, Button::NotNow, Button::Never]);
         assert_eq!(r.buttons()[r.button], Button::NotNow);
+        // (The title's own question, whose yes is the first button.)
+        let (text, any) = r.brief();
+        assert!(any && r.changes.iter().filter(|c| c.fixed.is_none()).all(|c| text.contains(&c.becomes)), "{text}");
         // Enter on the button the cursor starts on, then Escape: nothing set.
         for press in [CONFIRM, BACK] {
             s.menu.review = Some(review(&s, &hw, &p, true));

@@ -64,6 +64,12 @@ pub enum Target {
     /// The levels below the title's choice every streamed texture is asked
     /// for (`vectraseco_gpu::cardmem` `ask_texture_drop`): 0 to 2.
     TextureDetail,
+    /// Several of the title's fields raised above the console's at once
+    /// ([`raised`]): 0 none, 1 high, 2 maximum.
+    VisualQuality,
+    /// AMD's denoiser on the title's ray-traced reflections
+    /// (`vectraseco_gpu::rayregen`): 0 off, 1 on.
+    RayRegeneration,
     /// Opt-in NVAPI CPU-Visible VRAM (CVV) for NVIDIA GPUs with Resizable BAR /
     /// expanded BAR1 (> 256 MiB) when D3D12 `GPU_UPLOAD` is unavailable: 0 off, 1 on.
     NvapiCvv,
@@ -116,6 +122,8 @@ impl Target {
             Target::FrameGenerator => Some("DLSS where the card has it, else FSR"),
             Target::LimiterMode => Some("rendered"),
             Target::TextureDetail => Some("full"),
+            Target::VisualQuality => Some("console"),
+            Target::RayRegeneration => Some("off"),
             Target::NvapiCvv => Some("off"),
             Target::Language => Some("auto"),
             Target::FirstPerson => Some("off"),
@@ -145,6 +153,8 @@ impl Target {
             | Target::FrameGenerator
             | Target::LimiterMode
             | Target::TextureDetail
+            | Target::VisualQuality
+            | Target::RayRegeneration
             | Target::WeatherFix
             | Target::NvapiCvv
             | Target::FirstPerson
@@ -155,6 +165,40 @@ impl Target {
             | Target::Language => false,
         }
     }
+}
+
+/// The fields [`Target::VisualQuality`] raises, each with the first level
+/// that raises it.
+pub const RAISED: &[(&str, u8)] = &[
+    ("directional_shadow_quality", 1),
+    ("local_shadow_quality", 1),
+    ("shadow_long_shadows", 2),
+    ("shadow_soft_shadows", 2),
+    ("water_reflection_res_x", 2),
+    ("water_reflection_res_y", 2),
+    ("water_tessellation_quality", 2),
+    ("texture_distance_all", 2),
+];
+
+/// What `level` of [`Target::VisualQuality`] makes of the title's own value
+/// of the option `key`; `None` where it leaves it. Never below the title's.
+///
+/// Left out on purpose: reflections (a level up may trace at the full size,
+/// where two of the title's programs draw dark lines), global illumination
+/// at ultra, `rt_local_shadows` at ultra, `ssro_sample_count` at 1.
+pub fn raised(level: u8, key: &str, title: f64) -> Option<f64> {
+    RAISED.iter().find(|r| r.0 == key).filter(|r| level >= r.1)?;
+    let to = match key {
+        "shadow_long_shadows" => 1.0,
+        // Twice the console's 512 x 256, and no more than that.
+        "water_reflection_res_x" => (title * 2.0).min(1024.0),
+        "water_reflection_res_y" => (title * 2.0).min(512.0),
+        "texture_distance_all" => 1.5,
+        // The next quality level; the title's `custom` and `special` stay.
+        _ if title < 3.0 => title + 1.0,
+        _ => title,
+    };
+    (to > title).then_some(to)
 }
 
 /// The gameplay views that each have a field of view of their own.
@@ -602,6 +646,26 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("VSECO_TEXTURE_DETAIL"),
     },
     Setting {
+        key: "visual_quality",
+        page: Page::Picture,
+        label: "Visual quality",
+        about: "console leaves the picture as the title makes it. high raises the sun's and local lights' shadows one level and filters textures at 16x; maximum also has long and softer shadows, finer water and sharper distant textures. An option of these set by itself keeps its own value. The texture filter changes at the next start.",
+        target: Target::VisualQuality,
+        choices: &[c("console", 0.0), c("high", 1.0), c("maximum", 2.0)],
+        when: When::Reset,
+        env: None,
+    },
+    Setting {
+        key: "ray_regeneration",
+        page: Page::Picture,
+        label: "AMD Ray Regeneration",
+        about: "AMD's denoiser on the title's ray-traced reflections: cleaner, for about 1 ms of the card's time a frame. Radeon RX 9000 cards, with AMD's denoiser beside its other FSR files.",
+        target: Target::RayRegeneration,
+        choices: &[c("off", 0.0), c("on", 1.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
         key: "nvapi_cvv",
         page: Page::Picture,
         label: "NVAPI CPU-Visible VRAM (CVV)",
@@ -978,6 +1042,31 @@ mod renamed_tests {
             let s = SETTINGS.iter().find(|s| s.key == key).unwrap();
             assert_eq!(s.title_only_choice(4.0), None, "{key}");
             assert_eq!(s.title_only_choice(5.0), None, "{key}");
+        }
+    }
+
+    #[test]
+    fn visual_quality_raises_the_titles_values_and_never_lowers_one() {
+        use super::{RAISED, raised};
+        for (key, first) in RAISED {
+            let s = SETTINGS.iter().find(|s| s.key == *key).expect("an option");
+            assert!(s.target.in_block(), "{key}");
+            for title in s.choices.iter().map(|c| c.value).chain([4.0, 5.0]) {
+                assert_eq!(raised(0, key, title), None, "{key}");
+                assert_eq!(raised(first - 1, key, title), None, "{key}");
+                for level in *first..=2 {
+                    if let Some(to) = raised(level, key, title) {
+                        assert!(to > title, "{key}: {title} -> {to}");
+                    }
+                }
+            }
+        }
+        assert_eq!(raised(1, "directional_shadow_quality", 2.0), Some(3.0));
+        assert_eq!(raised(1, "directional_shadow_quality", 3.0), None);
+        assert_eq!(raised(2, "water_reflection_res_x", 512.0), Some(1024.0));
+        assert_eq!(raised(2, "water_reflection_res_x", 2048.0), None);
+        for key in ["reflection_quality", "global_illumination_quality", "rt_local_shadows", "ssro_sample_count", "texture_quality"] {
+            assert_eq!(raised(2, key, 1.0), None, "{key}");
         }
     }
 }

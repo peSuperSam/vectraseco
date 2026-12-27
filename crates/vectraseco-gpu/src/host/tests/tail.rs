@@ -806,3 +806,67 @@ mod layouts_for_read_copy_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod layout_to_copy_from_tests {
+    use super::resolve_layout_to_copy_from;
+    use crate::barriers::{LAYOUT_SHADER_RESOURCE, WHOLE};
+
+    const TARGET_STATE: u32 = 0x4;
+    const LAYOUT_RENDER_TARGET: u32 = 2;
+    const LAYOUT_GENERIC_READ: u32 = 1;
+
+    fn of(
+        shape: [u32; 3],
+        subresource: u32,
+        in_list: &[([u32; 6], u32)],
+        last: u32,
+        submitted: u32,
+    ) -> Option<u32> {
+        let submitted = [(WHOLE, submitted)];
+        resolve_layout_to_copy_from(
+            shape,
+            subresource,
+            in_list.iter().copied(),
+            last,
+            &submitted,
+        )
+    }
+
+    #[test]
+    fn a_target_drawn_in_the_list_is_in_the_targets_layout_with_no_entry_there() {
+        // The phone's photo: its first use is stated in a list of its own.
+        let made = LAYOUT_SHADER_RESOURCE;
+        let found = of([1, 1, 1], 0, &[], TARGET_STATE, made);
+        assert_eq!(found, Some(LAYOUT_RENDER_TARGET));
+    }
+
+    #[test]
+    fn the_lists_last_entry_goes_before_its_last_write() {
+        let entries = [
+            (WHOLE, LAYOUT_RENDER_TARGET),
+            (WHOLE, LAYOUT_SHADER_RESOURCE),
+        ];
+        let found = of([1, 1, 1], 0, &entries, TARGET_STATE, LAYOUT_RENDER_TARGET);
+        assert_eq!(found, Some(LAYOUT_SHADER_RESOURCE));
+    }
+
+    #[test]
+    fn only_an_entry_over_the_subresource_says_its_layout() {
+        // Two levels, two slices: level 1 of both slices, then subresource 0.
+        let entries = [
+            ([1, 1, 0, 2, 0, 1], LAYOUT_GENERIC_READ),
+            ([0, 0, 0, 0, 0, 0], LAYOUT_RENDER_TARGET),
+        ];
+        let at = |sub| of([2, 2, 1], sub, &entries, 0, LAYOUT_SHADER_RESOURCE);
+        assert_eq!(at(0), Some(LAYOUT_RENDER_TARGET));
+        assert_eq!(at(1), Some(LAYOUT_GENERIC_READ));
+        assert_eq!(at(2), Some(LAYOUT_SHADER_RESOURCE));
+        assert_eq!(at(3), Some(LAYOUT_GENERIC_READ));
+    }
+
+    #[test]
+    fn a_submitted_write_layout_alone_says_nothing() {
+        assert_eq!(of([1, 1, 1], 0, &[], 0, LAYOUT_RENDER_TARGET), None);
+    }
+}

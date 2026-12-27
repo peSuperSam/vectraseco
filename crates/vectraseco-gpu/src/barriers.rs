@@ -28,7 +28,9 @@
 //! The layer changes no title texture's
 //! layout for a use that mirrors a title command (a draw's targets, a
 //! table's views, a copy, a clear, a resolve): the title recorded the
-//! layout each needs. A host texture named by enhanced barriers is named by
+//! layout each needs. One exception: the copy of a readback item, which is
+//! a copy of memory on the console and has no barrier of the title's
+//! (`crate::list::copy_into_block`), is bracketed. A host texture named by enhanced barriers is named by
 //! no legacy `ResourceBarrier` (the specification allows the two on one
 //! texture only through the common state): a legacy transition of the
 //! title's is recorded as the texture barrier it stands for
@@ -1443,6 +1445,10 @@ pub(crate) enum Wait {
     CopyBetween,
     /// After a copy on the card.
     CopyAfter,
+    /// After the culling of the distant windows' lights
+    /// ([`crate::draw::WINDOW_CULLING`]), before what reads its lists: the
+    /// title records no barrier of its own there.
+    WindowsAfter,
     /// Before the byte dump's copies (`VSECO_DUMP_DRAW_BYTES`).
     #[cfg(feature = "diagnostics")]
     Dump,
@@ -1457,6 +1463,7 @@ impl Wait {
     /// - Between the two copies through a list buffer: the first copy's
     ///   read of a range the second writes.
     /// - After a copy: its reads and writes before; anything after.
+    /// - After the windows' culling: its compute writes before; anything after.
     /// - Before the dump's copies: anything before; the copies after.
     ///
     /// A global barrier whose access before is any (COMMON) has any after:
@@ -1480,6 +1487,10 @@ impl Wait {
                 sync: [SYNC_COPY, SYNC_ALL],
                 access: [ACCESS_COPY_SOURCE | ACCESS_COPY_DEST, ACCESS_COMMON],
             },
+            Wait::WindowsAfter => Global {
+                sync: [SYNC_COMPUTE_SHADING, SYNC_ALL],
+                access: [ACCESS_UNORDERED_ACCESS, ACCESS_COMMON],
+            },
             #[cfg(feature = "diagnostics")]
             Wait::Dump => Global {
                 sync: [SYNC_ALL, SYNC_COPY],
@@ -1495,6 +1506,7 @@ impl Wait {
             Wait::CopyBefore => "before a copy on the card",
             Wait::CopyBetween => "between the copies through a list buffer",
             Wait::CopyAfter => "after a copy on the card",
+            Wait::WindowsAfter => "after the distant windows' culling",
             Wait::Dump => "before the dump's copies of the draw above",
         }
     }
@@ -1506,6 +1518,7 @@ impl Wait {
             Wait::CopyBefore => stats::SITE_COPY_BEFORE,
             Wait::CopyBetween => stats::SITE_COPY_BETWEEN,
             Wait::CopyAfter => stats::SITE_COPY_AFTER,
+            Wait::WindowsAfter => stats::SITE_WINDOWS_AFTER,
             Wait::Dump => stats::SITE_DUMP,
         }
     }
@@ -2267,6 +2280,7 @@ pub(crate) mod stats {
     pub(crate) const SYNC_418: usize = 22;
     pub(crate) const SYNC_420: usize = 23;
     pub(crate) const SITE_CLAMP_AFTER: usize = 24;
+    pub(crate) const SITE_WINDOWS_AFTER: usize = 34;
     pub(crate) const UNORDERED_INDIRECT: usize = 25;
     pub(crate) const UNORDERED_OTHER: usize = 26;
     pub(crate) const ANY_ACCESS: usize = 27;
@@ -2276,7 +2290,7 @@ pub(crate) mod stats {
     pub(crate) const TWINS_IN: usize = 31;
     pub(crate) const TWINS_OUT: usize = 32;
     pub(crate) const TWINS_NOT: usize = 33;
-    const COUNTERS: usize = 34;
+    const COUNTERS: usize = 35;
 
     static COUNT: [AtomicU64; COUNTERS] = [const { AtomicU64::new(0) }; COUNTERS];
     /// Entries by their four values (all read, kept or not).
@@ -2487,7 +2501,7 @@ pub(crate) mod stats {
         tracing::debug!(
             "  host barrier calls per frame by site: {:.1} for the title's groups, {:.1} before, {:.1} between and \
              {:.1} after copies on the card, {:.1} before the dump's copies, {:.1} for pipeline syncs, {:.1} after a \
-             clamp; {:.1} of these between \
+             clamp, {:.1} after the distant windows' culling; {:.1} of these between \
              two draws of one target set in a host list (an upper bound on the render passes they end); pipeline \
              syncs seen: {:.1} 0x420, {:.1} 0x418",
             c[SITE_TITLE],
@@ -2497,6 +2511,7 @@ pub(crate) mod stats {
             c[SITE_DUMP],
             c[SITE_SYNC],
             c[SITE_CLAMP_AFTER],
+            c[SITE_WINDOWS_AFTER],
             c[BETWEEN_DRAWS],
             c[SYNC_420],
             c[SYNC_418],
@@ -2507,6 +2522,17 @@ pub(crate) mod stats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// D3D12 takes no other access after one that is any (COMMON) before.
+    #[test]
+    fn the_layers_waits_are_pairs_the_host_takes() {
+        for wait in [Wait::ClampAfter, Wait::CopyBefore, Wait::CopyBetween, Wait::CopyAfter, Wait::WindowsAfter] {
+            let g = wait.global();
+            assert!(g.access[0] != ACCESS_COMMON || g.access[1] == ACCESS_COMMON);
+        }
+        let g = Wait::WindowsAfter.global();
+        assert_eq!((g.sync, g.access), ([SYNC_COMPUTE_SHADING, SYNC_ALL], [ACCESS_UNORDERED_ACCESS, ACCESS_COMMON]));
+    }
 
     #[test]
     fn sync_none_is_kept_only_with_no_access() {

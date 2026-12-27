@@ -35,6 +35,8 @@ use vectraseco_formats::bcpack::{self, Tables};
 use vectraseco_gpu::mips::Destination;
 
 mod destinations;
+mod inflated;
+mod lz4;
 mod stats;
 mod store;
 
@@ -649,7 +651,8 @@ impl Scheduler {
 }
 
 /// Keeps BCPack requests' decoded bytes in `dir` (a folder of the cache)
-/// across runs ([`store`]).
+/// across runs ([`store`]), and zlib pieces asked for again and again
+/// ([`inflated`]).
 pub fn use_cache(dir: std::path::PathBuf) {
     store::open(dir);
 }
@@ -1339,6 +1342,17 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
         })?;
         return Ok(Served::Stored);
     }
+    // Zlib alone: a piece asked for often is kept inflated.
+    let piece = inflated::wanted(request, file_id(request));
+    if let Some(piece) = &piece
+        && stats::timed(Phase::Store, || {
+            piece.serve(size, |packed| {
+                into_destination(request, into, size, |out| packed.unpack(out).ok_or(INVALID_DATA)).is_ok()
+            })
+        })
+    {
+        return Ok(Served::Stored);
+    }
     let source = unpacked_source(request, bc)?;
     let mut kept = None;
     stats::timed(Phase::Write, || {
@@ -1346,6 +1360,9 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
             let n = unpack(request, bc, tables, &source, out)?;
             if let Some(wanted) = &wanted {
                 kept = stats::timed(Phase::Store, || wanted.keep(&out[..n]));
+            }
+            if let Some(piece) = &piece {
+                stats::timed(Phase::Store, || piece.keep(&out[..n]));
             }
             Ok(n)
         })

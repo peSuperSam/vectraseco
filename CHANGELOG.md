@@ -4,13 +4,38 @@
 
 ### In the game
 
-- The settings are now in the game's own pause menu: ESC, then Vectra. F10 only says so (held for two seconds, it still opens them). In a version of the game where the row cannot be added, F10 works as before.
-- The settings screen is new and fills the whole screen, as the game's own does: seven tabs, one line for each option, its explanation beside it, and the default marked in the list. It works with the mouse too.
+- The settings are now in the game's own pause menu: ESC, then Vectra. F10 no longer does anything. Only in a version of the game where the row cannot be added does it still open them.
+- Vectra opens a page of the game's own menu, like its Settings page: the game's look, sounds and buttons, eight tabs, one line for each option and its explanation beside it. The game's own settings are not touched from it. Where that page cannot be used, a screen drawn over the game opens instead.
+- Each option with several values shows the value's name ("Quality", "FSR 4") on that page, not its number, and the explanation says which one is chosen now.
 - Fewer options, without repeated ones: those that did nothing, or that had no visible use, left the menu. They still work in `settings.ini`.
-- Every option is shown on every PC. What the card cannot do (DLSS or Reflex on AMD, Anti-Lag 2 on NVIDIA) is dim and says so, instead of being left out.
+- Every option is shown on every PC. What the card cannot do (DLSS or Reflex on AMD, Anti-Lag 2 on NVIDIA) is named in the explanation, instead of being left out.
 - Every text of the menu was written again and is in all 11 languages.
 - The Vectra row has its own icon, a car.
+- On the Vectra page the key set for confirm (Space as it comes) also starts the benchmark and the other rows that are pressed. Only Enter did.
+- Leaving the Vectra page no longer puts the graphics options back as they were when it was opened, until the next start. What you change there stays, and the game no longer asks whether to save it.
+- Fixed a crash that could follow a change of a graphics option, or leaving the Vectra page after one: the sun's shadows were still drawn with a shader the game had just let go. Not yet checked in the game.
 - The classic look of the menu is gone, and so is its transparency.
+- FSR frame generation runs AMD's newest version (4.0) on the RX 9060 line: much less ghosting beside what moves and at the edge of shadows. The RX 9070 line stays on 3.1, and 4.0 can be picked in the launcher.
+- Photos taken with the phone are no longer saved black. Those saved before stay black: the picture was never in the file.
+- Surfaces the game asks to be sharper from far away get that sharpness, which was left out before.
+- New option Visual quality, in ESC, Vectra, Advanced. Console, the default, changes nothing. High raises the shadows of the sun and of lamps one level and filters textures at 16x. Maximum also has long and softer shadows, finer water and sharper distant textures. Both cost FPS, and the texture filter changes at the next start. An option set by itself keeps its value. Not yet checked in the game.
+- AMD Anti-Lag 2 also works together with FSR frame generation on AMD cards. If the driver refuses, it turns off while frames are generated, as before. Not yet checked in the game.
+- Turning FSR frame generation on no longer freezes the game for 7 to 9 seconds the first time. The graphics driver prepares it in the background, and the game goes on without generated frames until it is ready.
+- After more than a second without a new picture, such as in the pause menu, the upscaler (DLSS, FSR, DittoSR) starts from a clean picture, so nothing of the old one trails over the new. Not yet checked in the game.
+- The lights of distant windows at night wait until the card has picked which to draw, against blinking or missing windows. Not yet checked in the game.
+- New option Ray Regeneration, in ESC, Vectra, Advanced, off by default. AMD's denoiser cleans the noise of ray-traced reflections, for about 1 ms of the card's time a frame. Radeon RX 9000 cards only, and only with AMD's denoiser file in the `fsr` folder. Not yet checked in the game.
+- Less work for the processor, not yet measured in the game:
+  - On AMD cards under Windows whose memory the processor can write (Resizable BAR), the game's fast-changing data goes straight there, without a copy in between. Other cards work as before.
+  - Files the game unpacks again and again are kept unpacked in the cache folder, up to 4 GB, from the third time on. It never uses the drive's last 10 GB, and if the folder cannot be used the game goes on as before.
+  - Sound is turned into its final form eight samples at a time, with the same result.
+  - Textures that stream in no longer make every thread look up its buffers again.
+  - Textures and buffers a draw is given but does not read are no longer looked up.
+
+### Launcher
+
+- After a session in which the graphics card stopped answering, the next five record where it stopped, so a report says what to fix.
+- An update no longer stops with "access denied" on `updates\rollback` when the launcher from before the last update is still open. This works for updates started from 0.1.4 on. In an older version, close every launcher window and try again.
+- The Fluxer community and its buttons are gone. A problem report opens on GitHub; Ko-fi stays.
 
 ## 0.1.3 (2026-12-23)
 

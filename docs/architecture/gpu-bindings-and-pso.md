@@ -73,6 +73,7 @@ Goal: fewer frame-time spikes through small cuts, not a higher peak FPS. **Cache
 | `draw/roots.rs` | `Shadow::offset(address)` in place of `gpu(address) - GetGPUVirtualAddress()`: every `Shadow` is built with its buffer's base address |
 | `draw.rs` constant views | The `NAMED` mutex is taken only when the debug log line is enabled |
 | `draw.rs` `stand`, `draw/roots.rs` `ahead_of_build` | An entry's record is read once for `bytes_word` and `list_entry`; the first lines of a table just filled are prefetched when it is bound. In game (one recording each): that read 1.90 -> 0.26 ms a frame of processor time, all of the table lists 35.1 -> 32.0 |
+| `draw.rs` `PENDING`, `look_up_put_off` | An entry the building stage does not read is put off: null slot, work owed. The first bind of a stage that reads it looks it up and writes the list anew. Counted in Route 3: 48% of the entries looked up were read by no bind. A stage that may read any entry (`TablePlan::whole`, replaced shaders) has all looked up. It rests on every program naming each table entry it reads: a scan of the title's translated programs found no read outside them. Not measured in the game. **Cache: NONE** |
 
 Second round (2026-12-19; tests only, not run in the game). **Cache: NONE** for every row but the last:
 
@@ -98,6 +99,27 @@ Third round (2026-12-24, for 0.1.4). **Cache: NONE**. In game, three laps of one
 | `draw/heap/watches.rs` | The heap pass's watched ranges lie in one flat list, and a table of marks (64 KiB blocks) tells most of them off. In the model: 1.1 ms a look -> 0.25 |
 | `draw/heap.rs` `Picks::published` | The list of copies to refresh is changed in place, not built again after any change |
 | `ahead.rs`, `descriptor/stage.rs` `seek`, `draw.rs` `ahead_of_entries` | Memory the next table entries' look-ups and the heap pass's next copies read is prefetched. It never decides a result |
+
+Fourth round (2026-12-26, for 0.1.4). **Cache: NONE**. Not measured in game yet:
+
+| Where | What changed |
+| --- | --- |
+| `heapfeed.rs`, `heapfeed/later.rs` | An announcement takes its place in the queue under the feed's lock and copies its bytes after it; a submission waits for the bytes of the copies it takes. A frame's 7,700 announcements held that lock for about 6 ms, copying. Outside the game, on the same code with a frame's counts and upload memory on the card: 625 -> 578 million cycles a frame over 14 threads. `heapfeed/order_tests.rs` checks that the card ends with the last bytes announced |
+| `heapfeed/direct.rs`, `shadow.rs` `fed_mapped`, `host/alloc.rs` `mapped_uav_buffer_in_heap` | On AMD under Windows, with `GPUUploadHeapSupported`, the fed heap's host copy lies in card memory the processor writes, and an announcement writes its bytes there: no upload block, no copy on the queue. It rests on the rule the copy queue already rested on: the title keeps the bytes a submitted list will still read. No such memory, no room for it, another vendor or Wine: the copy path as before. Outside the game, one announcement (debug build): 256 B 626 -> 416 ns, 4 KB 914 -> 518, 64 KB 14.6 -> 6.0 us |
+| `descriptor.rs` `same_shape` | Two view shapes are compared without a call |
+| `vectraseco-formats` `xma.rs` `eight_to_i16` | Eight samples at once, the same bits |
+| `vectraseco-hle` `dstorage/inflated.rs`, `dstorage/lz4.rs` | A zlib piece of 16 KB to 16 MB asked for a third time in a run is kept as LZ4 in `inflated` of the storage cache (4 GB at most, 10 GB of the drive left free). On 173 MB of the game's files: 33% of the inflated size, unpacked at 2.1 GB/s on one thread, against about 1.0 GB/s for zlib. Any error only turns it off |
+
+Visual round (2026-12-26, for 0.1.4). **Cache: NONE**. Not checked in game yet:
+
+| Where | What changed |
+| --- | --- |
+| `barriers.rs` `Wait::WindowsAfter`, `draw.rs` `WINDOW_CULLING` | A global barrier (compute UAV writes -> anything) after `CS_DistanceWindowEmissivesCulling`, two dispatches a frame: the title records none there, and its lists feed later indirect draws |
+| `dlss.rs` `LastRun`, `fsr.rs` | More than a second since the last upscaler dispatch that ran: the next one resets the history, for DLSS, FSR and DittoSR, and tells frame generation the same |
+| `dlssfg.rs` `Making`, `fsr_made` | FSR's frame generation context is made on a thread of its own, one at a time, and taken at a later present; until then the title's frames are presented as they are. Measured outside the game with nothing kept by the driver: made in 6.8 and 8.4 s, the longest frame beside it 27 and 17 ms (`fsrfg/card_tests.rs`) |
+| `rayregen.rs`, `draw.rs` `execute_indirect` | Option `ray_regeneration`, off by default. Before the first of the title's two spatial filters of a reflection (by program hash) in a frame, its half-size noisy light goes through AMD's denoiser 1.2.1 and is copied back in its place. `rayregen/convert.hlsl` puts the title's textures in AMD's form. The context is made on a thread of its own (some 4 s the first time); until then, and where anything needed is missing, the title's reflection stands. Measured outside the game with a made scene in the title's form: 12.4 -> 26.0 dB at roughness 0.10, 9.4 -> 31.0 at 0.25, 8.8 -> 33.1 at 0.45, 1.05 to 1.4 ms of an RX 9060 XT at 640x360 (`rayregen/card_tests.rs`) |
+| `descriptor/stage.rs` `copies`, `texture_changed` | Two counts of changes: a texture's change makes only the staged views of its address again, and no longer empties what every draw state keeps of `shadow::find` (its memo, the recorded vertex and index buffers). In play the median was 21 changes a frame and 282 at the 99th percentile |
+| `antilag.rs` `before_present` | Anti-Lag 2 beside FSR frame generation on AMD's swap chain. The end-of-frame mark is made without the tick's lock, as the tick may be asleep in the driver's delay waiting for that frame |
 
 A copy handed out as `Lasting` must never be let go: only a piece buffer that `State::settle` cannot end belongs in `LARGE_COPIES`.
 

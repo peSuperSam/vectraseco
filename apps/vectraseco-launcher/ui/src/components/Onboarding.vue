@@ -7,7 +7,7 @@ import Icon from "./Icon.vue";
 
 const emit = defineEmits<{ done: [] }>();
 const {
-  state, canPlay, canPrewarm, prewarming, prewarmDone, prewarmTotal, pickFolder, prewarm, play, openLink,
+  state, canPlay, canPrewarm, prewarming, prewarmDone, prewarmTotal, pickFolder, prewarm, play,
 } = injectLauncher();
 
 const STEPS = ["folder", "goal", "shaders", "ready"] as const;
@@ -100,9 +100,6 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
             <span><kbd class="border border-line bg-elevated px-1.5 py-0.5 font-sans font-bold text-ivory">F9</kbd> {{ t("settings.keyF9") }}</span>
             <span><kbd class="border border-line bg-elevated px-1.5 py-0.5 font-sans font-bold text-ivory">ESC</kbd> {{ t("settings.keyMenu") }}</span>
           </p>
-          <button v-if="state?.fluxer_url" class="oly-btn mt-4" @click="openLink('fluxer')">
-            <Icon name="users" :size="16" />{{ t("setup.community") }}
-          </button>
         </template>
       </div>
 

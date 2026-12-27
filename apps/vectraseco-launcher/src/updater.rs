@@ -34,8 +34,6 @@ pub const UPDATE_PUBLIC_KEY: Option<&str> =
 pub const KOFI_URL: Option<&str> = Some("https://ko-fi.com/pesupersam");
 /// Documentation folder in the repository.
 pub const DOCS_URL: Option<&str> = Some("https://github.com/peSuperSam/vectraseco/tree/main/docs");
-/// Fluxer community invite. `None` keeps the buttons in the "coming soon" state.
-pub const FLUXER_URL: Option<&str> = Some("https://fluxer.gg/f8v0pvRO");
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const MANIFEST: &str = "checksums.sha256";
@@ -298,7 +296,7 @@ fn install(root: &Path, tag: &str, app: &AppHandle) -> Result<()> {
     stage_package(&package, &staging)?;
     let launcher =
         std::env::current_exe().context("não foi possível localizar o launcher em execução")?;
-    apply_staged(root, &staging, &launcher, &updates.join("rollback"))
+    apply_staged(root, &staging, &launcher, &free_rollback(&updates)?)
     })();
     let _ = std::fs::remove_file(&package);
     let _ = remove_tree(&staging);
@@ -348,15 +346,43 @@ fn percent(done: u64, total: Option<u64>) -> Option<u8> {
     u8::try_from(done.min(total).saturating_mul(100) / total).ok()
 }
 
-/// What an update leaves behind. `rollback` holds the launcher that was running
-/// during it, so it can only go at a later start, and only once the files that
-/// replaced it are there.
+/// Folders an update may put the replaced files in: `rollback`, `rollback-2`, ...
+const ROLLBACKS: u32 = 20;
+
+fn rollback_folder(updates: &Path, number: u32) -> PathBuf {
+    updates.join(match number {
+        1 => "rollback".to_owned(),
+        _ => format!("rollback-{number}"),
+    })
+}
+
+/// The first rollback folder that is not there or can be deleted. Windows does
+/// not delete a running program, so the folder of the last update stays while
+/// the launcher that made it is open: a second window, or an update asked for
+/// again before reopening. That is no reason to refuse the new one.
+fn free_rollback(updates: &Path) -> Result<PathBuf> {
+    let mut first = None;
+    for number in 1..=ROLLBACKS {
+        let folder = rollback_folder(updates, number);
+        match remove_tree(&folder) {
+            Ok(()) => return Ok(folder),
+            Err(error) => first = first.or(Some(error)),
+        }
+    }
+    Err(first.context("update_no_rollback")?)
+}
+
+/// What an update leaves behind. A rollback folder holds the launcher that was
+/// running during it, so it can only go at a later start, and only once the
+/// files that replaced it are there.
 pub fn remove_leftovers(root: &Path) {
     let updates = root.join("updates");
     let _ = std::fs::remove_file(updates.join("package.zip"));
     let _ = remove_tree(&updates.join("staging"));
     if root.join("bin").join("vectraseco.exe").is_file() && root.join("bin").join("shader-replace").is_dir() {
-        let _ = remove_tree(&updates.join("rollback"));
+        for number in 1..=ROLLBACKS {
+            let _ = remove_tree(&rollback_folder(&updates, number));
+        }
     }
 }
 
@@ -767,5 +793,60 @@ mod tests {
         assert_eq!(scratch.read("vectraseco-launcher.exe"), "new");
         assert!(!scratch.0.join("bin/shader-replace/newer.dxil").exists());
         assert!(rollback.join("1").join("newer.dxil").is_file());
+    }
+
+    /// Not a test: the program `an_open_launcher_does_not_stop_the_next_update`
+    /// keeps running, until its input closes.
+    #[test]
+    #[ignore = "run by another test"]
+    fn stays_open() {
+        println!("open");
+        let _ = std::io::stdin().read_to_end(&mut Vec::new());
+    }
+
+    #[test]
+    fn an_open_launcher_does_not_stop_the_next_update() {
+        let scratch = Scratch::new("open");
+        let updates = scratch.0.join("updates");
+        let launcher = scratch.0.join("vectraseco-launcher.exe");
+        let staging = updates.join("staging");
+        std::fs::copy(std::env::current_exe().unwrap(), &launcher).unwrap();
+        let mut open = std::process::Command::new(&launcher)
+            .args(["--exact", "updater::tests::stays_open", "--ignored", "--nocapture"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // While Windows is still starting it, its file cannot be moved either.
+        let mut said = std::io::BufReader::new(open.stdout.take().unwrap());
+        let mut line = String::new();
+        while !line.contains("open") {
+            line.clear();
+            assert_ne!(std::io::BufRead::read_line(&mut said, &mut line).unwrap(), 0);
+        }
+
+        scratch.write("bin/vectraseco.exe", "one");
+        scratch.write("bin/shader-replace/a.dxil", "one");
+        for (version, folder) in [("two", "rollback"), ("three", "rollback-2")] {
+            scratch.write("updates/staging/bin/vectraseco.exe", version);
+            scratch.write("updates/staging/vectraseco-launcher.exe", version);
+            let rollback = free_rollback(&updates).unwrap();
+            assert_eq!(rollback, updates.join(folder));
+            apply_staged(&scratch.0, &staging, &launcher, &rollback).unwrap();
+            assert_eq!(scratch.read("bin/vectraseco.exe"), version);
+            assert_eq!(scratch.read("vectraseco-launcher.exe"), version);
+        }
+        // What the update stopped on before: the first launcher is still open.
+        #[cfg(windows)]
+        assert_eq!(
+            std::fs::remove_dir_all(updates.join("rollback")).unwrap_err().raw_os_error(),
+            Some(5)
+        );
+
+        drop(open.stdin.take());
+        open.wait().unwrap();
+        remove_leftovers(&scratch.0);
+        assert!(!updates.join("rollback").exists() && !updates.join("rollback-2").exists());
+        assert_eq!(scratch.read("bin/vectraseco.exe"), "three");
     }
 }

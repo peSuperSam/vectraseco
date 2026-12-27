@@ -112,14 +112,6 @@ const linkButton =
         </nav>
         <span class="ml-auto flex shrink-0 items-center gap-1">
           <button
-            v-if="state.fluxer_url"
-            class="flex h-8 items-center gap-1.5 whitespace-nowrap bg-gold px-2.5 text-[13px] font-bold text-navy hover:bg-[#ff6f9e]"
-            :title="t('nav.community')"
-            @click="openLink('fluxer')"
-          >
-            <Icon name="users" :size="15" />Fluxer
-          </button>
-          <button
             v-if="state.kofi_url"
             class="mr-1 flex h-8 items-center gap-1.5 whitespace-nowrap bg-gold-soft px-2.5 text-[13px] font-bold text-navy hover:bg-[#ffd693]"
             :title="t('nav.kofiSupport')"

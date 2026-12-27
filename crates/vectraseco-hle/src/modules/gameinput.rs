@@ -562,11 +562,10 @@ fn record_keys(keys: Vec<KeyState>) -> Vec<KeyState> {
 /// a single poll.
 fn menu_poll_state(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> (u32, u32, Vec<u8>) {
     use crate::settings as menu;
-    // Virtual keys: F10, F7, the arrows, Enter, Escape, Tab, Page Up, Page Down,
+    // Virtual keys: F7, the arrows, Enter, Escape, Tab, Page Up, Page Down,
     // Q and E (the tabs of the new look), Space and F (back to the default:
     // the row, the tab).
-    const KEYS: [(u8, u32); 15] = [
-        (0x79, menu::TOGGLE),
+    const KEYS: [(u8, u32); 14] = [
         (0x76, menu::FIRST_PERSON),
         (0x26, menu::UP),
         (0x28, menu::DOWN),
@@ -621,12 +620,37 @@ fn menu_poll_state(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> (u32, 
     (held, pad_buttons, raw_vks)
 }
 
+/// What F10 is to the settings menu: nothing at all, unless the menu has no
+/// other way in (`crate::settings::f10_opens`).
+fn f10_action(keys: &[KeyState], opens: bool) -> u32 {
+    use crate::settings as menu;
+    if opens && keys.iter().any(|k| k.virtual_key == menu::VK_F10) { menu::TOGGLE } else { 0 }
+}
+
+#[cfg(test)]
+#[test]
+fn f10_is_nothing_to_the_menu_where_the_pause_menu_opens_it() {
+    use crate::settings as menu;
+    let key = |virtual_key| KeyState { scan_code: 0, code_point: 0, virtual_key, dead_key: false };
+    let none = [None, None, None, None];
+    // The keys of the menu do not have F10: held alone it is no action.
+    assert_eq!(menu_poll_state(&none, &[key(menu::VK_F10)]).0, 0);
+    assert_eq!(f10_action(&[key(menu::VK_F10)], false), 0);
+    // In a build without our row it is the only key that opens the menu.
+    assert_eq!(f10_action(&[key(0x20), key(menu::VK_F10)], true), menu::TOGGLE);
+    assert_eq!(f10_action(&[key(0x20)], true), 0);
+}
+
 /// The settings menu's share of a poll (`crate::settings`): the actions
 /// held on the host's pads and keyboard. While the menu takes the input
 /// the title gets pads at rest and no keys.
 fn menu_input(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> bool {
     use crate::settings as menu;
-    let (held, pad_buttons, raw_vks) = menu_poll_state(pads, keys);
+    let (mut held, pad_buttons, raw_vks) = menu_poll_state(pads, keys);
+    held |= f10_action(keys, menu::f10_opens());
+    if mouse::confirms(keys) {
+        held |= menu::TITLE_CONFIRM;
+    }
     let pad_pressed = pads.iter().flatten().any(PadState::pressed);
     if pad_pressed || !keys.is_empty() {
         menu::from_pad(pad_pressed && keys.is_empty());

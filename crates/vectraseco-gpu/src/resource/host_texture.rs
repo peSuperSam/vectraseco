@@ -838,6 +838,15 @@ impl HostTexture {
         }
     }
 
+    /// [`HostTexture::new`], for the tests that record with one.
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        texture: windows::Win32::Graphics::Direct3D12::ID3D12Resource,
+        layout: u32,
+    ) -> HostTexture {
+        HostTexture::new(texture, layout)
+    }
+
     /// A texture of the layer's own that rests in legacy state `rest`
     /// ([`HostTexture::rest`]).
     pub(super) fn own(

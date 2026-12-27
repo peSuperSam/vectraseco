@@ -10,7 +10,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::config::{LauncherConfig, game_is_ready, read_game_dir, write_game_dir};
 use crate::runner;
-use crate::updater::{self, DOCS_URL, FLUXER_URL, GITHUB_ORG_URL, GITHUB_REPO_URL, KOFI_URL};
+use crate::updater::{self, DOCS_URL, GITHUB_ORG_URL, GITHUB_REPO_URL, KOFI_URL};
 
 pub struct LauncherState {
     pub root: PathBuf,
@@ -73,7 +73,6 @@ pub(crate) struct InitState {
     github_org_url: Option<String>,
     kofi_url: Option<String>,
     docs_url: Option<String>,
-    fluxer_url: Option<String>,
     updates_enabled: bool,
     status: String,
     status_detail: String,
@@ -164,7 +163,6 @@ pub fn init_state(state: tauri::State<'_, LauncherState>) -> InitState {
         github_org_url: GITHUB_ORG_URL.map(str::to_owned),
         kofi_url: KOFI_URL.map(str::to_owned),
         docs_url: DOCS_URL.map(str::to_owned),
-        fluxer_url: FLUXER_URL.map(str::to_owned),
         updates_enabled: !updater::RELEASE_SOURCES.is_empty(),
         status,
         status_detail,
@@ -220,7 +218,8 @@ pub fn launch_game(
     let _working = work(&state)?;
     let mut config = LauncherConfig::load(&state.root).map_err(|error| error.to_string())?;
     // For this Play only: the log then says where a card that is lost stopped.
-    config.dred |= detailed.unwrap_or(false);
+    // (Also by itself for the sessions after one that lost it.)
+    config.dred |= detailed.unwrap_or(false) || crate::session::card_lost_lately(&state.root);
     let game_dir = read_game_dir(&state.root)
         .map_err(|error| error.to_string())?
         .ok_or_else(|| "missing_game_dir".to_owned())?;
@@ -418,7 +417,6 @@ pub fn open_link(kind: String) -> Result<(), String> {
         "github" => (GITHUB_REPO_URL, "github_soon"),
         "github_org" => (GITHUB_ORG_URL, "github_soon"),
         "docs" => (DOCS_URL, "docs_soon"),
-        "fluxer" => (FLUXER_URL, "fluxer_soon"),
         "dlss" => (Some(crate::support::DLSS_URL), "dlss_download_failed"),
         _ => return Err(format!("unknown_shortcut:{kind}")),
     };

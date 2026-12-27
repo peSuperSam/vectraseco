@@ -76,7 +76,7 @@ Injected paths:
 | `VSECO_FSR_PATH` | `<root>\bin\fsr` |
 | `VSECO_SHADER_REPLACE` | `<root>\bin\shader-replace` |
 
-Always-injected UI switches: `VSECO_DISPLAY_MODE`, `VSECO_FRAME_RATE` (`30` / `40` / `60`, or `240` for unlocked), `VSECO_D3D12_DRED`, `VSECO_D3D12_DEBUG`, `VSECO_SHADER_OPT` (`639` or `127`), `VSECO_TRAINER`, `VSECO_PROMPTS`, `VSECO_DS_TRIGGERS`.
+Always-injected UI switches: `VSECO_DISPLAY_MODE`, `VSECO_FRAME_RATE` (`30` / `40` / `60`, or `240` for unlocked), `VSECO_D3D12_DRED`, `VSECO_D3D12_DEBUG`, `VSECO_SHADER_OPT` (`639` or `127`), `VSECO_TRAINER`, `VSECO_PROMPTS`, `VSECO_DS_TRIGGERS`. `VSECO_D3D12_DRED` is also on by itself while one of the newest five session logs ends with the card lost (`session::card_lost_lately`).
 
 Optional overrides (left unset when **Auto**, so `settings.ini` / the Vectra menu still win): `VSECO_LANGUAGE` (when not `auto`), `VSECO_UPSCALER`, `VSECO_UPSCALER_SCALE`, `VSECO_FRAME_GENERATOR`, `VSECO_FRAME_GENERATION`, `VSECO_FSR_FG_VERSION`, `VSECO_ANTILAG2`. Stream budget is a CLI flag (`--stream-budget <MB>`), not an env var.
 
@@ -92,7 +92,7 @@ Each Play creates `<root>\logs\vectraseco-play-YYYYMMDD-HHMMSS.log` (UTC stamp; 
 
 **ZIP de logs** runs `<root>\bin\vectraseco.exe zip-logs` from the install root adds the settings and the PC's description, and selects the ZIP in Explorer.
 
-**Relatar problema** (`report.rs`, `ReportDialog.vue`) asks what happened and for a sentence, then shows the text and the files. It runs `zip-logs` for a draft, offers the last two session logs and the rest, and writes `logs\vectraseco-relato-*.zip` with what stays ticked; `user.env` starts unticked. It opens the GitHub form `launcher_report.yml` with the text in the address (that file must be on the default branch), or copies the text and opens Fluxer. Nothing is sent by the launcher.
+**Relatar problema** (`report.rs`, `ReportDialog.vue`) asks what happened and for a sentence, then shows the text and the files. It runs `zip-logs` for a draft, offers the last two session logs and the rest, and writes `logs\vectraseco-relato-*.zip` with what stays ticked; `user.env` starts unticked. It opens the GitHub form `launcher_report.yml` with the text in the address (that file must be on the default branch). Nothing is sent by the launcher.
 
 After the card is lost, the crash banner offers one Play with DRED on (`launch_game` with `detailed`).
 
@@ -111,7 +111,7 @@ After the card is lost, the crash banner offers one Play with DRED on (`launch_g
 
 ## Window and identity
 
-Frameless window, 980×700 minimum, resizable and maximizable. Flat sunset look: purple ground `#210A3A`, pink `#FF4A86` for what is selected, yellow `#FFC56B` for Play, orange `#FF8A5C` for the slow-opening notice's icon; Anton for titles. The values are in `ui/src/style.css`. The Vectra menu and the F9 panel keep the older "Vice Dusk" palette. The version in the title bar opens Versions; the Fluxer and Ko-fi buttons sit beside it.
+Frameless window, 980×700 minimum, resizable and maximizable. Flat sunset look: purple ground `#210A3A`, pink `#FF4A86` for what is selected, yellow `#FFC56B` for Play, orange `#FF8A5C` for the slow-opening notice's icon; Anton for titles. The values are in `ui/src/style.css`. The Vectra menu and the F9 panel keep the older "Vice Dusk" palette. The version in the title bar opens Versions; the Ko-fi button sits beside it.
 
 **Notices.** A notice shows in the corner for 8 seconds of the window being in focus (Play minimizes it), then stays behind the bell in the title bar, which counts the unread ones. `useNotices.ts` keeps the last 30 in the window's `localStorage` (`vectraseco.notices`) as codes, translated when drawn. An event (`notices.post`) stays until closed; a few brief ones, such as "folder opened", are not kept. A situation (`situations` in `useLauncher.ts`: slow opening, newer version, low VRAM on Series X, NVIDIA heap, D3D12 Debug, OneDrive) leaves by itself when it ends and, closed by hand, stays away until then. What blocks Play, progress bars, confirmations and the crash banner stay where they are.
 
@@ -123,7 +123,7 @@ A notice warns that the next opening is slow when no `created-pipelines.bin` exi
 | Settings | A goal (`goals.ts`: more FPS, balanced, prettier; each sets the console profile and the upscaler's quality), then Customize: display, controls, keys (`controls.ini`, saved as Custom), profiles (`profiles.json`) and reset, switches for documented `user.env` variables, upscaler, frame generation, the `vectraseco recommend` output; Advanced (closed by default) holds frame generator, FSR FG version, Anti-Lag 2, stream budget, DRED, Shader Opt, D3D12 Debug |
 | Versions | Published releases with notes; install or go back |
 | Performance | Two benchmark runs compared: a sentence with the result (under 2% is a tie; other routes or frame generation are not compared), numbers, FPS per second, settings that differ; runs can be named (`names.json`) and deleted |
-| Support | What to try for each problem (`TroubleGuide.vue`), the report window, Fluxer and Ko-fi; below, recent logs, diagnostics ZIP (logs, settings, PC), save copies by day and restore (`SavesTimeline.vue`; automatic `auto-` copy before each Play, newest 10), old `antigo-` folders (their `data\` is never removed), cache and shader prewarm, file checks, PC details |
+| Support | What to try for each problem (`TroubleGuide.vue`), the report window and Ko-fi; below, recent logs, diagnostics ZIP (logs, settings, PC), save copies by day and restore (`SavesTimeline.vue`; automatic `auto-` copy before each Play, newest 10), old `antigo-` folders (their `data\` is never removed), cache and shader prewarm, file checks, PC details |
 
 ## Releases and updates
 
@@ -133,9 +133,9 @@ A release is installable with three assets: `vectraseco-windows.zip`, `checksums
 cargo run -p vectraseco-launcher --example sign_release -- keygen <keyfile>
 ```
 
-The package is staged under `<root>\updates\staging`; only the launcher, `bin\vectraseco.exe`, `bin\shader-replace\`, `LICENSE` and `NOTICE.md` are accepted. The files replaced move to `updates\rollback`, `shader-replace` as a whole folder, and a failed swap moves them back. Installing is refused while the game or a prewarm runs. The release list is kept in `updates\releases.json` for offline use. `RELEASE_SOURCES` in `updater.rs` lists where releases are looked for; after them comes the user's reserve address (`update-source.txt`, https only, set in Versions). The first source that answers is used, for the list and again for the package. A source answers with the array of GitHub's Releases API, which Forgejo and Gitea also send and a plain JSON file can hold (`tag_name`, `published_at`, `body`, `prerelease`, `assets[].name` and `.browser_download_url`). No source is trusted: the package must match the signed manifest. The API needs a repository that users can read without a token.
+The package is staged under `<root>\updates\staging`; only the launcher, `bin\vectraseco.exe`, `bin\shader-replace\`, `LICENSE` and `NOTICE.md` are accepted. The files replaced move to `updates\rollback` (or `rollback-2`, ... while a launcher still open keeps the last one from being deleted), `shader-replace` as a whole folder, and a failed swap moves them back. Installing is refused while the game or a prewarm runs. The release list is kept in `updates\releases.json` for offline use. `RELEASE_SOURCES` in `updater.rs` lists where releases are looked for; after them comes the user's reserve address (`update-source.txt`, https only, set in Versions). The first source that answers is used, for the list and again for the package. A source answers with the array of GitHub's Releases API, which Forgejo and Gitea also send and a plain JSON file can hold (`tag_name`, `published_at`, `body`, `prerelease`, `assets[].name` and `.browser_download_url`). No source is trusted: the package must match the signed manifest. The API needs a repository that users can read without a token.
 
-`KOFI_URL`, `DOCS_URL`, `FLUXER_URL` and the repository links are constants in `updater.rs`.
+`KOFI_URL`, `DOCS_URL` and the repository links are constants in `updater.rs`.
 
 ---
 
@@ -173,4 +173,4 @@ The launcher builds without `target-cpu` and runs on any x86-64 CPU. `vectraseco
 - Commands that walk or write many files are `#[tauri::command(async)]`. One that changes the install folder or the saves holds `LauncherState::working` (`busy_operation` for a second one), and one that would replace files in use also requires no game, preparation or update.
 - The backend returns stable codes (`file_in_use`, `backup_failed`, …) that the window translates from `block.*` / `status.*`.
 - State files are written with `cache::write_atomic`. A restore swaps `saves` and `storage` together or neither. Clearing renames `cache` first, so a cache in use is refused whole.
-- `updates\rollback` is removed at the next start, not during the update: it holds the launcher that was running.
+- `updates\rollback` and its numbered siblings are removed at the next start, not during the update: each holds the launcher that was running, and Windows does not delete a running program (error 5).

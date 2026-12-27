@@ -8,8 +8,9 @@
 //! caller retires once its copy is on a queue.
 //!
 //! Each user keeps its own [`Staging`] behind its own lock (the buffer
-//! objects' uploads, `crate::shadow`; the fed heap, `crate::heapfeed`): the
-//! arenas are written only under it.
+//! objects' uploads, `crate::shadow`; the fed heap, `crate::heapfeed`):
+//! pieces are cut only under it, and a piece is written by the thread it was
+//! cut for alone.
 //!
 //! The lock protects the arenas; the host's call that makes upload memory is
 //! made with no lock held, since the submitting thread waits for the users'
@@ -21,9 +22,10 @@
 //! thread's arena overtook meanwhile is a spare. Idle spares go back
 //! after the load ([`Staging::trim`]).
 //!
-//! What the users keep for it: a piece's bytes are read and its copy queued
-//! in one section of the user's lock, the cut included, so that a later
-//! copy holds later bytes whichever threads make them.
+//! What the users keep for it: a piece's bytes are read after its copy has
+//! its place in the queue, or in the same section of the user's lock, the cut
+//! included, so that a later copy holds later bytes whichever threads make
+//! them; and a submission takes a copy only with its bytes there.
 
 use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 
@@ -111,9 +113,8 @@ pub(crate) struct Staging {
     made: fn(bool, u64),
 }
 
-// SAFETY: the arenas' mappings are written only by the holder of the
-// `Staging` (each user keeps it behind its own lock); D3D12 objects are
-// free-threaded.
+// SAFETY: a piece of an arena's mapping is written only by the thread it was
+// cut for, and pieces lie apart; D3D12 objects are free-threaded.
 unsafe impl Send for Staging {}
 
 impl Staging {
@@ -272,6 +273,23 @@ impl Staging {
         }
         released
     }
+
+    /// Where the CPU writes arena `i`.
+    #[cfg(test)]
+    pub(crate) fn test_data(&self, i: usize) -> *mut u8 {
+        self.arenas[i].as_ref().unwrap().data
+    }
+
+    /// Submission `number` has finished, for a test whose submissions the
+    /// host does not know.
+    #[cfg(test)]
+    pub(crate) fn test_finished(&mut self, number: u64) {
+        for a in self.arenas.iter_mut().flatten() {
+            if a.usage.sent_in == number {
+                a.usage.sent_in = 0;
+            }
+        }
+    }
 }
 
 /// Upload memory a [`Staging::cut`] wants made: an arena, or a buffer of
@@ -322,6 +340,18 @@ fn allocate_staging<T>(
 }
 
 impl Want {
+    /// Made in plain memory kept for the run; `buffer` stands for it.
+    #[cfg(test)]
+    pub(crate) fn test_make(self, buffer: ID3D12Resource) -> Made {
+        let len = if self.own { self.len } else { ARENA };
+        Made {
+            buffer,
+            data: vec![0u8; len as usize].leak().as_mut_ptr(),
+            own: self.own,
+            len,
+        }
+    }
+
     /// Makes it on the host, with no lock of the user's held (the host's
     /// call may wait). `None` if the host made no upload buffer.
     pub(crate) fn make(self) -> Option<Made> {

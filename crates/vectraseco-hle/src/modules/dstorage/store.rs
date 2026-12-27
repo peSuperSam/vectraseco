@@ -108,7 +108,7 @@ static ENTRIES: AtomicU64 = AtomicU64::new(0);
 static DATA_END: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Default)]
-struct KeyHasher(u64);
+pub(super) struct KeyHasher(u64);
 
 impl Hasher for KeyHasher {
     #[inline]
@@ -217,6 +217,7 @@ fn enqueue_entry(store: &Store, writing: &AtomicBool, entry: Entry) -> bool {
 /// store is read on a thread of its own; until it is, nothing is served.
 pub(crate) fn open(dir: PathBuf) {
     let cap = parse_cap_bytes(vectraseco_core::env::var("VSECO_DSTORAGE_CACHE_GB").ok().as_deref());
+    super::inflated::open(&dir, cap);
     let store = Store::new(&dir, cap);
     if STORE.set(store).is_err() {
         return;
@@ -275,7 +276,7 @@ struct Files {
 /// as of the last look at its free space; looked at again once
 /// [`LOOK_EVERY`] more is stored. A drive whose free space cannot be
 /// asked takes nothing more.
-struct Room {
+pub(super) struct Room {
     /// Where the data may end.
     limit: u64,
     /// Where the data ends when the free space is looked at again.
@@ -284,13 +285,13 @@ struct Room {
 
 impl Room {
     /// Nothing looked at yet: the first entry looks.
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self { limit: 0, look_at: 0 }
     }
 
     /// Whether `len` more bytes after `end` leave the drive [`KEEP_FREE`],
     /// with `free` asked when it is time to look.
-    fn allows(&mut self, end: u64, len: u64, free: impl FnOnce() -> Option<u64>) -> bool {
+    pub(super) fn allows(&mut self, end: u64, len: u64, free: impl FnOnce() -> Option<u64>) -> bool {
         let after = end.saturating_add(len);
         if after > self.look_at {
             self.limit = free().map_or(end, |free| end.saturating_add(free.saturating_sub(KEEP_FREE)));
@@ -300,7 +301,7 @@ impl Room {
     }
 }
 
-fn read_all_at(file: &std::fs::File, mut out: &mut [u8], mut at: u64) -> std::io::Result<()> {
+pub(super) fn read_all_at(file: &std::fs::File, mut out: &mut [u8], mut at: u64) -> std::io::Result<()> {
     while !out.is_empty() {
         match file.seek_read(out, at)? {
             0 => return Err(std::io::ErrorKind::UnexpectedEof.into()),
@@ -313,7 +314,7 @@ fn read_all_at(file: &std::fs::File, mut out: &mut [u8], mut at: u64) -> std::io
     Ok(())
 }
 
-fn write_all_at(file: &std::fs::File, mut bytes: &[u8], mut at: u64) -> std::io::Result<()> {
+pub(super) fn write_all_at(file: &std::fs::File, mut bytes: &[u8], mut at: u64) -> std::io::Result<()> {
     while !bytes.is_empty() {
         match file.seek_write(bytes, at)? {
             0 => return Err(std::io::ErrorKind::WriteZero.into()),
@@ -593,7 +594,7 @@ fn fnv(bytes: &[u8]) -> u64 {
 
 /// What decides a request's decoded bytes.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Key([u8; KEY]);
+pub(super) struct Key([u8; KEY]);
 
 impl Hash for Key {
     #[inline]
@@ -605,7 +606,29 @@ impl Hash for Key {
 }
 
 impl Key {
-    fn of(file: &FileId, request: &Request) -> Key {
+    pub(super) fn bytes(&self) -> &[u8; KEY] {
+        &self.0
+    }
+
+    pub(super) fn from_bytes(bytes: [u8; KEY]) -> Key {
+        Key(bytes)
+    }
+
+    /// The file: its path's hash, its size and its time.
+    pub(super) fn file(&self) -> (u64, u64, u64) {
+        let word = |at: usize| u64::from_le_bytes(self.0[at..at + 8].try_into().unwrap_or_default());
+        (word(0), word(8), word(16))
+    }
+
+    /// A hash whose bits all move with the key's.
+    pub(super) fn mixed(&self) -> u64 {
+        let mut hasher = KeyHasher::default();
+        self.hash(&mut hasher);
+        let h = hasher.finish().wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+        h ^ h >> 33
+    }
+
+    pub(super) fn of(file: &FileId, request: &Request) -> Key {
         let mut key = [0u8; KEY];
         let decoding = request.options & (ZLIB | BCPACK);
         let intermediate = if decoding & ZLIB != 0 { request.intermediate_size } else { 0 };
@@ -629,8 +652,7 @@ pub(crate) struct Wanted<'a> {
 
 /// The store's interest in a request: a BCPack request (with or without
 /// zlib) from a file the store can tell apart, while the store is open.
-/// zlib alone is not stored: its inflate is a small part of the requests'
-/// time, and a hit would read more bytes than the source it saves.
+/// zlib alone has a store of its own ([`super::inflated`]).
 pub(crate) fn wanted<'a>(request: &Request, file: Option<&'a FileId>) -> Option<Wanted<'a>> {
     if request.options & BCPACK == 0 {
         return None;

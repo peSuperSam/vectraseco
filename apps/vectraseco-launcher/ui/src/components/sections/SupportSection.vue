@@ -104,24 +104,14 @@ const progress = computed(() =>
       <h1 class="font-display text-[34px] leading-tight text-ivory">{{ t("nav.support") }}</h1>
     </div>
     <TroubleGuide />
-    <div class="grid grid-cols-2 gap-3">
-      <button
-        v-if="state.fluxer_url"
-        class="flex items-center gap-3.5 bg-gold px-5 py-3.5 text-left text-navy hover:bg-[#ff6f9e]"
-        @click="openLink('fluxer')"
-      >
-        <Icon name="users" :size="26" />
-        <span><span class="font-display block text-[21px] leading-tight">Fluxer</span><span class="text-[13px] font-semibold">{{ t("support.fluxer") }}</span></span>
-      </button>
-      <button
-        v-if="state.kofi_url"
-        class="flex items-center gap-3.5 bg-gold-soft px-5 py-3.5 text-left text-navy hover:bg-[#ffd693]"
-        @click="openLink('kofi')"
-      >
-        <Icon name="cup" :size="26" />
-        <span><span class="font-display block text-[21px] leading-tight">Ko-fi</span><span class="text-[13px] font-semibold">{{ t("nav.kofiSubtitle") }}</span></span>
-      </button>
-    </div>
+    <button
+      v-if="state.kofi_url"
+      class="flex items-center gap-3.5 bg-gold-soft px-5 py-3.5 text-left text-navy hover:bg-[#ffd693]"
+      @click="openLink('kofi')"
+    >
+      <Icon name="cup" :size="26" />
+      <span><span class="font-display block text-[21px] leading-tight">Ko-fi</span><span class="text-[13px] font-semibold">{{ t("nav.kofiSubtitle") }}</span></span>
+    </button>
     <SavesTimeline />
     <h2 class="font-display mt-2 text-[21px] text-ivory">{{ t("support.tools") }}</h2>
     <div class="grid grid-cols-2 gap-4">

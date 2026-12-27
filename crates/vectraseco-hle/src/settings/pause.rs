@@ -4,12 +4,15 @@
 //! When the title reads the two resources that describe its pause menu, it is
 //! handed a copy in memory with one row more, cloned from its Settings row,
 //! and an event that the row raises. The title lays the row out, moves its
-//! focus and takes its presses as it does for its own rows. No file is
-//! changed. Build 1.0.2.1 only: every place is checked before anything is
-//! written, and where one differs there is no row and F10 opens the menu
-//! ([`row_there`]). Credits: `NOTICE.md`.
+//! focus and takes its presses as it does for its own rows. The row opens
+//! the title's own Settings page with our tabs in it ([`page`]), or the menu
+//! drawn over the game where that cannot be. No file is changed. Build
+//! 1.0.2.1 only: every place is checked before anything is written, and
+//! where one differs there is no row and F10 opens the menu ([`installed`]).
+//! Credits: `NOTICE.md`.
 
 mod icon;
+mod page;
 mod resources;
 
 use std::ffi::{CStr, c_char};
@@ -21,6 +24,8 @@ use vectraseco_loader::{
     callhook::{self, Regs},
     detour,
 };
+
+pub(super) use page::{stale, takes_press};
 
 /// The title's hash of `VECTRA_OPEN_MENU`, the event the row raises.
 const OPEN_EVENT: u32 = title_hash("VECTRA_OPEN_MENU");
@@ -53,14 +58,12 @@ type ReadStream = unsafe extern "system" fn(*mut u64, *mut u8, u32) -> u32;
 static READ_STREAM: OnceLock<ReadStream> = OnceLock::new();
 static STREAMS: Mutex<Vec<(Box<[u64; 6]>, Vec<u8>)>> = Mutex::new(Vec::new());
 static ACTIVE: AtomicBool = AtomicBool::new(false);
-/// Which of [`resources::RESOURCES`] the title was handed with our row in
-/// it, a bit each.
-static HANDED: AtomicUsize = AtomicUsize::new(0);
 
-/// Whether the title's pause menu has our row: the title read both of its
-/// resources with it.
-pub(super) fn row_there() -> bool {
-    HANDED.load(Ordering::Acquire) == (1 << resources::RESOURCES.len()) - 1
+/// Whether this build's pause menu gets our row: [`install`] found every place
+/// it changes. The title reads the menu's resources later, some at its first
+/// pause.
+pub(super) fn installed() -> bool {
+    ACTIVE.load(Ordering::Acquire)
 }
 
 /// Installs the action receiver before the title executes.
@@ -123,6 +126,11 @@ pub unsafe fn install(image: &LoadedImage) -> Result<(), &'static str> {
     if let Err(why) = unsafe { icon::install(image) } {
         tracing::warn!(why, "pause menu: the Vectra row keeps the title's icon");
     }
+    // Without the page the row opens the drawn menu.
+    // SAFETY: by contract.
+    if let Err(why) = unsafe { page::install(image) } {
+        tracing::warn!(why, "pause menu: the Vectra page is drawn over the game");
+    }
     ACTIVE.store(true, Ordering::Release);
     // The pause menu's own open event, through the shared dispatcher.
     crate::scriptevents::register(takes_event);
@@ -159,7 +167,7 @@ unsafe extern "C" fn observe_rbf_stream(regs: *mut Regs) {
         return;
     }
     let prefix = blake3::hash(&first[..resources::PREFIX_LEN]);
-    let Some((nth, resource)) = resources::RESOURCES.iter().enumerate().find(|(_, r)| r.matches(prefix)) else {
+    let Some(resource) = resources::RESOURCES.iter().find(|r| r.matches(prefix)) else {
         return;
     };
     let patched = if let Some(patched) = resource.patched.get() {
@@ -216,7 +224,6 @@ unsafe extern "C" fn observe_rbf_stream(regs: *mut Regs) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .push((shadow, buffer));
-    HANDED.fetch_or(1 << nth, Ordering::AcqRel);
 }
 
 unsafe extern "system" fn destroy_rbf_reader(reader: *mut u8) {
@@ -249,6 +256,9 @@ unsafe extern "system" fn lookup_text(cache: *mut u8, key: u32, policy: u32) -> 
     if key == LABEL_KEY {
         return LABEL.as_ptr();
     }
+    if let Some(text) = page::text(key) {
+        return text;
+    }
     // SAFETY: the detour publishes the function as it was before it patches
     // the entry; it has the title's text lookup ABI and gets the original
     // arguments.
@@ -261,6 +271,9 @@ unsafe extern "system" fn lookup_text(cache: *mut u8, key: u32, policy: u32) -> 
 /// Takes the pause menu's own open event; every other event is the title's.
 fn takes_event(event: u32) -> bool {
     if ACTIVE.load(Ordering::Acquire) && event == OPEN_EVENT {
+        if page::ours() {
+            return true;
+        }
         tracing::info!("pause menu: opening the settings menu");
         super::menu::ask_open();
         return true;

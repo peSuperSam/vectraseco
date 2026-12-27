@@ -150,7 +150,7 @@ pub(super) unsafe fn install(image: &LoadedImage) -> Result<(), &'static str> {
 }
 
 /// The value at `at` in the title's memory, or `None` where nothing can be read.
-fn peek<T: Copy + Default>(at: usize) -> Option<T> {
+pub(super) fn peek<T: Copy + Default>(at: usize) -> Option<T> {
     use windows_sys::Win32::System::{Diagnostics::Debug::ReadProcessMemory, Threading::GetCurrentProcess};
     if at < 0x1_0000 {
         return None;

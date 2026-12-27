@@ -1883,7 +1883,9 @@ fn read_back(
 /// `item_copy`): subresource `subresource` of title texture `resource` into
 /// the item's block `buffer` at `footprint`, recorded in title list `this`
 /// where it stands, as a read back of [`copy_texture_region`]'s.
-/// False if there is no list or host copy.
+/// The title records no barrier between what it drew and this copy (on the
+/// console it is a copy of memory): the layer's own go around it
+/// ([`copy_to_block`]). False if there is no list or host copy.
 pub(crate) fn copy_into_block(
     this: This,
     resource: This,
@@ -1891,18 +1893,51 @@ pub(crate) fn copy_into_block(
     buffer: &windows::Win32::Graphics::Direct3D12::ID3D12Resource,
     footprint: windows::Win32::Graphics::Direct3D12::D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
 ) -> bool {
-    use windows::Win32::Graphics::Direct3D12::*;
-    let (Some(list), Some(texture)) = (host_list(this), crate::resource::host_resource(resource))
+    end_barrier_run(this);
+    let (Some(list), Some((copy, _))) = (host_list(this), crate::resource::host_side(resource))
     else {
         return false;
     };
     #[cfg(feature = "diagnostics")]
-    if crate::texture::title_written(texture) {
+    if crate::texture::title_written(&copy.texture) {
         crate::texture::used(resource);
     }
-    uses(list, resource, COPY_SOURCE);
+    let layout = list.layout_to_copy_from(&copy, subresource);
+    list.uses(resource, &copy, COPY_SOURCE);
     #[cfg(feature = "diagnostics")]
-    list.note_op(|| format!("copy of {resource:?} sub {subresource} into a readback item's block"));
+    list.note_op(|| {
+        format!(
+            "copy of {resource:?} sub {subresource} (layout {layout:?}) into a readback item's block"
+        )
+    });
+    copy_to_block(list, &copy, subresource, layout, buffer, footprint);
+    true
+}
+
+/// The copy of [`copy_into_block`] in host list `list`, behind all the list
+/// did before: subresource `subresource` of `copy` is taken from `layout`,
+/// the layout it is in there, to the copy's and back. Where the layout holds
+/// the copy, is not known (`None`), or the texture is the layer's own (moved
+/// by `HostList::uses`), the copy only waits. Without this the card copies
+/// while it still draws: the photos of the title's phone came out black.
+fn copy_to_block(
+    list: &crate::host::HostList,
+    copy: &crate::resource::HostTexture,
+    subresource: u32,
+    layout: Option<u32>,
+    buffer: &windows::Win32::Graphics::Direct3D12::ID3D12Resource,
+    footprint: windows::Win32::Graphics::Direct3D12::D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
+) {
+    use crate::barriers::{self, ACCESS_COPY_SOURCE};
+    use windows::Win32::Graphics::Direct3D12::*;
+    let texture = &copy.texture;
+    let moved = layout
+        .filter(|&l| copy.rest().is_none() && !barriers::holds(l, ACCESS_COPY_SOURCE))
+        .map(|l| barriers::around(texture, [subresource, 0, 0, 0, 0, 0], l, ACCESS_COPY_SOURCE));
+    match &moved {
+        Some([to, _]) => barriers::record_textures(&list.list, std::slice::from_ref(to)),
+        None => barriers::wait(list, barriers::Wait::CopyBefore),
+    }
     // SAFETY: an open list; a live texture and our buffer, which the list
     // keeps until it is reset; the footprint lies in the buffer.
     unsafe {
@@ -1922,8 +1957,10 @@ pub(crate) fn copy_into_block(
         };
         list.list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
     }
+    if let Some([_, back]) = &moved {
+        barriers::record_textures(&list.list, std::slice::from_ref(back));
+    }
     list.keep(buffer);
-    true
 }
 
 #[allow(clippy::too_many_arguments)] // the method's own arguments
@@ -3370,6 +3407,9 @@ pub(crate) fn submitted_as(this: This) -> This {
         this
     }
 }
+
+#[cfg(test)]
+mod block_copy_tests;
 
 #[cfg(test)]
 mod wait_tests;

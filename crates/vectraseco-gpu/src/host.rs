@@ -2731,6 +2731,47 @@ fn retire_unique_upload_buffers(buffers: impl IntoIterator<Item = ID3D12Resource
     }
 }
 
+/// The layout behind [`HostList::layout_to_copy_from`], the first of these
+/// that says one:
+/// 1. the last of the list's own barrier entries (`in_list`) over the
+///    subresource;
+/// 2. the list's last use (`last`, [`list::use_class`]) if it writes the
+///    texture: the title may state the first use of a texture in a list it
+///    submits ahead of this one, so the entry is not here, and the submitted
+///    layout is the one before it;
+/// 3. the layout the lists submitted so far left it in, if one that is only
+///    read (a write layout may be behind another list not submitted yet).
+fn resolve_layout_to_copy_from(
+    [mips, slices, _planes]: [u32; 3],
+    subresource: u32,
+    in_list: impl DoubleEndedIterator<Item = ([u32; 6], u32)>,
+    last: u32,
+    submitted: &[([u32; 6], u32)],
+) -> Option<u32> {
+    let place = [
+        subresource % mips,
+        subresource / mips % slices,
+        subresource / (mips * slices),
+    ];
+    let covers = |sub: &[u32; 6]| {
+        if sub[1] == 0 {
+            return sub[0] == u32::MAX || sub[0] == subresource;
+        }
+        (0..3).all(|i| (sub[2 * i]..sub[2 * i].saturating_add(sub[2 * i + 1])).contains(&place[i]))
+    };
+    if let Some((_, layout)) = in_list.rev().find(|(sub, _)| covers(sub)) {
+        return Some(layout);
+    }
+    if last & list::WRITE_STATES != 0 {
+        return Some(crate::barriers::state_layout(last));
+    }
+    submitted
+        .iter()
+        .find(|(sub, _)| covers(sub))
+        .map(|&(_, layout)| layout)
+        .filter(|&layout| crate::barriers::is_read_layout(layout))
+}
+
 /// Pure subresource-layout resolver backing [`HostList::layouts_for_read_copy`].
 ///
 /// Replays `in_list` barrier transitions over `submitted` read layouts, seeding

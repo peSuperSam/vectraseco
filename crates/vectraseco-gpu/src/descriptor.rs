@@ -642,6 +642,13 @@ fn shape_indexed(shape: &Shape, h: u64) -> Result<u32, usize> {
     }
 }
 
+/// Whether two shapes are the same: all their words at once, with no call
+/// (`==` is one of `memcmp` for each half).
+fn same_shape(a: &Shape, b: &Shape) -> bool {
+    let halves = |a: &[u32; 14], b: &[u32; 14]| a.iter().zip(b).fold(0, |d, (a, b)| d | (a ^ b));
+    u32::from(a.0 != b.0) | halves(&a.1, &b.1) | halves(&a.2, &b.2) == 0
+}
+
 /// Places of a thread's [`SHAPE_NUMBERS`].
 const SHAPE_NUMBERS_KEPT: usize = 1 << 9;
 
@@ -679,7 +686,7 @@ fn shape_number(shape: Shape) -> Option<u32> {
     let h = shape_hash(&shape);
     let at = h as usize % SHAPE_NUMBERS_KEPT;
     let known = SHAPE_NUMBERS.with_borrow(|kept| match kept.get(at) {
-        Some(Some((s, n))) if *s == shape => Some(*n),
+        Some(Some((s, n))) if same_shape(s, &shape) => Some(*n),
         _ => None,
     });
     if known.is_some() {

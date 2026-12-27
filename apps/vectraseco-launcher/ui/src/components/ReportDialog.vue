@@ -7,7 +7,7 @@ import { injectLauncher } from "../composables/useLauncher";
 import Icon, { type IconName } from "./Icon.vue";
 
 const emit = defineEmits<{ close: [] }>();
-const { state, config, session, reporting, openLink } = injectLauncher();
+const { state, config, session, reporting } = injectLauncher();
 
 const KINDS: { id: ReportKind; icon: IconName }[] = [
   { id: "wont_open", icon: "folder" },
@@ -30,8 +30,8 @@ const loading = ref(false);
 const fileError = ref("");
 const error = ref("");
 const sending = ref(false);
-/** Where it went, once it did. */
-const sent = ref<"" | "github" | "fluxer">("");
+/** The form is open in the browser. */
+const sent = ref(false);
 const made = ref<Report | null>(null);
 
 const chosen = computed(() => files.value.filter((file) => file.on).map((file) => file.name));
@@ -112,18 +112,17 @@ function review() {
   if (kind.value !== "idea" && !files.value.length) void gather();
 }
 
-async function send(to: "github" | "fluxer") {
+async function send() {
   sending.value = true;
   error.value = "";
   try {
-    // Kept with the text whole: the address may have cut it. Pasting works for both.
+    // Kept with the text whole: the address may have cut it.
     await navigator.clipboard.writeText(text.value).catch(console.warn);
     if (chosen.value.length && !made.value) {
       made.value = await invoke<Report>("make_report", { files: chosen.value, words: text.value });
     }
-    if (to === "github") await invoke("open_external", { url: issueUrl() });
-    else await openLink("fluxer");
-    sent.value = to;
+    await invoke("open_external", { url: issueUrl() });
+    sent.value = true;
   } catch (e) {
     error.value = translateCode(String(e));
   } finally {
@@ -180,8 +179,7 @@ const size = (bytes: number) => formatBytes(bytes);
 
       <div class="min-h-0 flex-1 overflow-y-auto px-6 pb-2 text-[14px] leading-6 text-secondary">
         <template v-if="sent">
-          <p v-if="sent === 'github'">{{ made ? t("report.doneGithubFile", { file: made.name }) : t("report.doneGithub") }}</p>
-          <p v-else>{{ made ? t("report.doneFluxerFile", { file: made.name }) : t("report.doneFluxer") }}</p>
+          <p>{{ made ? t("report.doneGithubFile", { file: made.name }) : t("report.doneGithub") }}</p>
           <p v-if="made && made.bytes > ATTACH_LIMIT" class="mt-2 text-warn">{{ t("report.tooBig", { size: size(made.bytes) }) }}</p>
         </template>
 
@@ -238,10 +236,7 @@ const size = (bytes: number) => formatBytes(bytes);
         <button v-if="sent" data-first class="oly-btn-main" @click="emit('close')">{{ t("header.close") }}</button>
         <button v-else-if="step === 2" data-first class="oly-btn-main" :disabled="!words.trim()" @click="review">{{ t("onboard.continue") }}</button>
         <template v-else-if="step === 3">
-          <button class="oly-btn" :disabled="sending || loading || !state?.fluxer_url" @click="send('fluxer')">
-            <Icon name="users" :size="15" />{{ t("report.toFluxer") }}
-          </button>
-          <button data-first class="oly-btn-main" :disabled="sending || loading || !state?.github_url" @click="send('github')">
+          <button data-first class="oly-btn-main" :disabled="sending || loading || !state?.github_url" @click="send">
             <Icon name="github" :size="15" />{{ t("report.toGithub") }}
           </button>
         </template>

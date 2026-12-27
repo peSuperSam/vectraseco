@@ -612,6 +612,30 @@ impl HostList {
         resolve_layouts_for_read_copy(copy.shape(), &submitted, &in_list, fallback_layout)
     }
 
+    /// The host layout subresource `subresource` of `copy` is in at this
+    /// point of the list, for a copy out of it that the title records with
+    /// no barrier of its own (`crate::list::copy_into_block`); `None` where
+    /// this list cannot tell. Asked before that copy is noted
+    /// ([`HostList::uses`]).
+    pub(crate) fn layout_to_copy_from(
+        &self,
+        copy: &std::sync::Arc<crate::resource::HostTexture>,
+        subresource: u32,
+    ) -> Option<u32> {
+        let last = {
+            let named = self.named.lock().unwrap_or_else(|e| e.into_inner());
+            named
+                .get(&(std::sync::Arc::as_ptr(copy) as usize))
+                .map_or(0, |n| n.last)
+        };
+        let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let in_list = entries
+            .iter()
+            .filter(|(held, _, _)| std::sync::Arc::ptr_eq(held, copy))
+            .map(|(_, sub, stated)| (*sub, *stated));
+        resolve_layout_to_copy_from(copy.shape(), subresource, in_list, last, &copy.layouts())
+    }
+
     /// A texture of the layer's own (`crate::resource::HostTexture::rest`)
     /// is about to be used in this list in a way that needs legacy state
     /// `wanted`: moved there from the state the list has it in, its resting

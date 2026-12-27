@@ -24,7 +24,7 @@ pub(crate) fn copy_memo() -> bool {
 const LIST_MEMO_SLOTS: usize = 64;
 
 /// Direct-mapped per-list shadow lookup cache invalidated whenever the active
-/// list, shadow stage sequence (`crate::descriptor::stage::seq`), or frame
+/// list, count of copy changes (`crate::descriptor::stage::copies`), or frame
 /// counter (`crate::frame::current`) advances.
 ///
 /// Stores `Weak<T>` rather than `Arc<T>` so thread-local slots never elevate
@@ -198,7 +198,7 @@ pub(crate) fn find_in_list(address: u64, len: u64) -> Option<crate::shadow::Foun
     if let Some(fed) = crate::heapfeed::copy_holding(address, len) {
         return Some(Found::Lasting(fed));
     }
-    let seq_before = crate::descriptor::stage::seq();
+    let seq_before = crate::descriptor::stage::copies();
     let frame_before = crate::frame::current();
     let found = COPY_MEMO.with(|m| {
         m.borrow_mut().get_or_insert_with(
@@ -207,7 +207,7 @@ pub(crate) fn find_in_list(address: u64, len: u64) -> Option<crate::shadow::Foun
             frame_before,
             address,
             len,
-            crate::descriptor::stage::seq,
+            crate::descriptor::stage::copies,
             crate::frame::current,
             |shadow| shadow.used_again(),
             crate::shadow::find,

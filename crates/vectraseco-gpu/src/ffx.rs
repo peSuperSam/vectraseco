@@ -470,9 +470,10 @@ fn library_path_in(
 }
 
 /// The effect libraries AMD's loader asks for by name alone.
-const EFFECTS: [&str; 2] = [
+const EFFECTS: [&str; 3] = [
     "amd_fidelityfx_upscaler_dx12.dll",
     "amd_fidelityfx_framegeneration_dx12.dll",
+    "amd_fidelityfx_denoiser_dx12.dll",
 ];
 
 /// The effect libraries ([`EFFECTS`]) that sit in the folder of the loader at

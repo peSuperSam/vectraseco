@@ -18,9 +18,11 @@
 //! `NO_SWAPCHAIN_CONTEXT_NOTIFY`; a frame is given by the configuration and
 //! the preparation only, and the title's own picture is presented at once:
 //! AMD's swap chain generates the frame before it and shows both, paced by
-//! its own thread. Under the proxy the frame generation version is pinned to
-//! 3.1 unless `VSECO_FSR_FG_VERSION` names another (4.0 took an RX 9070 XT
-//! down at context create).
+//! its own thread. Its version is
+//! 3.1.x ([`wrap`]), the generation's the newest the card has, but for the
+//! cards of [`keeps_3_1`]; `VSECO_FSR_FG_VERSION` names another. FSR 4's leaves
+//! far less of a ghost beside what moves and at the edge of a shadow
+//! (`card_tests`, which measures both on a scene whose frames are known).
 //!
 //! A frame of the title's is given to it by three calls, in the order FSR 4
 //! requires (`frame-interpolation-ml.md`, "Call order"), all recorded at the
@@ -97,10 +99,19 @@ struct OverrideVersion {
     id: u64,
 }
 
+/// Whether the generation under AMD's swap chain stays 3.1 on the adapter `device`
+/// (its PCI id) unless `VSECO_FSR_FG_VERSION` says otherwise: the RX 9070 line, whose
+/// XT was reported down as a 4.0 context was made on a 4.0 swap chain, and Wine, where
+/// 4.x was not tried. An RX 9060 XT ran 4.0.2 on the 3.1.7 swap chain (`card_tests`).
+fn keeps_3_1(device: u32, wine: bool) -> bool {
+    const RX_9070: u32 = 0x7550;
+    wine || device == RX_9070
+}
+
 /// The version id `VSECO_FSR_FG_VERSION` asks for (`3.1`, `4.0`, `3.1.6`: the first version
 /// the runtime offers whose name holds it), if it names one the card has. `None`: the
-/// runtime picks the newest, as without the switch. Under AMD's swap chain the generation
-/// of the same line as [`wrap`] is taken (3.1) unless asked.
+/// runtime picks the newest, as without the switch. Under AMD's swap chain a host of
+/// [`keeps_3_1`] takes 3.1 unless asked.
 fn pinned_version(library: ffx::Library) -> Option<(u64, String)> {
     static PINNED: std::sync::OnceLock<Option<(u64, String)>> = std::sync::OnceLock::new();
     PINNED
@@ -110,7 +121,8 @@ fn pinned_version(library: ffx::Library) -> Option<(u64, String)> {
                 .map(|v| v.trim().to_owned())
                 .unwrap_or_default();
             let asked = if asked.is_empty() || asked.eq_ignore_ascii_case("default") {
-                if !proxy_asked() {
+                let device = crate::host::host().map_or(0, |host| host.adapter_device());
+                if !proxy_asked() || !keeps_3_1(device, crate::host::on_wine()) {
                     return None;
                 }
                 "3.1".to_owned()
@@ -126,7 +138,7 @@ fn pinned_version(library: ffx::Library) -> Option<(u64, String)> {
                 Some((_, name)) => tracing::info!(
                     asked,
                     version = %name,
-                    "FSR frame generation: version pinned by VSECO_FSR_FG_VERSION"
+                    "FSR frame generation: version pinned"
                 ),
                 None => tracing::warn!(
                     asked,
@@ -505,10 +517,15 @@ fn d3d12_state(state: u32) -> windows::Win32::Graphics::Direct3D12::D3D12_RESOUR
     D3D12_RESOURCE_STATES(out)
 }
 
+#[cfg(test)]
+static SHOWN: AtomicU64 = AtomicU64::new(0);
+
 /// Every picture AMD's swap chain shows, real and generated alike (its present callback):
 /// a line every 5 s with how many a second, the one count of the generated pictures there
 /// is under it (the layer presents only the title's own).
 fn count_shown() {
+    #[cfg(test)]
+    SHOWN.fetch_add(1, Relaxed);
     static SINCE: std::sync::Mutex<Option<(std::time::Instant, u32)>> = std::sync::Mutex::new(None);
     let now = std::time::Instant::now();
     let mut held = SINCE.lock().unwrap_or_else(|e| e.into_inner());
@@ -778,8 +795,7 @@ impl Context {
             let result = unsafe { (api.create)(&mut handle, &mut desc.header, std::ptr::null()) };
             Ok((result, handle))
         };
-        // AMD's runtime only: DittoSR's answers no version query. Pin 3.1
-        // under the proxy unless `VSECO_FSR_FG_VERSION` names another.
+        // AMD's runtime only: DittoSR's answers no version query.
         let pinned = if matches!(library, ffx::Library::Amd) {
             pinned_version(library)
         } else {
@@ -793,6 +809,17 @@ impl Context {
                 "FSR frame generation: the pinned version was refused; made with the newest instead"
             );
             (result, handle) = create(None)?;
+        } else if (result != OK || handle.is_null())
+            && let Some((id, name)) = ffx::versions(library, ffx::CREATE_FRAMEGENERATION)
+                .into_iter()
+                .find(|(_, name)| matches!(library, ffx::Library::Amd) && name.starts_with("3.1"))
+        {
+            tracing::warn!(
+                result,
+                version = %name,
+                "FSR frame generation: the newest version was refused; made with this one instead"
+            );
+            (result, handle) = create(Some(id))?;
         }
         if result != OK || handle.is_null() {
             return Err(format!(
@@ -943,8 +970,18 @@ impl Context {
 }
 
 #[cfg(test)]
+pub(crate) mod card_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_rx_9070_line_and_wine_keep_3_1() {
+        assert!(keeps_3_1(0x7550, false));
+        assert!(keeps_3_1(0x7590, true));
+        assert!(!keeps_3_1(0x7590, false));
+    }
 
     #[test]
     fn proxy_uses_composited_4k_buffer_for_1440p_scene() {

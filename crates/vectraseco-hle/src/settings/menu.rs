@@ -1,5 +1,5 @@
 //! The settings menu over the game: opened from the title's pause menu
-//! (`super::pause`), or with F10 where that has no row of ours; driven by a pad's
+//! (`super::pause`), or with F10 in a build where that cannot have a row of ours; driven by a pad's
 //! d-pad or left stick, A and B and the shoulders, or by the keyboard's
 //! arrows, Enter, Escape, Tab and the page keys (`crate::modules::gameinput`
 //! gives the buttons held at each of its polls). While it is open, and
@@ -9,7 +9,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use vectraseco_game::settings::{Target, When};
+use vectraseco_game::settings::{RAISED, Target, When};
 use vectraseco_gpu::overlay;
 
 use crate::modules::gameinput::mouse;
@@ -32,6 +32,10 @@ pub const FIRST_PERSON: u32 = 0x200;
 pub const RESET: u32 = 0x400;
 /// Every option of the tab back to its default, asked first (Y on a pad, F).
 pub const RESET_ALL: u32 = 0x800;
+/// A key the player has for the title's own confirm (Space as it comes): it
+/// presses a row of our page in the title's menu, and is nothing to the menu
+/// drawn over the game, where Space is [`RESET`].
+pub const TITLE_CONFIRM: u32 = 0x1000;
 
 /// The pause menu's row was chosen: the next poll opens the menu.
 static OPEN_ASKED: AtomicBool = AtomicBool::new(false);
@@ -42,43 +46,19 @@ pub(super) fn ask_open() {
     OPEN_ASKED.store(true, Ordering::Release);
 }
 
-pub(crate) const VK_F10: u8 = 0x79;
-/// With the pause menu's row there, F10 says where the menu is, and opens it
-/// only once held this long.
-const F10_OPENS_AFTER: Duration = Duration::from_secs(2);
-/// How long the line about the pause menu stays on the screen.
-const TOLD_FOR: Duration = Duration::from_secs(4);
-
-/// What a poll makes of F10 while the menu is closed and the pause menu has
-/// our row.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum F10 {
-    Nothing,
-    /// Pressed: say where the menu is.
-    Tell,
-    /// Held for [`F10_OPENS_AFTER`].
-    Open,
+/// The title's own page opened instead.
+pub(super) fn ask_no_more() {
+    OPEN_ASKED.store(false, Ordering::Release);
 }
 
-/// One poll of F10: `since` is when it was pressed, `None` once let go or
-/// once it opened the menu.
-fn f10_step(since: &mut Option<Instant>, was_down: bool, down: bool, now: Instant) -> F10 {
-    match *since {
-        _ if !down => {
-            *since = None;
-            F10::Nothing
-        }
-        None if was_down => F10::Nothing,
-        None => {
-            *since = Some(now);
-            F10::Tell
-        }
-        Some(at) if now.saturating_duration_since(at) >= F10_OPENS_AFTER => {
-            *since = None;
-            F10::Open
-        }
-        Some(_) => F10::Nothing,
-    }
+pub(crate) const VK_F10: u8 = 0x79;
+
+/// Whether F10 opens and closes the menu: only in a build whose pause menu
+/// cannot have our row, as the menu has no other way in there. Settled before
+/// the title runs, and not once its pause menu is read, which is at the first
+/// pause.
+pub(crate) fn f10_opens() -> bool {
+    !super::pause::installed()
 }
 
 /// Whether the last press came from a pad (the screen shows its buttons).
@@ -157,11 +137,6 @@ pub(super) struct Menu {
     dialog_release: Option<(Instant, Instant)>,
     /// What was held at the last poll.
     held: u32,
-    /// F10 held with the menu closed: since when ([`f10_step`]).
-    f10: Option<Instant>,
-    f10_down: bool,
-    /// The line about the pause menu is on the screen until then.
-    told: Option<Instant>,
     /// Digital gamepad button bitmask from the current poll (for targeted close swallow).
     last_pad_buttons: u32,
     /// Raw keyboard virtual keys from the current poll (for targeted close swallow).
@@ -318,9 +293,7 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
         s.menu.note = Some(note);
         s.menu.held = held;
         s.menu.dialog_release = Some((now, now + DIALOG_RELEASE));
-        if s.menu.open {
-            show(s);
-        }
+        show_again(s);
         return true;
     }
     if share::picking() {
@@ -336,9 +309,7 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
         return true;
     }
     // While listening for a keybind press, capture the next keyboard key.
-    if s.menu.open
-        && let Some(mut rb) = s.menu.rebind
-    {
+    if let Some(mut rb) = s.menu.rebind {
         if rb.wait_release {
             let _ = mouse::take_rebind_mouse_vk();
             if (held & CONFIRM) == 0 && raw_vks.is_empty() && pad_buttons == 0 {
@@ -354,7 +325,7 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
             mouse::set_capturing_rebind(false);
             s.menu.rebind_swallow = Some(Swallow::start(held, pad_buttons, raw_vks, now));
             s.menu.held = held;
-            show(s);
+            show_again(s);
             return true;
         }
         // Prefer a side/middle mouse button click or non-modifier keyboard key
@@ -384,14 +355,12 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
             if let Err(e) = done {
                 super::rows::not_saved(s, &e);
             }
-            show(s);
+            show_again(s);
         }
         return true;
     }
 
-    if s.menu.open
-        && let Some(ref sw) = s.menu.rebind_swallow
-    {
+    if let Some(ref sw) = s.menu.rebind_swallow {
         if !sw.active(held, pad_buttons, raw_vks, now) {
             s.menu.rebind_swallow = None;
             s.menu.held = held;
@@ -422,31 +391,9 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
     {
         // Its choices are off, on.
         change(s, o, Some(usize::from(!crate::firstperson::on())));
-        if s.menu.open {
-            show(s);
-        }
+        show_again(s);
     }
-    if s.menu.told.is_some_and(|until| now >= until) {
-        untell(s);
-    }
-    // F10 with the pause menu's row there: only a long hold opens the menu.
-    let f10_down = raw_vks.contains(&VK_F10);
-    let f10_was_down = std::mem::replace(&mut s.menu.f10_down, f10_down);
-    let mut toggled = pressed & TOGGLE != 0;
-    if !s.menu.open && f10_tells() && (f10_down || f10_was_down) {
-        toggled = match f10_step(&mut s.menu.f10, f10_was_down, f10_down, now) {
-            F10::Open => true,
-            F10::Tell => {
-                overlay::show_notice(
-                    vectraseco_core::i18n::text("menu.moved.title"),
-                    vectraseco_core::i18n::text("menu.moved.detail"),
-                );
-                s.menu.told = Some(now + TOLD_FOR);
-                false
-            }
-            F10::Nothing => false,
-        };
-    }
+    let toggled = pressed & TOGGLE != 0;
     let asked = OPEN_ASKED.swap(false, Ordering::AcqRel);
     if toggled || asked {
         if !s.menu.open {
@@ -455,6 +402,11 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
         } else if !asked {
             close(s);
         }
+        return true;
+    }
+    // A press on a row of ours in the title's own page: the title has no answer to it.
+    if !s.menu.open && pressed & (CONFIRM | TITLE_CONFIRM) != 0 && super::pause::takes_press() {
+        s.menu.swallow = Some(Swallow::start(held, pad_buttons, raw_vks, now));
         return true;
     }
     if !s.menu.open {
@@ -498,6 +450,25 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
     true
 }
 
+/// Shows what changed outside a press of the menu's: in the menu if it is
+/// open, else in the title's own page (`super::pause`).
+fn show_again(s: &mut State) {
+    if s.menu.open {
+        show(s);
+    } else {
+        super::pause::stale();
+    }
+}
+
+/// The title's own page of ours is left: nothing waits for an answer there.
+pub(super) fn page_left(s: &mut State) {
+    if s.menu.rebind.take().is_some() {
+        mouse::set_capturing_rebind(false);
+    }
+    s.menu.review = None;
+    s.menu.note = None;
+}
+
 /// Waits for the key that `mouse::CONTROLS[control_idx]` is to have.
 pub(super) fn start_rebind(s: &mut State, control_idx: usize) {
     mouse::set_capturing_rebind(true);
@@ -529,23 +500,9 @@ pub(super) fn show_benchmark(note: String) {
     show(s);
 }
 
-/// Whether F10 only says where the menu is: the title's pause menu has our row.
-pub(crate) fn f10_tells() -> bool {
-    super::pause::row_there()
-}
-
-/// Takes the line about the pause menu off the screen.
-fn untell(s: &mut State) {
-    if s.menu.told.take().is_some() {
-        overlay::hide_notice();
-    }
-}
-
 fn open(s: &mut State) {
-    untell(s);
     // (What the mouse did while the menu was closed is not for it.)
     super::pointer::take();
-    s.menu.f10 = None;
     s.menu.open = true;
     super::set_menu_open(true);
     s.menu.swallow = None;
@@ -598,6 +555,22 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
     };
     let opt = &mut s.opts[o];
     let when = match opt.when(s.live) {
+        // It stands for the title's options that the player left alone: they
+        // are given anew, in one hand-over with it.
+        When::Now | When::Reset if def.target == Target::VisualQuality => {
+            s.opts[o].queued = Some(to);
+            for other in &mut s.opts {
+                if RAISED.iter().any(|r| r.0 == other.def.key)
+                    && other.env.is_none()
+                    && other.running.is_none()
+                    && other.queued.is_none()
+                {
+                    other.queued = Some(None);
+                }
+            }
+            QUEUED.store(true, std::sync::atomic::Ordering::Release);
+            "at once, by the title's frame reset; the texture filter at the next start".to_owned()
+        }
         w @ (When::Now | When::Reset) if !def.target.in_block() => {
             opt.running = to;
             super::ours(def.target, to.map(|i| def.choices[i].value));
@@ -624,7 +597,7 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
         "settings       menu: {} {} -> {}, {when}; {saved}",
         def.key,
         was,
-        opt.text(to)
+        s.opts[o].text(to)
     );
 }
 
@@ -658,28 +631,6 @@ mod release_tests {
             Some(t0 + SWALLOW_MAX)
         );
         assert_eq!(release_step_bounded(t0, until, t0 + SWALLOW_MAX, true), None);
-    }
-}
-
-#[cfg(test)]
-mod f10_tests {
-    use super::*;
-
-    #[test]
-    fn a_tap_tells_and_a_long_hold_opens_once() {
-        let t0 = Instant::now();
-        let at = |ms| t0 + Duration::from_millis(ms);
-        let mut since = None;
-        assert_eq!(f10_step(&mut since, false, true, at(0)), F10::Tell);
-        assert_eq!(f10_step(&mut since, true, true, at(500)), F10::Nothing);
-        assert_eq!(f10_step(&mut since, true, false, at(600)), F10::Nothing);
-        assert_eq!(since, None);
-        assert_eq!(f10_step(&mut since, false, true, at(700)), F10::Tell);
-        assert_eq!(f10_step(&mut since, true, true, at(2699)), F10::Nothing);
-        assert_eq!(f10_step(&mut since, true, true, at(2700)), F10::Open);
-        // Still down after it opened (and after the menu was closed again
-        // with it down): nothing until it is let go.
-        assert_eq!(f10_step(&mut since, true, true, at(9000)), F10::Nothing);
     }
 }
 

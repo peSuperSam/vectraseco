@@ -974,18 +974,21 @@ impl Decoder {
                 self.ch[c].out = [0.0; FRAME_SAMPLES + FRAME_SAMPLES / 2];
             }
         }
-        out.reserve(FRAME_SAMPLES * self.channels);
+        let from = out.len();
+        out.resize(from + FRAME_SAMPLES * self.channels, 0);
+        let (whole, _) = out[from..].as_chunks_mut::<8>();
         if self.channels == 2 {
-            for (&l, &r) in self.ch[0].out[..FRAME_SAMPLES]
-                .iter()
-                .zip(&self.ch[1].out[..FRAME_SAMPLES])
-            {
-                out.push(to_i16(l));
-                out.push(to_i16(r));
+            let (left, _) = self.ch[0].out[..FRAME_SAMPLES].as_chunks::<4>();
+            let (right, _) = self.ch[1].out[..FRAME_SAMPLES].as_chunks::<4>();
+            for ((l, r), out) in left.iter().zip(right).zip(whole) {
+                let s = eight_to_i16(l, r);
+                *out = [s[0], s[4], s[1], s[5], s[2], s[6], s[3], s[7]];
             }
         } else {
-            for &s in &self.ch[0].out[..FRAME_SAMPLES] {
-                out.push(to_i16(s));
+            let (samples, _) = self.ch[0].out[..FRAME_SAMPLES].as_chunks::<4>();
+            let (pairs, _) = samples.as_chunks::<2>();
+            for ([a, b], out) in pairs.iter().zip(whole) {
+                *out = eight_to_i16(a, b);
             }
         }
         for c in 0..self.channels {
@@ -1546,9 +1549,56 @@ fn to_i16(v: f32) -> i16 {
     (v * 32768.0).round().clamp(-32768.0, 32767.0) as i16
 }
 
+const _: () = assert!(FRAME_SAMPLES.is_multiple_of(8));
+
+#[cfg(not(target_arch = "x86_64"))]
+fn eight_to_i16(a: &[f32; 4], b: &[f32; 4]) -> [i16; 8] {
+    std::array::from_fn(|i| to_i16(if i < 4 { a[i] } else { b[i - 4] }))
+}
+
+/// [`to_i16`] of eight samples, to the bit: `round` is a call for each.
+#[cfg(target_arch = "x86_64")]
+fn eight_to_i16(a: &[f32; 4], b: &[f32; 4]) -> [i16; 8] {
+    use std::arch::x86_64::*;
+    // SAFETY: SSE2 is part of x86-64; each load and the store are of arrays
+    // of just that size.
+    unsafe {
+        let whole = |v: &[f32; 4]| {
+            let v = _mm_mul_ps(_mm_loadu_ps(v.as_ptr()), _mm_set1_ps(32768.0));
+            // (No number is 0, as `as` has it.)
+            let v = _mm_and_ps(v, _mm_cmpord_ps(v, v));
+            let v = _mm_max_ps(_mm_min_ps(v, _mm_set1_ps(32767.0)), _mm_set1_ps(-32768.0));
+            // Half away from zero: the largest number under a half is added,
+            // which takes no number below a half up to one.
+            let half = _mm_or_ps(_mm_and_ps(v, _mm_set1_ps(-0.0)), _mm_set1_ps(0.5f32.next_down()));
+            _mm_cvttps_epi32(_mm_add_ps(v, half))
+        };
+        let mut out = [0; 8];
+        _mm_storeu_si128(out.as_mut_ptr().cast(), _mm_packs_epi32(whole(a), whole(b)));
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every half and its neighbours, the bounds, no numbers, and numbers of
+    /// every size.
+    #[test]
+    fn eight_samples_at_once_are_as_one_by_one() {
+        let mut all: Vec<f32> = (-70_000..=70_000)
+            .map(|i| i as f32 / 65_536.0)
+            .flat_map(|v| [v.next_down(), v, v.next_up()])
+            .collect();
+        all.extend((0..=u32::MAX).step_by(4_099).map(f32::from_bits));
+        all.extend([f32::NAN, -f32::NAN, f32::INFINITY, f32::NEG_INFINITY]);
+        all.resize(all.len().next_multiple_of(8), 0.0);
+        for v in all.as_chunks::<8>().0 {
+            let (a, b) = (v[..4].try_into().unwrap(), v[4..].try_into().unwrap());
+            assert_eq!(eight_to_i16(a, b), v.map(to_i16), "{v:?}");
+        }
+    }
 
     /// A decoder resumed from another's carry goes on as that one would:
     /// the same overlap and block lengths, so the same tail; other channel

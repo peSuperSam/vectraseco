@@ -194,6 +194,7 @@ struct Runtime {
     library: ffx::Library,
     /// One caller at a time (`crate::ffx::Api`).
     context: Mutex<ffx::Context>,
+    last_run: crate::dlss::LastRun,
 }
 
 // SAFETY: the runtime's handle, used under its lock.
@@ -359,7 +360,7 @@ pub(crate) fn create(library: ffx::Library, desc: *const u8) -> (Context, u32) {
         "{name}: the title's upscaler context made"
     );
     *RUNNING[library as usize].lock().unwrap_or_else(|e| e.into_inner()) = running;
-    (Context { runtime: Some(Arc::new(Runtime { library, context: Mutex::new(context) })) }, ffx::OK)
+    (Context { runtime: Some(Arc::new(Runtime { library, context: Mutex::new(context), last_run: Default::default() })) }, ffx::OK)
 }
 
 /// `ffxQuery` on an FSR context: the jitter phase count, jitter offset and
@@ -471,8 +472,15 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
         let mut slots = [0; REQUIRED.len()];
         let missing = missing_slots(&host, &mut slots);
         let mut result = None;
+        let now = std::time::Instant::now();
+        let stale = title.reset == 0 && runtime.last_run.stale(now);
+        let reset = title.reset != 0 || stale;
         if missing.is_empty() {
             let mut d = title;
+            d.reset = u8::from(reset);
+            if stale {
+                crate::dlss::restarted(runtime.library.name());
+            }
             d.header.next = std::ptr::null_mut();
             d.command_list = list.list.as_raw();
             for (i, resource) in d.resources.iter_mut().enumerate() {
@@ -531,6 +539,7 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
             return;
         }
         EVALUATED.fetch_add(1, Relaxed);
+        runtime.last_run.ran(now);
         code = ffx::OK;
         // The frame's depth, motion vectors and camera, for the frame
         // generated at its present.
@@ -546,7 +555,7 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
                 upscale: title.upscale,
                 vectors_scale: title.vectors_scale,
                 jitter: title.jitter,
-                reset: title.reset != 0,
+                reset,
                 planes: title.planes,
                 fov: title.fov,
                 depth_inverted: ctx_flags & DEPTH_INVERTED != 0,

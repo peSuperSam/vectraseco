@@ -461,6 +461,9 @@ pub(crate) struct TablePlan {
     /// view's bytes may be named by their place.
     pub(crate) slot_bits: Vec<u64>,
     pub(crate) every_slot: bool,
+    /// Whether the shader may read entries that `named` and the bind's picks
+    /// (`indexed`, `halves`) do not hold.
+    pub(crate) whole: bool,
     /// Whether it takes any entry so: `every_slot`, or a bit of `slot_bits`.
     pub(crate) takes_slots: bool,
     /// The constant views in the table the shader reads (`constant_reads`):
@@ -575,6 +578,7 @@ impl Plan {
                         bits
                     },
                     every_slot,
+                    whole: every_slot,
                     takes_slots: every_slot || host.slot_views.iter().any(|v| v.0 == slot),
                     #[cfg(feature = "diagnostics")]
                     constant_reads: host

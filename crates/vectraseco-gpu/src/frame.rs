@@ -117,10 +117,13 @@ fn limiter_displayed() -> bool {
     LIMITER_DISPLAYED.load(Ordering::Relaxed)
 }
 
-/// Pictures shown for each title frame (1 when frame generation is off).
+/// Pictures shown for each title frame (1 when frame generation is off, or
+/// while its generator is still being made).
 fn shown_multiplier() -> u32 {
     if crate::slfg::live() {
         crate::slfg::shown_per_frame().max(1)
+    } else if crate::dlssfg::being_made() {
+        1
     } else {
         crate::dlssfg::generated_each().saturating_add(1)
     }

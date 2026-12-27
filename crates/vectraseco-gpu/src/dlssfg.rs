@@ -56,7 +56,8 @@
 //! - on: the presenting side ([`Presenting`]) is made there and the pacer
 //!   started; inputs gathered before are let go, so the first frame
 //!   generated to is one whose dispatch was copied after; the feature is
-//!   made at the first frame with inputs;
+//!   made at the first frame with inputs, FSR's on a thread of its own
+//!   ([`fsr_made`]), the title's frames presented as they are until then;
 //! - off: what waits of the last frame is caught up with, our lists are
 //!   waited for, and the presenting side, the feature, our pictures and
 //!   input copies are released; the title's presents go the plain way, as
@@ -409,6 +410,12 @@ pub fn running() -> Option<Generator> {
         .find(|g| g.index() as u32 + 1 == RUNNING.load(Relaxed))
 }
 
+/// Whether the frames are (or, while none is generated, would be) generated
+/// by FSR on AMD's own swap chain.
+pub(crate) fn amd_swap_chain_generates() -> bool {
+    crate::fsrfg::proxy() && !crate::slfg::live() && running().unwrap_or_else(chosen) == Generator::Fsr
+}
+
 fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -432,6 +439,11 @@ static CAMERA_SOURCE: OnceLock<fn() -> Option<Camera>> = OnceLock::new();
 /// upscaler dispatch. Without one no frame is generated.
 pub fn set_camera_source(source: fn() -> Option<Camera>) {
     let _ = CAMERA_SOURCE.set(source);
+}
+
+/// The title's camera on the calling thread, one that records for the title.
+pub(crate) fn title_camera() -> Option<Camera> {
+    CAMERA_SOURCE.get().and_then(|read| read())
 }
 
 /// Asks each generator whether it is there, and keeps the answers for
@@ -901,6 +913,7 @@ static FAILED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 static NO_INPUTS: AtomicU64 = AtomicU64::new(0);
 static NO_CAMERA: AtomicU64 = AtomicU64::new(0);
 static STEPPED_ASIDE: AtomicU64 = AtomicU64::new(0);
+static BEING_MADE: AtomicU64 = AtomicU64::new(0);
 static RESETS: AtomicU64 = AtomicU64::new(0);
 static LATE: AtomicU64 = AtomicU64::new(0);
 static DROPPED: AtomicU64 = AtomicU64::new(0);
@@ -1849,6 +1862,8 @@ impl Presenting {
         if ran {
             if amd_ui {
                 crate::fsrfg::set_interface(proxy_ui);
+                #[cfg(windows)]
+                crate::antilag::before_present(&self.swap_chain);
             }
             self.present();
             // The first generated picture is counted when the card has made it
@@ -1975,8 +1990,92 @@ impl Presenting {
     }
 }
 
+/// FSR's context, made on a thread of its own ([`fsr_made`]): the first time
+/// on a PC AMD's driver translates the generator's programs, 7 to 9 s for
+/// 4.0.2 (0.1 s once it kept them), and the title's present would wait for it.
+enum Making<F> {
+    Nothing,
+    Running,
+    Done(Made, Option<F>),
+}
+
+static MAKING: Mutex<Making<Feature>> = Mutex::new(Making::Nothing);
+
+impl<F> Making<F> {
+    /// Takes the feature for `wanted` if it is done (`Some(None)`: it could not
+    /// be made). One done for something else is given back, to be let go.
+    fn take(&mut self, wanted: Made) -> (Option<Option<F>>, Option<F>) {
+        match std::mem::replace(self, Making::Nothing) {
+            Making::Done(made, feature) if made == wanted => (Some(feature), None),
+            Making::Done(_, other) => (None, other),
+            still => {
+                *self = still;
+                (None, None)
+            }
+        }
+    }
+
+    /// Whether to start on one now: one at a time.
+    fn start(&mut self) -> bool {
+        let free = matches!(self, Making::Nothing);
+        if free {
+            *self = Making::Running;
+        }
+        free
+    }
+
+    /// The thread has made `feature` for `made`; given back where it is wanted
+    /// no longer.
+    fn done(&mut self, made: Made, feature: Option<F>, wanted: bool) -> Option<F> {
+        if wanted {
+            *self = Making::Done(made, feature);
+            return None;
+        }
+        *self = Making::Nothing;
+        feature
+    }
+}
+
+/// Whether FSR's context is being made, and the title's frames presented as
+/// they are meanwhile.
+pub(crate) fn being_made() -> bool {
+    generated_each() != 0 && matches!(*held(&MAKING), Making::Running)
+}
+
+/// FSR's context for `wanted`, once it is made; `None` while it is not. Never
+/// waits. The runtime's contexts are independent of each other, and this one is
+/// named by no list and no swap chain before a present takes it from here.
+fn fsr_made(wanted: Made) -> Option<Option<Feature>> {
+    let (taken, other) = held(&MAKING).take(wanted);
+    drop(other);
+    if taken.is_some() {
+        return taken;
+    }
+    if !held(&MAKING).start() {
+        return None;
+    }
+    let made = std::thread::Builder::new()
+        .name("vseco-fsr-making".into())
+        .spawn(move || {
+            let feature = make_feature(None, wanted);
+            let unwanted = {
+                let mut making = held(&MAKING);
+                let (generator, count) = self::wanted();
+                making.done(wanted, feature, count != 0 && generator == Generator::Fsr)
+            };
+            drop(unwanted);
+        });
+    if let Err(e) = made {
+        tracing::warn!("FSR frame generation: no thread to make its context on ({e}); made at the present");
+        *held(&MAKING) = Making::Nothing;
+        return Some(make_feature(None, wanted));
+    }
+    None
+}
+
 /// Makes the feature `made` names (NGX's on `list`).
-fn make_feature(list: &ID3D12GraphicsCommandList, made: Made) -> Option<Feature> {
+fn make_feature(list: Option<&ID3D12GraphicsCommandList>, made: Made) -> Option<Feature> {
+    let started = Instant::now();
     let _zone = vectraseco_tracy::zone!("frame generation: make the feature");
     let (picture, render) = (made.picture, made.render);
     // (What the feature takes of the card is in no pool of the account:
@@ -1988,7 +2087,7 @@ fn make_feature(list: &ID3D12GraphicsCommandList, made: Made) -> Option<Feature>
     };
     memory("right before the frame generation feature is made");
     let of = match made.generator {
-        Generator::Dlss => make_ngx(list, picture, render).map(Of::Ngx),
+        Generator::Dlss => make_ngx(list?, picture, render).map(Of::Ngx),
         generator @ (Generator::Fsr | Generator::Ditto) => match crate::fsrfg::Context::make(
             generator.library(),
             [picture.0, picture.1],
@@ -2043,6 +2142,7 @@ fn make_feature(list: &ID3D12GraphicsCommandList, made: Made) -> Option<Feature>
                 flags = format_args!("{:#x}", made.flags),
                 version = %context.provider,
                 card_memory_mb = context.memory / (1 << 20),
+                ms = started.elapsed().as_millis() as u64,
                 "{} frame generation: context made",
                 made.generator.name()
             );
@@ -2535,6 +2635,18 @@ fn switch(
         forget_inputs();
         GENERATED_EACH.store(0, Relaxed);
         RUNNING.store(0, Relaxed);
+        // (One still being made is let go by its thread.)
+        let unused = {
+            let mut making = held(&MAKING);
+            match std::mem::replace(&mut *making, Making::Nothing) {
+                Making::Done(_, unused) => unused,
+                still => {
+                    *making = still;
+                    None
+                }
+            }
+        };
+        drop(unused);
         tracing::info!("frame generation: off; the title's frames are presented as they are");
         return 0;
     }
@@ -2749,6 +2861,20 @@ pub(crate) fn present(
         p.anew = true;
         p.earlier = None;
     }
+    if generator == Generator::Fsr && p.feature.is_none() {
+        match fsr_made(wanted) {
+            None => return aside(p, &BEING_MADE),
+            Some(None) => {
+                p.refused = Some(wanted);
+                return aside(p, failed);
+            }
+            Some(Some(new)) => {
+                p.feature = Some(Arc::new(new));
+                p.anew = true;
+                p.earlier = None;
+            }
+        }
+    }
     let count = if amd_path { 0 } else { each as usize };
     let Some(pictures) = p.pictures_for(
         size,
@@ -2776,7 +2902,7 @@ pub(crate) fn present(
     let frame_ms = p.step.as_secs_f32() * 1000.0;
     let ran = p.run(host, CARD_KEPT, |list, zones| {
         if feature.is_none() {
-            made = Some(make_feature(list, wanted).map(Arc::new));
+            made = Some(make_feature(Some(list), wanted).map(Arc::new));
             feature = made.clone().flatten();
         }
         // SAFETY: an open list of ours; the title's textures, read where
@@ -3408,7 +3534,7 @@ pub(crate) fn report(frames: f64) {
     tracing::debug!(
         "  frame generation {}: per second {:.1} frames generated by DLSS and {:.1} by FSR, {:.1} presented by \
          it, {:.1} of the title's frames; per frame of the title {:.2} input copies, {:.2} presented as they are \
-         for no submitted dispatch, {:.2} for no camera, {:.2} read back at once, {:.2} failed with DLSS and \
+         for no submitted dispatch, {:.2} for no camera, {:.2} read back at once, {:.2} while the context is made, {:.2} failed with DLSS and \
          {:.2} with FSR (generation, feature or list), {:.2} resets, {:.2} of its own pictures shown late (the \
          next frame was there), {:.2} generated pictures let go; {} inputs of lists never submitted; since the \
          start {} DLSS features and {} FSR contexts made, {} input copy pairs",
@@ -3424,6 +3550,7 @@ pub(crate) fn report(frames: f64) {
         take(&NO_INPUTS) / frames,
         take(&NO_CAMERA) / frames,
         take(&STEPPED_ASIDE) / frames,
+        take(&BEING_MADE) / frames,
         take(&FAILED[dlss]) / frames,
         take(&FAILED[fsr]) / frames,
         take(&RESETS) / frames,
@@ -4057,5 +4184,49 @@ mod card_time_tests {
         assert_eq!(ran_in_order(sent.into_iter(), 6), [2, 4, 0]);
         assert_eq!(ran_in_order(sent.into_iter(), 7), [2, 4, 0, 3]);
         assert_eq!(ran_in_order(sent.into_iter(), 2), [0usize; 0]);
+    }
+}
+
+#[cfg(test)]
+mod making_tests {
+    use super::{Generator, Made, Making};
+
+    fn made(width: u32) -> Made {
+        Made { generator: Generator::Fsr, picture: (width, 1080, 28), render: [1280, 720], flags: 8 }
+    }
+
+    #[test]
+    fn a_context_is_made_once_and_taken_once() {
+        let mut m = Making::Nothing;
+        assert_eq!(m.take(made(1920)), (None, None));
+        assert!(m.start());
+        // Every present until then: nothing to take, nothing more started.
+        assert_eq!(m.take(made(1920)), (None, None));
+        assert!(!m.start());
+        assert_eq!(m.done(made(1920), Some(1), true), None);
+        assert_eq!(m.take(made(1920)), (Some(Some(1)), None));
+        assert_eq!(m.take(made(1920)), (None, None));
+    }
+
+    #[test]
+    fn one_made_for_an_earlier_size_is_let_go_and_the_new_one_started_after_it() {
+        let mut m = Making::Nothing;
+        assert!(m.start());
+        assert_eq!(m.take(made(2560)), (None, None));
+        assert!(!m.start(), "one at a time");
+        m.done(made(1920), Some(1), true);
+        assert_eq!(m.take(made(2560)), (None, Some(1)));
+        assert!(m.start());
+    }
+
+    #[test]
+    fn a_refusal_is_told_and_one_wanted_no_longer_is_let_go() {
+        let mut m: Making<u32> = Making::Nothing;
+        assert!(m.start());
+        m.done(made(1920), None, true);
+        assert_eq!(m.take(made(1920)), (Some(None), None));
+        assert!(m.start());
+        assert_eq!(m.done(made(1920), Some(2), false), Some(2));
+        assert!(m.start(), "free again");
     }
 }

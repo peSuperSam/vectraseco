@@ -48,6 +48,7 @@
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 use windows::core::Interface;
@@ -1154,12 +1155,43 @@ struct Feature {
     handle: usize,
     params: usize,
     history: History,
+    last_run: LastRun,
     /// Render and output size it was made for.
     render: [u32; 2],
     output: [u32; 2],
     /// Made to find the exposure itself (the context's flag, or a dispatch
     /// without an exposure texture).
     auto_exposure: bool,
+}
+
+/// When an upscaler's history was last added to. The title stops asking for
+/// the upscaler while its menus cover the picture, and its next dispatch does
+/// not always say that the history starts anew: what was on the screen before
+/// the pause would then trail over the first frames after it.
+#[derive(Default)]
+pub(crate) struct LastRun(Mutex<Option<Instant>>);
+
+/// Longer than any frame of play, shorter than a look at the pause menu.
+const HISTORY_LASTS: Duration = Duration::from_secs(1);
+
+impl LastRun {
+    /// Whether the history is too old at `now` to go on from.
+    pub(crate) fn stale(&self, now: Instant) -> bool {
+        let last = *self.0.lock().unwrap_or_else(|e| e.into_inner());
+        last.is_some_and(|last| now.saturating_duration_since(last) > HISTORY_LASTS)
+    }
+
+    pub(crate) fn ran(&self, now: Instant) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(now);
+    }
+}
+
+/// Said for the first few restarts of a history that was too old.
+pub(crate) fn restarted(upscaler: &str) {
+    static SAID: AtomicU64 = AtomicU64::new(0);
+    if SAID.fetch_add(1, Relaxed) < 3 {
+        tracing::info!("{upscaler}: history restarted, over a second since the frame before (said 3 times at most)");
+    }
 }
 
 /// Only the dispatch following a successful evaluation can reproject from
@@ -1629,6 +1661,7 @@ fn make_feature(
         handle: handle as usize,
         params: params as usize,
         history: History::default(),
+        last_run: LastRun::default(),
         render,
         output,
         auto_exposure,
@@ -1890,7 +1923,12 @@ pub unsafe extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u
                     );
                 }
             }
-            let reset = feature.history.needs_reset(dispatch, reset);
+            let now = Instant::now();
+            let stale = !reset && feature.last_run.stale(now);
+            if stale {
+                restarted("DLSS");
+            }
+            let reset = feature.history.needs_reset(dispatch, reset || stale);
             map.set_resource(c"Color", color);
             map.set_resource(c"Output", out);
             map.set_resource(c"Depth", depth);
@@ -1924,6 +1962,9 @@ pub unsafe extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u
                 )
             };
             feature.history.evaluated(dispatch, result);
+            if succeeded(result) {
+                feature.last_run.ran(now);
+            }
             (result, reset)
         };
         // NGX left the list in a state of its own.
@@ -1984,7 +2025,9 @@ pub unsafe extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u
 
 #[cfg(test)]
 mod tests {
-    use super::{History, parse_negate_jitter, parse_preset};
+    use std::time::{Duration, Instant};
+
+    use super::{History, LastRun, parse_negate_jitter, parse_preset};
 
     const NGX_SUCCESS: u32 = 1;
     const NGX_FAIL: u32 = 0xBAD0_0000;
@@ -2003,6 +2046,20 @@ mod tests {
     fn negate_jitter_word_ignores_case() {
         assert!(parse_negate_jitter(Some("NEGATE")));
         assert!(parse_negate_jitter(Some(" Negate\r")));
+    }
+
+    #[test]
+    fn a_history_older_than_a_second_is_not_gone_on_from() {
+        let last = LastRun::default();
+        let start = Instant::now();
+        assert!(!last.stale(start), "no history yet: nothing to start anew");
+        last.ran(start);
+        assert!(!last.stale(start + Duration::from_millis(400)), "a long frame of play");
+        assert!(!last.stale(start + Duration::from_secs(1)));
+        let after = start + Duration::from_millis(1_001);
+        assert!(last.stale(after));
+        last.ran(after);
+        assert!(!last.stale(after + Duration::from_millis(25)), "once");
     }
 
     #[test]

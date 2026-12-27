@@ -7,8 +7,9 @@
 //! which is the layer's only copy of it (`crate::shadow`, the fed heap).
 //! Its whole range goes up once when it is made ([`fill`]). After that the
 //! title-side hooks call [`written`] with each range the title announces:
-//! the bytes are taken from title memory into upload memory at once, on the
-//! caller's thread, and a copy of them into the card buffer is queued.
+//! the bytes are taken from title memory into upload memory before the call
+//! returns, on the caller's thread, and a copy of them into the card buffer
+//! is queued.
 //! Ahead of every host submission the copies queued so far go to the copy
 //! queue (`crate::host`, `Host::copy_send`), and the submission's queue
 //! waits for them (`Host::behind_copies`). Nothing comes back from the card
@@ -16,11 +17,18 @@
 //! alone, and the ranges the card alone writes (the title's frame heaps 4
 //! and 5, [`cards_own`]) are never a copy's destination.
 //!
+//! On AMD's driver on Windows the card buffer is in card memory the CPU
+//! maps, and an announcement writes its bytes there with no copy
+//! ([`direct`]); what is said of copies here is for the other cards, and
+//! for one with no such memory left.
+//!
 //! The feed knows nothing of the title's structures: the hooks turn the
 //! title's calls into byte ranges.
 //!
-//! The feed's lock protects what the feed holds; upload memory is made with
-//! no lock held, since every submission takes the lock, and the range it
+//! The feed's lock protects what the feed holds. An announcement takes its
+//! place in the queue under it and its bytes after it ([`later`]); a
+//! submission waits for the bytes of the copies it takes. Upload memory is
+//! made with no lock held, since every submission takes the lock, and the range it
 //! was made for is worked out again under the lock before it is cut
 //! (`Feed`).
 //!
@@ -59,6 +67,13 @@ use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 use crate::host::{CopyClass, CopyRef};
 use crate::shadow::Shadow;
 use crate::staging::{Made, Piece, Staging, Want};
+
+mod direct;
+mod later;
+#[cfg(test)]
+mod order_tests;
+
+use later::{Flight, Later, Small};
 
 /// What the title's announcement was (for the counts only).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -222,6 +237,8 @@ struct Heap {
     end: usize,
     /// Its copy, the fed heap (`Shadow::fed`), which holds the card buffer.
     shadow: Arc<Shadow>,
+    /// Written in place, with no copy, where the CPU maps the buffer.
+    direct: Option<&'static direct::Direct>,
 }
 
 /// Maximum announcement size buffered into cached RAM for coalescing before
@@ -266,7 +283,7 @@ fn pending_over_cap(pending: usize, scratch: usize, next: usize) -> bool {
     pending >= MAX_PENDING_WRITES || scratch + next > SCRATCH_CAP
 }
 
-/// A snapshotted small fed-heap write buffered in `Feed::scratch`.
+/// A snapshotted small fed-heap write buffered in `Small::scratch`.
 /// Every entry has `len > 0`, so `scratch_off` is strictly monotonically
 /// increasing in chronological capture order across partial flush retries.
 /// At most `MAX_PENDING_WRITES` entries are buffered ([`pending_over_cap`]),
@@ -466,12 +483,8 @@ fn assemble_block(
 }
 
 /// Compacts `scratch` in-place to retain only the bytes referenced by `pending`,
-/// preserving chronological `scratch_off` ordering.
-fn compact_pending_writes(pending: &mut [SmallWrite], scratch: &mut Vec<u8>) {
-    if pending.is_empty() {
-        scratch.clear();
-        return;
-    }
+/// preserving chronological `scratch_off` ordering. Returns how many they are.
+fn compact_pending_writes(pending: &mut [SmallWrite], scratch: &mut [u8]) -> usize {
     pending.sort_unstable_by_key(|w| w.scratch_off);
     let mut new_off = 0usize;
     for w in pending.iter_mut() {
@@ -483,7 +496,7 @@ fn compact_pending_writes(pending: &mut [SmallWrite], scratch: &mut Vec<u8>) {
         w.scratch_off = new_off as u32;
         new_off += len;
     }
-    scratch.truncate(new_off);
+    new_off
 }
 
 /// Returns whether a direct write `[rel_from, rel_to)` intersects any buffered
@@ -512,9 +525,9 @@ fn retain_unflushed_writes(writes: &mut Vec<SmallWrite>, first_unflushed: usize)
     writes.drain(..first_unflushed);
 }
 
-/// What the feed holds, under one lock: an announcement takes its bytes and
-/// queues its copy under it, so the copies are queued in the order the
-/// bytes were taken, whatever threads announce.
+/// What the feed holds, under one lock: an announcement queues its copy
+/// under it and takes its bytes after it, before it returns ([`later`]), so
+/// a later copy holds later bytes, whatever threads announce.
 ///
 /// The lock protects what the feed holds; the host's calls that make memory
 /// (upload memory, `crate::staging`) are made with no lock held, since every
@@ -524,12 +537,13 @@ fn retain_unflushed_writes(writes: &mut Vec<SmallWrite>, first_unflushed: usize)
 struct Feed {
     heap: Option<Heap>,
     queued: Vec<Queued>,
-    pending_small: Vec<SmallWrite>,
+    /// The copies of `queued` whose bytes are still being taken; a
+    /// submission takes it with them. None until one is queued.
+    flight: Option<Arc<Flight>>,
+    /// The small writes not joined yet; none until there is one.
+    small: Option<Small>,
     pending_min_at: u64,
     pending_max_end: u64,
-    coalesced_blocks: Vec<CoalescedBlock>,
-    scratch: Vec<u8>,
-    block_buf: Vec<u8>,
     staging: Staging,
     /// The ranges the card alone writes, `[from, to)`, sorted and apart
     /// ([`cards_own`]).
@@ -547,24 +561,11 @@ struct Feed {
     follow: Follow,
 }
 
-static FEED: Mutex<Feed> = Mutex::new(Feed {
-    heap: None,
-    queued: Vec::new(),
-    pending_small: Vec::new(),
-    pending_min_at: u64::MAX,
-    pending_max_end: 0,
-    coalesced_blocks: Vec::new(),
-    scratch: Vec::new(),
-    block_buf: Vec::new(),
-    staging: Staging::new("upload memory of the fed graphics heap", true, uploads_made),
-    cards_own: Vec::new(),
-    #[cfg(feature = "diagnostics")]
-    regions: Vec::new(),
-    #[cfg(feature = "diagnostics")]
-    model: None,
-    #[cfg(feature = "diagnostics")]
-    follow: Follow::new(),
-});
+static FEED: Mutex<Feed> = Mutex::new(Feed::new(Staging::new(
+    "upload memory of the fed graphics heap",
+    true,
+    uploads_made,
+)));
 
 /// The transient pool's title range `[from, to)` ([`transient_pool`]).
 static TRANSIENT: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
@@ -687,8 +688,8 @@ fn take(src: usize, dst: *mut u8, len: usize) {
         return;
     }
     count(FAULTED, 1);
-    // SAFETY: `dst` is mapped upload memory of `len` bytes, written only
-    // by this thread under the feed's lock.
+    // SAFETY: `dst` is `len` bytes of upload memory or of a small write's
+    // place, which this thread alone was given.
     let into = unsafe { std::slice::from_raw_parts_mut(dst, len) };
     if !crate::host::read_title(src as *const u8, into) {
         into.fill(0);
@@ -723,6 +724,30 @@ fn can_coalesce_span(
 }
 
 impl Feed {
+    const fn new(staging: Staging) -> Feed {
+        Feed {
+            heap: None,
+            queued: Vec::new(),
+            flight: None,
+            small: None,
+            pending_min_at: u64::MAX,
+            pending_max_end: 0,
+            staging,
+            cards_own: Vec::new(),
+            #[cfg(feature = "diagnostics")]
+            regions: Vec::new(),
+            #[cfg(feature = "diagnostics")]
+            model: None,
+            #[cfg(feature = "diagnostics")]
+            follow: Follow::new(),
+        }
+    }
+
+    /// The small writes not joined yet.
+    fn pending(&self) -> &[SmallWrite] {
+        self.small.as_ref().map_or(&[], |s| &s.writes)
+    }
+
     fn reset_pending_bounds(&mut self) {
         self.pending_min_at = u64::MAX;
         self.pending_max_end = 0;
@@ -730,23 +755,29 @@ impl Feed {
 
     fn recompute_pending_bounds(&mut self) {
         self.reset_pending_bounds();
-        for w in &self.pending_small {
+        for w in self.small.iter().flat_map(|s| &s.writes) {
             self.pending_min_at = self.pending_min_at.min(w.at);
             self.pending_max_end = self.pending_max_end.max(w.at + u64::from(w.len));
         }
     }
 
-    /// Flushes `pending_small` into `self.queued` as coalesced sequential
-    /// upload-staging writes. Returns `Err(want)` if upload staging needs a new
-    /// buffer; remaining blocks stay in `pending_small` to resume on retry.
-    fn flush_pending(&mut self, made: &mut Option<Made>) -> Result<(), Want> {
-        if self.pending_small.is_empty() {
+    /// Queues the pending small writes as coalesced sequential copies, each
+    /// with its upload memory; `later` has the writing of it. Returns
+    /// `Err(want)` if upload staging needs a new buffer: the blocks that had
+    /// their place are then written here, and the remaining writes stay
+    /// pending to resume on retry.
+    fn flush_pending(&mut self, made: &mut Option<Made>, later: &mut Later) -> Result<(), Want> {
+        if self.pending().is_empty() {
             return Ok(());
         }
+        let Some(mut small) = self.small.take() else {
+            return Ok(());
+        };
         let Some(heap) = &self.heap else {
-            self.pending_small.clear();
+            later.take_bytes();
+            let _ = small.bytes();
+            small.give_back();
             self.reset_pending_bounds();
-            self.scratch.clear();
             return Ok(());
         };
         let heap_start = heap.start;
@@ -768,106 +799,51 @@ impl Feed {
         } else {
             COALESCE_GAP
         };
-        let mut writes = std::mem::take(&mut self.pending_small);
-        let mut blocks = std::mem::take(&mut self.coalesced_blocks);
         coalesce_spans_into(
-            &mut writes,
+            &mut small.writes,
             heap_start,
             &self.cards_own,
             max_gap,
             MAX_SPAN_BYTES,
             MAX_BRIDGED_GAP_BYTES,
-            &mut blocks,
+            &mut small.blocks,
         );
-        for block in &blocks {
-            let block_len = (block.end - block.start) as usize;
+        for i in 0..small.blocks.len() {
+            let block = small.blocks[i];
+            let block_len = block.end - block.start;
             let Piece {
                 buffer,
                 offset,
                 data,
                 arena,
-            } = match self.staging.cut_from(block_len as u64, made) {
+            } = match self.staging.cut_from(block_len, made) {
                 Ok(p) => p,
                 Err(want) => {
-                    // Keep remaining un-flushed writes in `pending_small` so
-                    // retrying after `want.make()` emits them in exact order.
-                    retain_unflushed_writes(&mut writes, block.first);
-                    self.pending_small = writes;
+                    // Keep remaining un-flushed writes pending so retrying
+                    // after `want.make()` emits them in exact order. They
+                    // share the memory of those written here, under the
+                    // lock: upload memory is made rarely.
+                    later.take_bytes();
+                    small.join(heap_start);
+                    retain_unflushed_writes(&mut small.writes, block.first);
+                    small.blocks.clear();
+                    small.places.clear();
+                    self.small = Some(small);
                     self.recompute_pending_bounds();
-                    blocks.clear();
-                    self.coalesced_blocks = blocks;
                     return Err(want);
                 }
             };
-            let group = &mut writes[block.first..block.first + block.count];
-            if !block.has_overlap {
-                // Non-overlapping writes are already sorted by `w.at`: stream
-                // strictly sequentially into write-combined upload memory.
-                let mut cursor = block.start;
-                for w in group.iter() {
-                    if w.at > cursor {
-                        let gap_len = (w.at - cursor) as usize;
-                        let dst_off = (cursor - block.start) as usize;
-                        // SAFETY: `data` is mapped upload memory of `block_len` bytes,
-                        // written sequentially left-to-right.
-                        take(
-                            heap_start + cursor as usize,
-                            unsafe { data.add(dst_off) },
-                            gap_len,
-                        );
-                    }
-                    let dst_off = (w.at - block.start) as usize;
-                    let len = w.len as usize;
-                    // SAFETY: `data` is mapped upload memory of `block_len` bytes,
-                    // written sequentially left-to-right.
-                    unsafe {
-                        std::ptr::copy_nonoverlapping(
-                            self.scratch.as_ptr().add(w.scratch_off as usize),
-                            data.add(dst_off),
-                            len,
-                        );
-                    }
-                    cursor = w.at + u64::from(w.len);
-                }
-            } else {
-                assemble_block(
-                    block.start,
-                    block.end,
-                    group,
-                    &self.scratch,
-                    &mut self.block_buf,
-                    |gap_at, dst| {
-                        take(heap_start + gap_at as usize, dst.as_mut_ptr(), dst.len());
-                    },
-                );
-                // SAFETY: `data` is mapped upload memory of `block_len` bytes,
-                // written sequentially in one burst.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(self.block_buf.as_ptr(), data, block_len);
-                }
-            }
-            self.push_queued(buffer, offset, arena, block.start, block_len as u64);
+            small.places.push(data as usize);
+            self.push_queued(buffer, offset, arena, block.start, block_len);
         }
-        writes.clear();
-        if writes.capacity() > 65536 {
-            writes.shrink_to(65536);
-        }
-        self.pending_small = writes;
         self.reset_pending_bounds();
-        blocks.clear();
-        if blocks.capacity() > 65536 {
-            blocks.shrink_to(65536);
-        }
-        self.coalesced_blocks = blocks;
-        self.scratch.clear();
-        if self.scratch.capacity() > SCRATCH_CAP {
-            self.scratch.shrink_to(SCRATCH_CAP / 2);
-        }
-        if self.block_buf.capacity() > MAX_SPAN_BYTES as usize {
-            self.block_buf.clear();
-            self.block_buf.shrink_to(65536);
-        }
+        later.join(self.flight(), small, heap_start);
         Ok(())
+    }
+
+    /// The flight of the copies queued now.
+    fn flight(&mut self) -> &Arc<Flight> {
+        self.flight.get_or_insert_with(|| Arc::new(Flight::new()))
     }
 
     /// Appends a queued copy, coalescing with the previous entry when both
@@ -917,8 +893,9 @@ impl Feed {
         }
     }
 
-    /// Title bytes `[from, to)` of the heap into upload memory, and their
-    /// copy queued, in this one section of the feed's lock. `made`: upload
+    /// Upload memory for title bytes `[from, to)` of the heap, and their
+    /// copy queued, in this one section of the feed's lock; `later` has the
+    /// taking of the bytes, for after it. `made`: upload
     /// memory made for this range's [`Want`] with the lock let go, taken
     /// first; what of it is not used stays there for the caller to drop
     /// with the lock let go. `Err`: the range needs upload memory not yet
@@ -929,35 +906,40 @@ impl Feed {
         from: usize,
         to: usize,
         made: &mut Option<Made>,
+        later: &mut Later,
     ) -> Result<(), Want> {
         let byte_len = to - from;
         debug_assert!(byte_len > 0);
         if coalesce_on() && byte_len <= SMALL_MAX {
-            if pending_over_cap(self.pending_small.len(), self.scratch.len(), byte_len) {
-                self.flush_pending(made)?;
+            let used = self.small.as_ref().map_or(0, |s| s.used);
+            if pending_over_cap(self.pending().len(), used, byte_len) {
+                self.flush_pending(made, later)?;
             }
-            let scratch_off = self.scratch.len();
-            self.scratch.resize(scratch_off + byte_len, 0);
-            // SAFETY: `scratch` is normal cached RAM of length `scratch_off + byte_len`.
-            take(
-                from,
-                unsafe { self.scratch.as_mut_ptr().add(scratch_off) },
-                byte_len,
-            );
-            #[cfg(feature = "diagnostics")]
-            if let Some(model) = &mut self.model {
-                model[from - start..to - start]
-                    .copy_from_slice(&self.scratch[scratch_off..scratch_off + byte_len]);
-            }
+            let small = self.small.get_or_insert_with(Small::spare);
+            let (scratch_off, place) = small.place(byte_len);
             let at = (from - start) as u64;
-            self.pending_min_at = self.pending_min_at.min(at);
-            self.pending_max_end = self.pending_max_end.max(at + byte_len as u64);
-            self.pending_small.push(SmallWrite {
+            small.writes.push(SmallWrite {
                 at,
-                scratch_off: scratch_off as u32,
+                scratch_off,
                 len: byte_len as u32,
             });
-            if self.pending_small.len() == 1 {
+            // With the check: taken into the model here, under the lock.
+            #[cfg(feature = "diagnostics")]
+            let now = self.model.as_mut().map(|model| {
+                let beside = &mut model[from - start..to - start];
+                take(from, beside.as_mut_ptr(), byte_len);
+                // SAFETY: `place` is `byte_len` bytes, apart from the model.
+                unsafe { std::ptr::copy_nonoverlapping(beside.as_ptr(), place, byte_len) };
+            });
+            #[cfg(not(feature = "diagnostics"))]
+            let now: Option<()> = None;
+            if now.is_none() {
+                later.scratch(small, from, place, byte_len);
+            }
+            let first = small.writes.len() == 1;
+            self.pending_min_at = self.pending_min_at.min(at);
+            self.pending_max_end = self.pending_max_end.max(at + byte_len as u64);
+            if first {
                 QUEUED.store(true, Ordering::Release);
             }
             return Ok(());
@@ -971,9 +953,9 @@ impl Feed {
         } else {
             COALESCE_GAP
         };
-        if !self.pending_small.is_empty()
+        if !self.pending().is_empty()
             && pending_conflicts(
-                &self.pending_small,
+                self.pending(),
                 self.pending_min_at,
                 self.pending_max_end,
                 rel_from,
@@ -981,7 +963,7 @@ impl Feed {
                 pad,
             )
         {
-            self.flush_pending(made)?;
+            self.flush_pending(made, later)?;
         }
         let len = byte_len as u64;
         let Piece {
@@ -1002,8 +984,8 @@ impl Feed {
             self.push_queued(buffer, offset, arena, (from - start) as u64, len);
             return Ok(());
         }
-        take(from, data, byte_len);
         self.push_queued(buffer, offset, arena, (from - start) as u64, len);
+        later.upload(self.flight(), from, data, byte_len);
         Ok(())
     }
 }
@@ -1040,7 +1022,13 @@ pub(crate) fn fill(shadow: &Arc<Shadow>) -> bool {
         if check_on() {
             feed.model = Some(vec![0; end - start]);
         }
-        if let Err(want) = feed.queue(start, start, end, &mut made) {
+        let mut later = Later::default();
+        let direct = shadow
+            .fed_mapped()
+            .map(|card| direct::begin(start, end, card, feed.cards_own.clone()));
+        if let Some(direct) = direct {
+            direct.fill();
+        } else if let Err(want) = feed.queue(start, start, end, &mut made, &mut later) {
             #[cfg(feature = "diagnostics")]
             {
                 feed.model = None;
@@ -1058,6 +1046,8 @@ pub(crate) fn fill(shadow: &Arc<Shadow>) -> bool {
                 }
             }
         }
+        // (This one under the lock: no range is known before it.)
+        later.run();
         #[cfg(feature = "diagnostics")]
         if check_on() {
             tracing::debug!(
@@ -1069,6 +1059,7 @@ pub(crate) fn fill(shadow: &Arc<Shadow>) -> bool {
             start,
             end,
             shadow: shadow.clone(),
+            direct,
         });
         // (Before the range: a caller that finds the range finds the copy.)
         let _ = FED.set(shadow.clone());
@@ -1077,6 +1068,7 @@ pub(crate) fn fill(shadow: &Arc<Shadow>) -> bool {
         drop(feed);
         drop(made);
         tracing::info!(
+            written_in_place = direct.is_some(),
             "the title's graphics heap {start:#x}+{len:#x}: one buffer in the card's memory, fed from title memory at the \
              title's announcements through the copy queue; nothing compared, nothing fetched back, no guards"
         );
@@ -1247,9 +1239,9 @@ fn outside(from: usize, to: usize, skip: &[(usize, usize)]) -> OutsidePieces {
 /// Where a range needs upload memory not yet made, the feed's lock is let
 /// go while it is made ([`Feed`]) and the announcement goes on from that
 /// range with the lock taken again, the ranges worked out again with the
-/// card's own ranges as they are then. Each range's bytes are taken and
-/// its copy queued in one section of the lock, so a later copy of the same
-/// bytes holds later bytes.
+/// card's own ranges as they are then. Each range's bytes are taken after
+/// its copy is queued and before this returns, so a later copy of the same
+/// bytes holds later bytes, and the title may use the memory again.
 pub fn written(address: usize, len: usize, event: Event) {
     if len == 0 || !on() {
         return;
@@ -1263,6 +1255,27 @@ pub fn written(address: usize, len: usize, event: Event) {
     if stop != 0 && (address >= stop || end <= start) {
         return;
     }
+    if let Some(direct) = direct::direct() {
+        direct.write(address, end, event);
+        return;
+    }
+    announce(&FEED, address, len, event, Want::make);
+    try_early(
+        QUEUED_BYTES.load(Ordering::Relaxed),
+        crate::host::heap_early,
+    );
+}
+
+/// [`written`] into `feed`, with `make` to make upload memory.
+fn announce(
+    feed: &Mutex<Feed>,
+    address: usize,
+    len: usize,
+    event: Event,
+    make: impl Fn(Want) -> Option<Made>,
+) {
+    let end = address.saturating_add(len);
+    let lock = feed;
     // Where the bytes not yet queued begin, and upload memory made for the
     // range there.
     let mut at = address;
@@ -1270,7 +1283,8 @@ pub fn written(address: usize, len: usize, event: Event) {
     // Whether this announcement is counted among those refused in part.
     let mut refused = false;
     loop {
-        let mut feed = feed();
+        let mut later = Later::default();
+        let mut feed = lock.lock().unwrap_or_else(|e| e.into_inner());
         // For the diagnostics' line alone ([`line`]): no clock is read under
         // the lock without them.
         #[cfg(feature = "diagnostics")]
@@ -1282,6 +1296,14 @@ pub fn written(address: usize, len: usize, event: Event) {
             count(DROPPED + 1, len as u64);
             return;
         };
+        // The heap was made while this waited for the lock: no copy may go
+        // over what is written with none.
+        if let Some(direct) = heap.direct {
+            drop(feed);
+            drop(made);
+            direct.write(at, end, event);
+            return;
+        }
         let (start, from, to) = (heap.start, at.max(heap.start), end.min(heap.end));
         // The range that wants upload memory, and where it begins.
         let mut wanted: Option<(Want, usize)> = None;
@@ -1289,7 +1311,7 @@ pub fn written(address: usize, len: usize, event: Event) {
             let pieces = outside(from, to, &feed.cards_own);
             let mut kept = 0;
             for (a, b) in pieces {
-                match feed.queue(start, a, b, &mut made) {
+                match feed.queue(start, a, b, &mut made, &mut later) {
                     Ok(()) => {
                         kept += b - a;
                         count_held(&feed, 2 * event as usize, 1);
@@ -1324,16 +1346,13 @@ pub fn written(address: usize, len: usize, event: Event) {
         drop(feed);
         #[cfg(feature = "diagnostics")]
         count(HELD_US, held.elapsed().as_micros() as u64);
+        later.run();
         // Made for a range that came out otherwise: dropped unlocked.
         drop(made.take());
         let Some((want, a)) = wanted else {
-            try_early(
-                QUEUED_BYTES.load(Ordering::Relaxed),
-                crate::host::heap_early,
-            );
             return;
         };
-        match want.make() {
+        match make(want) {
             Some(m) => made = Some(m),
             None => {
                 no_upload_memory();
@@ -1373,7 +1392,11 @@ pub fn cards_own(ranges: &[(usize, usize)]) {
             _ => joined.push((a, b)),
         }
     }
-    feed().cards_own = joined;
+    let mut feed = feed();
+    if let Some(direct) = direct::direct() {
+        direct.cards_own(joined.clone());
+    }
+    feed.cards_own = joined;
 }
 
 /// Diagnostics: whether the card alone writes title address `at` ([`cards_own`]).
@@ -2538,43 +2561,54 @@ fn take_queued_pieces<T>(
     }
 }
 
-/// Drains `pending_small` into `queued` (allocating upload memory unlocked if
-/// needed) and returns `(queued, card_buffer)` for submission `number`.
+/// Joins the pending small writes into `queued` (allocating upload memory
+/// unlocked if needed) and returns `(queued, card_buffer)` for submission
+/// `number`, once the bytes of all of them are in upload memory.
 fn drain_for_send(number: u64) -> Option<(Vec<Queued>, ID3D12Resource)> {
+    drain(&FEED, number, Want::make)
+}
+
+/// [`drain_for_send`] of `feed`, with `make` to make upload memory.
+fn drain(
+    feed: &Mutex<Feed>,
+    number: u64,
+    make: impl Fn(Want) -> Option<Made>,
+) -> Option<(Vec<Queued>, ID3D12Resource)> {
+    let lock = || feed.lock().unwrap_or_else(|e| e.into_inner());
     let mut made: Option<Made> = None;
+    let mut later = Later::default();
     let (mut guard, held) = loop {
-        let mut guard = feed();
+        let mut guard = lock();
         let held = std::time::Instant::now();
-        let Err(want) = guard.flush_pending(&mut made) else {
+        let Err(want) = guard.flush_pending(&mut made, &mut later) else {
             break (guard, held);
         };
         drop(guard);
         count(HELD_US, held.elapsed().as_micros() as u64);
         drop(made.take());
-        if let Some(m) = want.make() {
+        if let Some(m) = make(want) {
             made = Some(m);
             continue;
         }
         no_upload_memory();
-        // Preserve any remaining un-flushed `pending_small` / `scratch`
-        // so the next submission retries them once upload memory frees
-        // up instead of silently dropping part of the batch. Compact
-        // `scratch` so bytes from already-flushed blocks do not pin
-        // `SCRATCH_CAP` on subsequent small writes.
-        let mut guard = feed();
+        // Preserve any remaining un-flushed small writes so the next
+        // submission retries them once upload memory frees up instead of
+        // silently dropping part of the batch. Compact their memory so
+        // bytes from already-flushed blocks do not pin `SCRATCH_CAP` on
+        // subsequent small writes.
+        let mut guard = lock();
         let held = std::time::Instant::now();
-        if !guard.pending_small.is_empty() {
-            let Feed {
-                pending_small,
-                scratch,
-                ..
-            } = &mut *guard;
-            compact_pending_writes(pending_small, scratch);
+        if let Some(mut small) = guard.small.take() {
+            let mut writes = std::mem::take(&mut small.writes);
+            small.used = compact_pending_writes(&mut writes, small.bytes());
+            small.writes = writes;
+            guard.small = Some(small);
         }
         break (guard, held);
     };
     QUEUED_BYTES.store(0, Ordering::Relaxed);
-    QUEUED.store(!guard.pending_small.is_empty(), Ordering::Release);
+    QUEUED.store(!guard.pending().is_empty(), Ordering::Release);
+    let flight = guard.flight.take();
     let out = if guard.queued.is_empty() {
         None
     } else {
@@ -2591,6 +2625,11 @@ fn drain_for_send(number: u64) -> Option<(Vec<Queued>, ID3D12Resource)> {
     };
     drop(guard);
     count(HELD_US, held.elapsed().as_micros() as u64);
+    // The bytes of what was taken: this thread's join, then the others'.
+    later.run();
+    if let Some(flight) = flight {
+        flight.wait();
+    }
     drop(made);
     out
 }
@@ -3134,7 +3173,8 @@ mod coalesce_tests {
                 len: 8,
             },
         ];
-        compact_pending_writes(&mut pending, &mut scratch);
+        let kept = compact_pending_writes(&mut pending, &mut scratch);
+        scratch.truncate(kept);
         assert_eq!(scratch.len(), 20);
         assert_eq!(
             pending[0],

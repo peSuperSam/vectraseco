@@ -306,7 +306,7 @@ fn heap_default() -> D3D12_HEAP_PROPERTIES {
     }
 }
 
-fn make_resource(
+pub(crate) fn make_resource(
     desc: &D3D12_RESOURCE_DESC,
     state: D3D12_RESOURCE_STATES,
     what: &str,
@@ -332,7 +332,7 @@ fn make_resource(
     Ok(made)
 }
 
-fn texture_desc(
+pub(crate) fn texture_desc(
     size: [u32; 2],
     format: DXGI_FORMAT,
     flags: D3D12_RESOURCE_FLAGS,

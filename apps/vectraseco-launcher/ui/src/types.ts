@@ -47,7 +47,6 @@ export interface InitState {
   github_org_url: string | null;
   kofi_url: string | null;
   docs_url: string | null;
-  fluxer_url: string | null;
   updates_enabled: boolean;
   status: string;
   status_detail: string;

@@ -633,6 +633,10 @@ impl Drop for Live {
 static SEQ: AtomicU64 = AtomicU64::new(0);
 static CHANGES: Mutex<VecDeque<(u64, u64, u64)>> = Mutex::new(VecDeque::new());
 
+/// Of the changes [`SEQ`] counts, those of host copies: not a texture's
+/// ([`texture_changed`]).
+static COPIES: AtomicU64 = AtomicU64::new(0);
+
 /// The host copy that answers for addresses in `[start, end)` may be
 /// another from now on (`crate::shadow`): the staged buffer views there
 /// answer no more and are made again at their next use, and the answers
@@ -640,6 +644,19 @@ static CHANGES: Mutex<VecDeque<(u64, u64, u64)>> = Mutex::new(VecDeque::new());
 /// the copies' table locked: it takes no lock a making holds while it
 /// finds a copy.
 pub(crate) fn changed(start: u64, end: u64) {
+    told(start, end, true);
+}
+
+/// The texture that lies at `address` may be another from now on, or none
+/// (`crate::texevents`, `crate::resource`): as [`changed`] for the staged
+/// views there. No answer of `crate::shadow`'s `find` changes with it, which
+/// knows no textures, so what is kept of those stands ([`copies`]): a frame
+/// that streams textures in tells hundreds.
+pub(crate) fn texture_changed(address: u64) {
+    told(address, address + 1, false);
+}
+
+fn told(start: u64, end: u64, copies: bool) {
     if end <= start {
         return;
     }
@@ -652,6 +669,9 @@ pub(crate) fn changed(start: u64, end: u64) {
             log.pop_front();
         }
         log.push_back((seq, start, end));
+        if copies {
+            COPIES.fetch_add(1, SeqCst);
+        }
     }
     // The kept views whose range it meets: their entries answer no more.
     // (After the count: a making that does not find this here sees it in
@@ -769,11 +789,16 @@ pub(crate) fn moved() -> u64 {
     MOVED.load(Acquire)
 }
 
-/// The count of changes told ([`changed`]): an answer of `crate::shadow`'s
-/// `find` taken while it was this count is what `find` gives while it still
-/// is.
+/// The count of changes told ([`changed`], [`texture_changed`]).
 pub(crate) fn seq() -> u64 {
     SEQ.load(SeqCst)
+}
+
+/// The count of changes of host copies told ([`changed`]): an answer of
+/// `crate::shadow`'s `find` taken while it was this count is what `find`
+/// gives while it still is.
+pub(crate) fn copies() -> u64 {
+    COPIES.load(SeqCst)
 }
 
 /// The changes told with counts in `(after, upto]` as (start, end); `None`
@@ -3039,6 +3064,22 @@ pub(crate) fn line(frames: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_textures_change_leaves_the_answers_about_buffers() {
+        const AT: u64 = 0x6e20_0000_0000;
+        let before = (seq(), copies());
+        changed(AT, AT + 16);
+        assert!(seq() > before.0 && copies() > before.1);
+        // (Other tests tell changes of copies meanwhile: seen still once.)
+        assert!((0..1000).any(|_| {
+            let before = (seq(), copies());
+            texture_changed(AT);
+            let after = (seq(), copies());
+            assert!(after.0 > before.0);
+            after.1 == before.1
+        }));
+    }
 
     fn fake_kept(key: u64, range: Option<(u64, u64)>) -> Arc<Kept> {
         let view = View::Constant(0, 256);

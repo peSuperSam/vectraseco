@@ -11,6 +11,7 @@ mod joined_in_place_tests;
 mod lasts_mask_tests;
 mod names_the_same_tests;
 mod picks_tests;
+mod put_off_tests;
 mod slot_table_tests;
 mod table_word_tests;
 

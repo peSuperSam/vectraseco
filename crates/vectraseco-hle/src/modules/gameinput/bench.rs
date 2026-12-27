@@ -326,9 +326,14 @@ const LEAVE_FOR: Duration = Duration::from_millis(120);
 /// The pause menu did not close by then: nothing is measured.
 const LEAVE_MOST: Duration = Duration::from_secs(10);
 
-/// The run or recording just started waits for the title's pause menu to close.
-pub fn leave_pause() {
-    *held(&LEAVING) = Some((Instant::now(), TICKS.load(Relaxed)));
+/// How long a pause menu that was told to close is given before the button is pressed.
+const CLOSES_WITHIN: Duration = Duration::from_millis(1500);
+
+/// The run or recording just started waits for the title's pause menu to
+/// close, which it may have been told to already (`closing`).
+pub fn leave_pause(closing: bool) {
+    let since = Instant::now() + if closing { CLOSES_WITHIN } else { Duration::ZERO };
+    *held(&LEAVING) = Some((since, TICKS.load(Relaxed)));
 }
 
 /// What the wait for the pause menu asks for now.

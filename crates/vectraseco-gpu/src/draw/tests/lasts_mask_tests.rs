@@ -62,6 +62,7 @@ fn ready_for_skips_when_owed_work_is_outside_this_stage() {
         bits: &bits,
         picks: &picks,
         slot_bits: Some(&[]),
+        whole: false,
     };
     assert!(built.ready_for(reads));
     let bits_hit = [1u64 << 2];
@@ -70,6 +71,7 @@ fn ready_for_skips_when_owed_work_is_outside_this_stage() {
         bits: &bits_hit,
         picks: &picks,
         slot_bits: Some(&[]),
+        whole: false,
     };
     assert!(!built.ready_for(reads_hit));
 }

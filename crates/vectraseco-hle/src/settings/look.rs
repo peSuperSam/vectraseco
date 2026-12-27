@@ -217,7 +217,7 @@ fn press(s: &mut State, id: Id) {
         Id::BenchRun | Id::BenchRecord => match bench::act(id == Id::BenchRecord) {
             Ok(()) => {
                 if menu::from_pause(s) {
-                    bench::leave_pause();
+                    bench::leave_pause(false);
                 }
                 menu::close(s);
             }

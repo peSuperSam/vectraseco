@@ -185,6 +185,8 @@ struct Lines {
     heap: windows::Win32::Graphics::Direct3D12::ID3D12Heap,
     /// The copy's buffer's bytes; the heap has [`LEAD`] more below them.
     bytes: u64,
+    /// Where the CPU writes the copy's buffer, if it maps it.
+    mapped: Option<usize>,
     /// By the heap byte it starts at: the buffer from there to the heap's
     /// end. Made at the first view that needs it and kept while the copy
     /// stands.
@@ -1097,6 +1099,8 @@ impl Shadow {
         crate::ahead::line(&raw const self.watched);
         crate::ahead::line(&raw const self.owned);
         crate::ahead::line(&raw const self.uploaded);
+        // (Written once a frame where the memory is not watched, [`Shadow::whole_due`].)
+        crate::ahead::line(&raw const self.whole_at);
     }
 
     /// Nearer the ask, with those here: the buffer object's that a use of
@@ -1453,9 +1457,17 @@ impl Shadow {
         Arc::new(Self::fed_copy(bytes.as_ptr() as u64, bytes.len() as u64).unwrap())
     }
 
+    /// A copy of title memory `[start, start + len)` in `buffer`, for tests
+    /// that only name it: made without the card.
+    #[cfg(test)]
+    pub(crate) fn test_over(buffer: ID3D12Resource, start: u64, len: u64) -> Shadow {
+        Shadow::new(buffer, std::ptr::null_mut(), 0, start, len)
+    }
+
     /// The title's graphics heap fed (`crate::heapfeed`): a buffer in the
     /// card's memory of the heap's title buffer's size on 64 KiB, made
-    /// zeroed, that no CPU maps, placed over a host heap of its own
+    /// zeroed, that the CPU maps where the feed writes it in place
+    /// ([`Shadow::fed_mapped`]), placed over a host heap of its own
     /// ([`Shadow::on_element`] places more in it). Shaped as [`Shadow::owned_copy`]'s, so that
     /// everything that binds, views or keeps a copy works on it unchanged:
     /// nothing refreshes it, guards it, compares it or copies it back
@@ -1464,8 +1476,14 @@ impl Shadow {
     /// the copies of memory the GPU owns.
     fn fed_copy(start: u64, len: u64) -> Option<Shadow> {
         let size = len.next_multiple_of(1 << 16);
-        let (buffer, heap) =
-            host()?.uav_buffer_in_heap(crate::hostmem::Pool::FedHeap, size, LEAD)?;
+        let host = host()?;
+        let pool = crate::hostmem::Pool::FedHeap;
+        let (buffer, heap, mapped) = Self::fed_mapped_buffer(host, size)
+            .map(|(buffer, heap, data)| (buffer, heap, Some(data as usize)))
+            .or_else(|| {
+                let (buffer, heap) = host.uav_buffer_in_heap(pool, size, LEAD)?;
+                Some((buffer, heap, None))
+            })?;
         crate::host::name(&buffer, || {
             format!("the title's graphics heap {start:#x}+{len:#x}, fed in the card's memory")
         });
@@ -1478,9 +1496,36 @@ impl Shadow {
         shadow.lines = Some(Lines {
             heap,
             bytes: size,
+            mapped,
             made: Mutex::new(Vec::new()),
         });
         Some(shadow)
+    }
+
+    /// The fed heap's buffer in card memory the CPU maps, where the feed
+    /// writes it in place (`crate::heapfeed`'s `direct`): AMD's driver on
+    /// Windows, with such memory to be had, and without the feed's check.
+    fn fed_mapped_buffer(
+        host: &crate::host::Host,
+        size: u64,
+    ) -> Option<(
+        ID3D12Resource,
+        windows::Win32::Graphics::Direct3D12::ID3D12Heap,
+        *mut u8,
+    )> {
+        #[cfg(feature = "diagnostics")]
+        if crate::heapfeed::check_on() {
+            return None;
+        }
+        if !host.is_amd() || crate::host::on_wine() {
+            return None;
+        }
+        host.mapped_uav_buffer_in_heap(crate::hostmem::Pool::FedHeap, size, LEAD)
+    }
+
+    /// Where the CPU writes the fed heap's card buffer, if it maps it.
+    pub(crate) fn fed_mapped(&self) -> Option<usize> {
+        self.lines.as_ref()?.mapped
     }
 
     /// Whether the copy's bytes can be had in a buffer on another element

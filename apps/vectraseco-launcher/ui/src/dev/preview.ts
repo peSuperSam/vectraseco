@@ -34,7 +34,7 @@ const state: InitState = {
   cache_bytes: 2300 * MB,
   cache_error: null,
   version: "0.0.0",
-  github_url: LINK, github_org_url: LINK, kofi_url: LINK, docs_url: LINK, fluxer_url: LINK,
+  github_url: LINK, github_org_url: LINK, kofi_url: LINK, docs_url: LINK,
   updates_enabled: true,
   status: "",
   status_detail: "",

@@ -557,13 +557,57 @@ impl Host {
         size: u64,
         lead: u64,
     ) -> Option<(ID3D12Resource, ID3D12Heap)> {
+        self.uav_buffer_in_heap_of(D3D12_HEAP_TYPE_DEFAULT, pool, size, lead)
+    }
+
+    /// [`Host::uav_buffer_in_heap`] in card memory the CPU maps too, with
+    /// where it writes the buffer. `None` where the driver has no such heaps
+    /// or no room in one.
+    #[track_caller]
+    pub(crate) fn mapped_uav_buffer_in_heap(
+        &self,
+        pool: Pool,
+        size: u64,
+        lead: u64,
+    ) -> Option<(ID3D12Resource, ID3D12Heap, *mut u8)> {
+        let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
+        // SAFETY: a plain query into a struct of its size.
+        let asked = unsafe {
+            self.device.CheckFeatureSupport(
+                D3D12_FEATURE_D3D12_OPTIONS16,
+                (&raw mut options).cast(),
+                size_of_val(&options) as u32,
+            )
+        };
+        if asked.is_err() || !options.GPUUploadHeapSupported.as_bool() {
+            return None;
+        }
+        let (buffer, heap) =
+            self.uav_buffer_in_heap_of(D3D12_HEAP_TYPE_GPU_UPLOAD, pool, size, lead)?;
+        let mut data = std::ptr::null_mut();
+        // SAFETY: a live buffer in a heap the CPU maps; it stays mapped.
+        if let Err(e) = unsafe { buffer.Map(0, None, Some(&mut data)) } {
+            tracing::warn!(error = %e, size, "host buffers: a buffer in the card's memory could not be mapped");
+            return None;
+        }
+        Some((buffer, heap, data.cast()))
+    }
+
+    #[track_caller]
+    fn uav_buffer_in_heap_of(
+        &self,
+        kind: D3D12_HEAP_TYPE,
+        pool: Pool,
+        size: u64,
+        lead: u64,
+    ) -> Option<(ID3D12Resource, ID3D12Heap)> {
         crate::made::at("card buffer", size);
         MADE[4].fetch_add(1, Ordering::Relaxed);
         MADE[5].fetch_add(size, Ordering::Relaxed);
         let desc = D3D12_HEAP_DESC {
             SizeInBytes: lead.saturating_add(size).max(1),
             Properties: D3D12_HEAP_PROPERTIES {
-                Type: D3D12_HEAP_TYPE_DEFAULT,
+                Type: kind,
                 ..Default::default()
             },
             Alignment: 0,

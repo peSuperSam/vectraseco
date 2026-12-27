@@ -35,13 +35,14 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 
 use vectraseco_game::hooks::SettingsManager;
-use vectraseco_game::settings::{BLOCK_SIZE, Kind, SETTINGS, Setting, Target, When, size, size_of};
+use vectraseco_game::settings::{BLOCK_SIZE, Kind, SETTINGS, Setting, Target, When, raised, size, size_of};
 
 pub use menu::{
-    BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, TOGGLE, UP, from_pad,
+    BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, TITLE_CONFIRM, TOGGLE, UP,
+    from_pad,
     input_with_state, is_open,
 };
-pub(crate) use menu::{VK_F10, f10_tells};
+pub(crate) use menu::{VK_F10, f10_opens};
 #[cfg(windows)]
 pub(crate) use pointer::{closed as pointer_closed, message as pointer_message};
 #[cfg(test)]
@@ -92,7 +93,7 @@ impl Opt {
                     When::Start("the experimental HUD frame reset is unavailable")
                 }
             }
-            When::Now | When::Reset if !live && self.def.target.in_block() => {
+            When::Now | When::Reset if !live && (self.def.target.in_block() || self.def.target == Target::VisualQuality) => {
                 When::Start("no hook of the condition of the settings manager's update")
             }
             When::Reset if matches!(self.def.target, Target::Upscaler | Target::UpscalerScale) && !vectraseco_gpu::dlss::live() => {
@@ -100,6 +101,12 @@ impl Opt {
             }
             w => w,
         }
+    }
+
+    /// What [`Target::VisualQuality`] at `level` makes of this option while
+    /// the player chose nothing for it.
+    fn raised(&self, level: u8) -> Option<f64> {
+        raised(level, self.def.key, self.title?)
     }
 
     fn text(&self, pick: Pick) -> String {
@@ -128,6 +135,11 @@ impl Opt {
         let t = format!("{v:.3}");
         t.trim_end_matches('0').trim_end_matches('.').to_owned()
     }
+}
+
+/// The visual quality this run has in effect ([`Target::VisualQuality`]).
+fn quality(opts: &[Opt]) -> u8 {
+    opts.iter().find(|o| o.def.target == Target::VisualQuality).and_then(Opt::written).unwrap_or(0.0) as u8
 }
 
 struct State {
@@ -312,7 +324,13 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             t => t.parse::<f64>().ok().filter(|v| (-2.0..=2.0).contains(v)),
         },
         // One of the option's own values, by its text.
-        Target::HudPlacement | Target::HudScale | Target::Reflex | Target::Fov(_) | Target::LimiterMode => {
+        Target::HudPlacement
+        | Target::HudScale
+        | Target::Reflex
+        | Target::Fov(_)
+        | Target::LimiterMode
+        | Target::VisualQuality
+        | Target::RayRegeneration => {
             s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value)
         }
         // Also the switch's old numbers, which the documented variable
@@ -415,7 +433,13 @@ fn env_values(s: &Setting) -> String {
         Target::FrameGenerator => format!("{}, or 1 to 4", names()),
         Target::Sharpening => "off, or a number from 0 to 1".to_owned(),
         Target::Exposure => "off, or a number from -2 to 2".to_owned(),
-        Target::HudPlacement | Target::HudScale | Target::Reflex | Target::Fov(_) | Target::LimiterMode => names(),
+        Target::HudPlacement
+        | Target::HudScale
+        | Target::Reflex
+        | Target::Fov(_)
+        | Target::LimiterMode
+        | Target::VisualQuality
+        | Target::RayRegeneration => names(),
         Target::AntiLag2 => format!("{}, or 0 or 1", names()),
         Target::FrameGeneration => format!("{}, or 0 to 6", names()),
         Target::OutputSize { .. } => {
@@ -461,6 +485,8 @@ fn ours(target: Target, value: Option<f64>) {
         Target::HudScale => vectraseco_gpu::hud_layout::ask_scale(value.unwrap_or(1.0)),
         Target::FrameGenerator => vectraseco_gpu::dlssfg::ask_generator(value.map(|v| v as u32)),
         Target::TextureDetail => vectraseco_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
+        Target::VisualQuality => vectraseco_gpu::ask_finer_filter(value.is_some_and(|v| v >= 1.0)),
+        Target::RayRegeneration => vectraseco_gpu::rayregen::set(value == Some(1.0)),
         Target::NvapiCvv => vectraseco_gpu::nvapi::ask(value.is_some_and(|v| v >= 0.5)),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
         Target::Vignette => crate::screenfx::set(crate::screenfx::Effect::Vignette, value == Some(0.0)),
@@ -1082,6 +1108,8 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::FrameGenerator
             | Target::LimiterMode
             | Target::TextureDetail
+            | Target::VisualQuality
+            | Target::RayRegeneration
             | Target::WeatherFix
             | Target::NvapiCvv
             | Target::FirstPerson
@@ -1138,6 +1166,8 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::FrameGenerator
             | Target::LimiterMode
             | Target::TextureDetail
+            | Target::VisualQuality
+            | Target::RayRegeneration
             | Target::WeatherFix
             | Target::NvapiCvv
             | Target::FirstPerson
@@ -1160,9 +1190,11 @@ pub(crate) fn snapshot() -> String {
     let state = state();
     let Some(s) = state.as_ref() else { return String::new() };
     let mut text = String::new();
+    let level = quality(&s.opts);
     for o in &s.opts {
         let value = match &o.env {
             Some((given, _)) => format!("{given} (environment)"),
+            None if o.running.is_none() && let Some(v) = o.raised(level) => format!("visual_quality ({})", o.number(v)),
             None => o.text(o.running),
         };
         text.push_str(&format!("{} = {}\r\n", o.def.key, value));
@@ -1184,6 +1216,7 @@ pub unsafe fn applying(block: *mut u8) {
     s.applied = true;
     let mut ours = Vec::new();
     let mut own = Vec::new();
+    let level = quality(&s.opts);
     for o in &mut s.opts {
         if o.def.key == LOD_KEY {
             lod_want(o.written());
@@ -1196,7 +1229,19 @@ pub unsafe fn applying(block: *mut u8) {
             own.push((o.def.key, o.number(was)));
         }
         match o.written() {
-            None => o.title = Some(was),
+            // (A block after the first may hold what the quality made of it.)
+            None => {
+                if first || o.raised(level).is_none() {
+                    o.title = Some(was);
+                }
+                if let Some(v) = o.raised(level) {
+                    // SAFETY: as above, and writable (the caller).
+                    unsafe { put(block, o.def.target, v) };
+                    if first {
+                        ours.push(format!("{} {} (visual quality; the title's {})", o.def.key, o.number(v), o.number(was)));
+                    }
+                }
+            }
             Some(v) => {
                 if first {
                     o.title = Some(was);
@@ -1326,6 +1371,12 @@ unsafe fn hand_over(manager: usize) {
         std::ptr::copy_nonoverlapping((manager + m.current_at) as *const u8, block, BLOCK_SIZE)
     };
     let mut given = Vec::new();
+    if let Some(o) = s.opts.iter_mut().find(|o| o.def.target == Target::VisualQuality)
+        && let Some(pick) = o.queued.take()
+    {
+        o.running = pick;
+    }
+    let level = quality(&s.opts);
     for o in &mut s.opts {
         let Some(pick) = o.queued.take() else {
             continue;
@@ -1339,7 +1390,7 @@ unsafe fn hand_over(manager: usize) {
             lod_want(o.written());
         }
         if o.def.target.in_block()
-            && let Some(v) = pick.map(|i| o.def.choices[i].value).or(o.title)
+            && let Some(v) = pick.map(|i| o.def.choices[i].value).or_else(|| o.raised(level)).or(o.title)
         {
             // SAFETY: our copy, BLOCK_SIZE bytes.
             unsafe { put(block, o.def.target, v) };
@@ -1571,6 +1622,102 @@ mod tests {
     extern "system" fn fake_set(_manager: usize, _block: usize) -> u8 {
         SETS.fetch_add(1, Ordering::Relaxed);
         0
+    }
+
+    /// The title's set, making the block given its current one.
+    extern "system" fn taking_set(manager: usize, block: usize) -> u8 {
+        // SAFETY: the test's manager, its current block at +16, and the
+        // hand-over's copy, BLOCK_SIZE bytes each.
+        unsafe { std::ptr::copy_nonoverlapping(block as *const u8, (manager + 16) as *mut u8, BLOCK_SIZE) };
+        1
+    }
+
+    /// The visual quality from console to maximum and back leaves the title
+    /// its own values, and never touches an option the player set.
+    #[test]
+    fn the_visual_quality_goes_up_and_back_to_the_titles_own_values() {
+        use vectraseco_game::hooks::{Function, SettingsManager};
+        let _globals = test_globals();
+        let _saved = LodGlobals::save();
+        const NONE: Function = Function { rva: 0, entry: &[], rip_relative: &[] };
+        let m: &'static SettingsManager = Box::leak(Box::new(SettingsManager {
+            apply: NONE,
+            update: NONE,
+            needs_update: NONE,
+            current_at: 16,
+            pending_flag_at: 8,
+            restart_flag_at: 9,
+            set_slot: 0,
+        }));
+        type Set = extern "system" fn(usize, usize) -> u8;
+        let vtable: &'static [usize; 1] = Box::leak(Box::new([taking_set as Set as usize]));
+        let at = Box::leak(vec![0u128; 1 + BLOCK_SIZE.div_ceil(16)].into_boxed_slice()).as_mut_ptr() as usize;
+        // SAFETY: the first word of our manager.
+        unsafe { (at as *mut usize).write(vtable.as_ptr() as usize) };
+        let block = (at + 16) as *mut u8;
+        let target = |key: &str| SETTINGS.iter().find(|s| s.key == key).expect("an option").target;
+        // SAFETY: our manager's block, on this thread only.
+        let now = |key: &str| unsafe { get(block, target(key)) }.expect("a field");
+        let titles = [
+            ("directional_shadow_quality", 2.0),
+            ("local_shadow_quality", 2.0),
+            ("shadow_long_shadows", 0.0),
+            ("water_reflection_res_x", 512.0),
+            ("texture_distance_all", 1.0),
+        ];
+        for (key, v) in titles {
+            // SAFETY: as above.
+            unsafe { put(block, target(key), v) };
+        }
+        let mut s = super::rows::tests::state();
+        (s.manager, s.live) = (Some(m), true);
+        for o in &mut s.opts {
+            o.title = None;
+        }
+        *state() = Some(s);
+        QUEUED.store(false, Ordering::Release);
+        // The title's applies, and a change of the menu's handed over and applied.
+        // SAFETY: as above.
+        let apply = || unsafe { applying(block) };
+        let choose = |key: &str, text: &str| {
+            let mut held = state();
+            let s = held.as_mut().unwrap();
+            let o = s.opts.iter().position(|o| o.def.key == key).expect("an option");
+            let to = s.opts[o].def.choices.iter().position(|c| c.text == text);
+            menu::change(s, o, to);
+            drop(held);
+            // An apply of the title's own before the hand-over changes nothing.
+            apply();
+            // SAFETY: our manager.
+            unsafe { asking(at) };
+            apply();
+            apply();
+        };
+        apply();
+        for (key, v) in titles {
+            assert_eq!(now(key), v, "console: {key}");
+        }
+        choose("local_shadow_quality", "low");
+        choose("visual_quality", "maximum");
+        for (key, v) in [
+            ("directional_shadow_quality", 3.0),
+            ("local_shadow_quality", 0.0),
+            ("shadow_long_shadows", 1.0),
+            ("water_reflection_res_x", 1024.0),
+            ("texture_distance_all", 1.5),
+        ] {
+            assert_eq!(now(key), v, "maximum: {key}");
+        }
+        choose("visual_quality", "high");
+        assert_eq!(now("directional_shadow_quality"), 3.0);
+        assert_eq!((now("shadow_long_shadows"), now("water_reflection_res_x")), (0.0, 512.0));
+        // The player's own choice let go: the quality's value, not the title's.
+        choose("local_shadow_quality", "default");
+        assert_eq!(now("local_shadow_quality"), 3.0);
+        choose("visual_quality", "console");
+        for (key, v) in titles {
+            assert_eq!(now(key), v, "back at console: {key}");
+        }
     }
 
     /// A live change of the option in the F10 menu, handed over at the

@@ -119,6 +119,12 @@ thread_local! {
     };
 }
 
+/// `CS_DistanceWindowEmissivesCulling`: picks the distant windows whose lights
+/// are drawn. The title records no barrier after it, which the console's order
+/// of work forgives; here the lights could be drawn from lists half written, and
+/// blink or go out at night.
+pub(crate) const WINDOW_CULLING: &str = "a1f6cdf8874960a9";
+
 /// The pixel shaders of the title's decoration bake (the title:
 /// `PS_BakeDecorations_*`), by the first 16 hex digits of their hash as the
 /// frame listings print it. They draw into a 256x256 corner of 2048x2048
@@ -380,7 +386,7 @@ const MEMO_SLOTS: usize = 64;
 /// The host copies `crate::shadow::find` gave a list's draws, by (address,
 /// length), one per slot by a hash of the two (a later answer takes the
 /// slot); bytes of the fed heap are answered ahead of it ([`Memo::find`]). An answer stands while no change was told
-/// (`crate::descriptor::stage::seq`: every change of what `find` answers
+/// (`crate::descriptor::stage::copies`: every change of what `find` answers
 /// for an address is told, `crate::shadow`), in the frame it was given in.
 /// Emptied when the count moves or the frame changes (at the next ask), and
 /// when the list's tables are done or its state cleared: it holds copies no
@@ -422,7 +428,7 @@ impl Memo {
             #[cfg(feature = "diagnostics")]
             {
                 drawstat::add(drawstat::RESOLVED_FED, 1);
-                let stamp = crate::descriptor::stage::seq();
+                let stamp = crate::descriptor::stage::copies();
                 let fresh = crate::shadow::find(address, len);
                 resolved_check::compare(
                     asker.words(),
@@ -450,7 +456,7 @@ impl Memo {
             return crate::pieces::answer(address);
         }
         // Before the find: a change it does not see moves the count after.
-        let seq = crate::descriptor::stage::seq();
+        let seq = crate::descriptor::stage::copies();
         let frame = crate::frame::current();
         if seq != self.seq || frame != self.frame {
             self.clear();
@@ -529,6 +535,8 @@ struct Scratch {
     /// The entries a table names by their bytes' place that the stage's
     /// program takes as a slot ([`State::stage_lists`]).
     viewed: Vec<(u32, ResourceType)>,
+    /// The entries put off until a bind that it looks up ([`PENDING`]).
+    needed: Vec<u16>,
 }
 
 impl Scratch {
@@ -544,6 +552,7 @@ impl Scratch {
             starts,
             selected,
             viewed,
+            needed,
         } = self;
         values.reuse();
         made.reuse();
@@ -554,6 +563,7 @@ impl Scratch {
         starts.reuse();
         selected.reuse();
         viewed.reuse();
+        needed.reuse();
     }
 }
 
@@ -694,6 +704,15 @@ const _: () = assert!(crate::tablefill::INDEX <= TableSlot::MAX as u32);
 /// fill is at another point of the list than the fill before. A single
 /// slot of the list's own is taken again for the same record, as at a walk
 /// again. A list no word of which changed keeps its place too.
+///
+/// About half of the entries a build would look up no stage ever reads
+/// (counted in the game: a fill names what several pipelines may read). So
+/// an entry the building stage does not read is put off ([`PENDING`]): its
+/// word is the null slot, its work is owed, and the first bind of a stage
+/// that reads it looks it up ([`State::look_up`]) and writes the list anew,
+/// as the draws recorded before read it where it lies. Until then no bind
+/// has read that entry of the list, wherever its words lay. A stage that
+/// may read any entry ([`Reads::whole`]) has every one looked up.
 #[derive(Default)]
 struct Built {
     /// It holds a list.
@@ -720,6 +739,8 @@ struct Built {
     /// How many of `entries` are [`OWED`], and which, a bit by the entry's
     /// slot of the table.
     owed: u32,
+    /// How many of `entries` are put off ([`PENDING`]).
+    pending: u32,
     /// Which [`Lasts`] classes the entries use (`1 << Lasts as u8`).
     lasts_mask: u8,
     owing: Vec<u64>,
@@ -776,9 +797,16 @@ struct Reads<'a> {
     picks: &'a [u32],
     /// Slots that need a view instead of a byte address. None means every slot.
     slot_bits: Option<&'a [u64]>,
+    /// The stage may read entries it does not name.
+    whole: bool,
 }
 
 impl Reads<'_> {
+    /// Whether the stage needs the word of entry `k`.
+    fn needs(&self, k: u32) -> bool {
+        self.whole || self.has(k)
+    }
+
     fn names(&self, k: u32) -> bool {
         self.named.get(k as usize).is_some_and(Option::is_some)
     }
@@ -842,6 +870,7 @@ impl Built {
         self.made = false;
         self.prior = false;
         self.owed = 0;
+        self.pending = 0;
         self.lasts_mask = 0;
         reuse_built_vec(&mut self.entries);
         reuse_built_vec(&mut self.owing);
@@ -890,6 +919,9 @@ const OWN_SHIFT: u32 = 30;
 /// In an entry of [`Built::entries`]: making its memory readable is owed at
 /// its next read by a stage ([`Built`]).
 const OWED: u32 = 1 << 29;
+/// In an entry of [`Built::entries`]: not looked up yet, no stage bound so
+/// far reads it. Its word is the null slot, and it is [`OWED`].
+const PENDING: u32 = 1 << 26;
 /// In an entry of [`Built::entries`]: where its [`Lasts`] is (two bits).
 const LASTS_SHIFT: u32 = 27;
 
@@ -2232,7 +2264,7 @@ impl State {
         // Before the finds: a change they do not see moves the count after.
         let at = (
             list.refresh_key(),
-            crate::descriptor::stage::seq(),
+            crate::descriptor::stage::copies(),
             crate::frame::current(),
         );
         let vertex_key = (at.0, at.1, at.2, slots);
@@ -2481,6 +2513,9 @@ impl State {
         #[cfg(feature = "diagnostics")]
         self.note_views(list, true, None);
         DISPATCHED.one();
+        if p.stages.first().is_some_and(|s| s.shader.hash == WINDOW_CULLING) {
+            crate::barriers::wait(list, crate::barriers::Wait::WindowsAfter);
+        }
     }
 
     /// Runs a mesh dispatch of `x` groups on the host (the title's mesh
@@ -2791,6 +2826,7 @@ impl State {
                 bits: &table_plan.named_bits,
                 picks,
                 slot_bits: (!table_plan.every_slot).then_some(table_plan.slot_bits.as_slice()),
+                whole: table_plan.whole,
             };
             let reach = (table_plan.named.len() as u32).max(picks.last().map_or(0, |&k| k + 1));
             let writes = match described {
@@ -3281,7 +3317,11 @@ impl State {
                     // (An entry of the record before is most often carried
                     // over with no look-up.)
                     let next = (i..built.entries.len().min(i + AHEAD)).filter_map(|i| {
-                        record_at(built.entries[i] & tablefill::INDEX)
+                        let k = built.entries[i] & tablefill::INDEX;
+                        reads
+                            .needs(k)
+                            .then(|| record_at(k))
+                            .flatten()
                             .filter(|r| !from_before || built.records[i] != Some(*r))
                     });
                     self.ahead_of_entries(next, false);
@@ -3311,17 +3351,19 @@ impl State {
                 let kept = match before {
                     Some(old) if carries(old) => {
                         #[cfg(feature = "diagnostics")]
-                        self.carry_checked(
-                            list,
-                            title(k),
-                            host,
-                            heap_key,
-                            staged_here,
-                            handle(k),
-                            old,
-                            built.words[k as usize],
-                            was_bytes,
-                        );
+                        if old & PENDING == 0 {
+                            self.carry_checked(
+                                list,
+                                title(k),
+                                host,
+                                heap_key,
+                                staged_here,
+                                handle(k),
+                                old,
+                                built.words[k as usize],
+                                was_bytes,
+                            );
+                        }
                         built.entries[i] = match Lasts::of(old) {
                             Lasts::Counts if emptied => old | OWED,
                             Lasts::Opening if opened => old | OWED,
@@ -3341,34 +3383,34 @@ impl State {
                     }
                     _ => None,
                 };
+                // Put off: no look-up until a stage reads it. (One with a
+                // single slot of the list's own is taken again in it.)
+                if record.is_some() && kept.is_none() && !reads.needs(k) {
+                    let null = host.title_null();
+                    changed |= null != built.words[k as usize];
+                    built.words[k as usize] = null;
+                    built.at[k as usize] = i as u16 + 1;
+                    built.records[i] = record;
+                    built.entries[i] = put_off(e);
+                    continue;
+                }
                 if from_before {
                     built.found[k as usize / 64] |= 1 << (k % 64);
                 }
-                // (Read once here for both look-ups below.)
-                let staged = title(k).and_then(|_| crate::descriptor::staged_record(handle(k)));
-                let entry = match staged.and_then(|r| bytes_word(list, host, &r)) {
-                    Some(word) => {
-                        built.bytes.push(slot);
-                        Entry {
-                            word,
-                            owed: false,
-                            lasts: Lasts::List,
-                            own: Own::Place,
-                        }
-                    }
-                    None => self.list_entry(
-                        list,
-                        title(k),
-                        host,
-                        heap_key,
-                        staged_here,
-                        handle(k),
-                        staged,
-                        entry_kind(e),
-                        reads.has(k),
-                        kept,
-                    )?,
-                };
+                let (entry, bytes) = self.look_up(
+                    list,
+                    title(k),
+                    host,
+                    heap_key,
+                    staged_here,
+                    handle(k),
+                    entry_kind(e),
+                    reads.has(k),
+                    kept,
+                )?;
+                if bytes {
+                    built.bytes.push(slot);
+                }
                 changed |= entry.word != built.words[k as usize];
                 built.words[k as usize] = entry.word;
                 built.at[k as usize] = i as u16 + 1;
@@ -3410,6 +3452,10 @@ impl State {
             let mut changed = false;
             for e in &mut built.entries {
                 let k = *e & tablefill::INDEX;
+                // (One put off names no slot: below, if this stage reads it.)
+                if *e & PENDING != 0 {
+                    continue;
+                }
                 // (Bytes named by their place lie there for the run.)
                 if built.bytes.contains(&(k as TableSlot)) {
                     continue;
@@ -3449,7 +3495,23 @@ impl State {
                 (built.chunk, built.offset) = place;
             }
             built.counts = now;
-            return Some(());
+            // The work of the entries this stage reads is done, but for
+            // those put off.
+            let mut needed = std::mem::take(&mut self.scratch.needed);
+            built.put_off_needed(reads, &mut needed);
+            let found = self.look_up_put_off(
+                list,
+                host,
+                heap_key,
+                staged_here,
+                (table, title),
+                reads,
+                &needed,
+                built,
+            );
+            self.scratch.needed = needed;
+            built.found.clear();
+            return found;
         }
         if built.counts != now {
             // What lasted until a count that moved is owed again: bits
@@ -3482,6 +3544,22 @@ impl State {
             }
             return Some(());
         }
+        // Those put off that this stage reads, looked up now, which does
+        // their work too.
+        let mut needed = std::mem::take(&mut self.scratch.needed);
+        built.put_off_needed(reads, &mut needed);
+        let found = self.look_up_put_off(
+            list,
+            host,
+            heap_key,
+            staged_here,
+            (table, title),
+            reads,
+            &needed,
+            built,
+        );
+        self.scratch.needed = needed;
+        found?;
         // The work owed by the entries this stage reads: those it names,
         // then those the bind selects beside them.
         let mut worked = 0;
@@ -3534,6 +3612,118 @@ impl State {
             tablefill::add(N::WorkedEntries, worked);
         }
         Some(())
+    }
+
+    /// Looks up the entries at `needed`, places in the entries of `built`,
+    /// put off until this bind ([`PENDING`]) by a stage that reads `reads`.
+    /// Where a word changed, the list is written anew: the draws recorded
+    /// before read it where it lies. None (and the list not made) as for
+    /// [`State::stand`].
+    #[allow(clippy::too_many_arguments)]
+    fn look_up_put_off(
+        &mut self,
+        list: &HostList,
+        host: &crate::descriptor::host::HostHeap,
+        heap_key: usize,
+        staged_here: bool,
+        (table, title): (u64, impl Fn(u32) -> Option<u32>),
+        reads: Reads<'_>,
+        needed: &[u16],
+        built: &mut Built,
+    ) -> Option<()> {
+        if needed.is_empty() {
+            return Some(());
+        }
+        let handle = |k: u32| table + u64::from(k) * 32;
+        // SAFETY: an entry of the table in the view heap, 32 bytes.
+        let record_at =
+            |k: u32| title(k).map(|_| unsafe { (handle(k) as *const [u64; 4]).read_unaligned() });
+        if built.found.is_empty() {
+            built.found.resize(built.words.len().div_ceil(64), 0);
+        }
+        let mut changed = false;
+        for some in needed.chunks(AHEAD) {
+            if staged_here && some.len() > 1 {
+                let next = some.iter().filter_map(|&i| {
+                    record_at(built.entries[usize::from(i)] & crate::tablefill::INDEX)
+                });
+                self.ahead_of_entries(next, false);
+            }
+            for &i in some {
+                let i = usize::from(i);
+                let k = built.entries[i] & crate::tablefill::INDEX;
+                let record = record_at(k);
+                let Some((entry, bytes)) = self.look_up(
+                    list,
+                    title(k),
+                    host,
+                    heap_key,
+                    staged_here,
+                    handle(k),
+                    entry_kind(built.entries[i]),
+                    reads.has(k),
+                    None,
+                ) else {
+                    built.made = false;
+                    return None;
+                };
+                changed |= built.looked_up(i, &entry, bytes);
+                built.records[i] = record;
+                // (Its work is done, at this bind.)
+                built.found[k as usize / 64] |= 1 << (k % 64);
+            }
+        }
+        built.owe();
+        if changed {
+            let Some(place) = self.put(list, heap_key, host, &built.words) else {
+                built.made = false;
+                return None;
+            };
+            (built.chunk, built.offset) = place;
+        }
+        Some(())
+    }
+
+    /// What a build finds for the record at `handle` ([`State::list_entry`],
+    /// whose arguments these are), and whether its word is its bytes' place
+    /// ([`bytes_word`]).
+    #[allow(clippy::too_many_arguments)]
+    fn look_up(
+        &mut self,
+        list: &HostList,
+        title: Option<u32>,
+        host: &crate::descriptor::host::HostHeap,
+        heap_key: usize,
+        staged_here: bool,
+        handle: u64,
+        kind: ResourceType,
+        read: bool,
+        kept: Option<(Own, u32)>,
+    ) -> Option<(Entry, bool)> {
+        // (Read once here for both look-ups below.)
+        let staged = title.and_then(|_| crate::descriptor::staged_record(handle));
+        if let Some(word) = staged.and_then(|r| bytes_word(list, host, &r)) {
+            let entry = Entry {
+                word,
+                owed: false,
+                lasts: Lasts::List,
+                own: Own::Place,
+            };
+            return Some((entry, true));
+        }
+        let entry = self.list_entry(
+            list,
+            title,
+            host,
+            heap_key,
+            staged_here,
+            handle,
+            staged,
+            kind,
+            read,
+            kept,
+        )?;
+        Some((entry, false))
     }
 
     /// Diagnostics builds: the word a build finds
@@ -4482,6 +4672,18 @@ impl State {
             crate::pipeline::note_drop(self.pipeline as This);
             return false;
         };
+        // The title's filters of a reflection: its light goes through the
+        // denoiser first, if the option asks for it.
+        if kind == DISPATCH
+            && crate::rayregen::wanted()
+            && p.stages.first().is_some_and(|s| crate::rayregen::is_filter(&s.shader.hash))
+            && crate::rayregen::before_filter(list, |root| match self.compute.get(root) {
+                Some(Root::Table(table)) => Some(*table),
+                _ => None,
+            })
+        {
+            self.after_foreign(list);
+        }
         // Indirect rectangles (the title's tiled lighting, 256
         // indirect draws a frame, makes their corners from the vertex
         // number) are completed by the pipeline's geometry stage: the
@@ -4889,20 +5091,31 @@ fn bytes_word(
 /// word is ([`Own`]), whether its work is owed again ([`OWED`]) and how long
 /// the work done stands ([`Lasts`]).
 fn walked(entry: u32, found: &Entry) -> u32 {
-    entry & !(3 << OWN_SHIFT | OWED | 3 << LASTS_SHIFT)
+    entry & !(3 << OWN_SHIFT | OWED | PENDING | 3 << LASTS_SHIFT)
         | (found.own as u32) << OWN_SHIFT
         | if found.owed { OWED } else { 0 }
         | (found.lasts as u32) << LASTS_SHIFT
 }
 
+/// A list's entry (its index and class) put off ([`PENDING`]). No count that
+/// moves changes it: it lasts as the list does.
+fn put_off(entry: u32) -> u32 {
+    entry & (crate::tablefill::INDEX | 3 << crate::tablefill::CLASS_SHIFT)
+        | OWED
+        | PENDING
+        | (Lasts::List as u32) << LASTS_SHIFT
+}
+
 impl Built {
-    /// Sets `owed`, `owing` and `lasts_mask` by the entries.
+    /// Sets `owed`, `pending`, `owing` and `lasts_mask` by the entries.
     fn owe(&mut self) {
         self.owing.clear();
         self.owing.resize(self.words.len().div_ceil(64), 0);
         self.owed = 0;
+        self.pending = 0;
         let mut mask = 0u8;
         for &e in &self.entries {
+            self.pending += u32::from(e & PENDING != 0);
             mask |= 1u8 << (Lasts::of(e) as u8);
             if e & OWED != 0 {
                 let k = (e & crate::tablefill::INDEX) as usize;
@@ -4916,6 +5129,9 @@ impl Built {
     /// Whether a standing bind can skip [`State::stand`]: nothing owed, or
     /// this stage's named/picked slots do not overlap owed work.
     fn ready_for(&self, reads: Reads<'_>) -> bool {
+        if reads.whole && self.pending != 0 {
+            return false;
+        }
         self.owed == 0
             || (self.found.is_empty()
                 && self
@@ -4924,6 +5140,58 @@ impl Built {
                     .zip(reads.bits)
                     .all(|(&owed, &named)| owed & named == 0)
                 && reads.picks.iter().all(|&k| !self.owes(k)))
+    }
+
+    /// The entry at place `i` of `entries`, put off until now, is what a
+    /// look-up found (`bytes`: named by its bytes' place). Whether its word
+    /// is another than the null slot the list had.
+    fn looked_up(&mut self, i: usize, found: &Entry, bytes: bool) -> bool {
+        let k = self.entries[i] & crate::tablefill::INDEX;
+        if bytes {
+            // (In the entries' order, as a build from this list reads them.)
+            let at = self
+                .bytes
+                .partition_point(|&b| usize::from(self.at[usize::from(b)]) <= i);
+            self.bytes.insert(at, k as TableSlot);
+        }
+        self.entries[i] = walked(self.entries[i], found);
+        let word = &mut self.words[k as usize];
+        std::mem::replace(word, found.word) != found.word
+    }
+
+    /// The places in `entries` of those put off that `reads` needs, into
+    /// `out`.
+    fn put_off_needed(&self, reads: Reads<'_>, out: &mut Vec<u16>) {
+        out.clear();
+        if self.pending == 0 {
+            return;
+        }
+        if reads.whole {
+            out.extend(
+                (0..self.entries.len())
+                    .filter(|&i| self.entries[i] & PENDING != 0)
+                    .map(|i| i as u16),
+            );
+            return;
+        }
+        let mut add = |k: u32| {
+            let i = usize::from(self.at[k as usize]) - 1;
+            if self.entries[i] & PENDING != 0 {
+                out.push(i as u16);
+            }
+        };
+        for (at, (&owing, &named)) in self.owing.iter().zip(reads.bits).enumerate() {
+            let mut both = owing & named;
+            while both != 0 {
+                add(at as u32 * 64 + both.trailing_zeros());
+                both &= both - 1;
+            }
+        }
+        for &k in reads.picks {
+            if !reads.names(k) && self.owes(k) {
+                add(k);
+            }
+        }
     }
 
     /// Whether the entry at slot `k` of the table is owed.

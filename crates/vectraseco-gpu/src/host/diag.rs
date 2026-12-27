@@ -939,6 +939,12 @@ impl Host {
         text
     }
 
+    /// Whether the debug layer's messages are read (its tests need it).
+    #[cfg(test)]
+    pub(crate) fn says_messages(&self) -> bool {
+        self.messages.is_some()
+    }
+
     /// Moves the debug layer's messages into our log; returns the first
     /// error among them.
     pub(crate) fn log_messages(&self) -> Option<String> {

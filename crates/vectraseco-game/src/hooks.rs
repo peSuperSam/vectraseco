@@ -1290,6 +1290,37 @@ impl AudioMixUnlock {
     }
 }
 
+/// The depth shader of the sun's shadow cascades, which a cascade is drawn
+/// with (`shadow_cascade_begin_q`, `title+0x53_7400`).
+///
+/// The phase's build copies the pointer from a global into the phase, and
+/// the recording threads take it from there. The frame reset frees the
+/// shader and makes another (the reset's callback `title+0x329_2F80`), so a
+/// phase built before a reset and recorded after it draws with memory given
+/// back: seen once, 2026-12-27, as four recording threads reading at
+/// `title+0x538_7616` through what was by then a list of numbers. The
+/// load reads the global instead, as the title's other shadow phase does
+/// (`title+0x329_8AF1`).
+#[derive(Debug, Clone, Copy)]
+pub struct ShadowShader {
+    /// Offset in the image of `mov rcx, [rsi+49E0h]`, with its bytes.
+    pub rva: usize,
+    pub bytes: [u8; 7],
+    /// Offset in the image of the global with the shader of now.
+    pub global: usize,
+}
+
+impl ShadowShader {
+    /// `mov rcx, [rip+global]` in place of [`Self::bytes`]; `None` if the
+    /// distance does not fit.
+    pub fn patched(&self) -> Option<[u8; 7]> {
+        let rel = i32::try_from(self.global as i64 - (self.rva as i64 + 7)).ok()?;
+        let mut code = [0x48, 0x8B, 0x0D, 0, 0, 0, 0];
+        code[3..].copy_from_slice(&rel.to_le_bytes());
+        Some(code)
+    }
+}
+
 /// The title's spatial audio endpoint initializer (`title+0x1E7_F580` on
 /// 1.0.2.1), called from `aud_engine_init_devices_q` (`title+0x43A_EA20`)
 /// with the selected `IMMDevice*`.
@@ -1414,6 +1445,7 @@ pub struct Hooks {
     pub rain_height_range: Option<RainHeightRange>,
     pub speech: Option<Speech>,
     pub audio_mix_unlock: Option<AudioMixUnlock>,
+    pub shadow_shader: Option<ShadowShader>,
     pub spatial_audio_init: Option<SpatialAudioInit>,
     pub first_person: Option<FirstPerson>,
     /// Offsets in the image of `mov r8d, 10h` (`41 B8 10 00 00 00`), the
@@ -2168,6 +2200,11 @@ const HOOKS: &[Hooks] = &[Hooks {
         prepare_sound: Function { rva: 0x2A9_B810, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x54], rip_relative: &[] },
         prepare_with_dsp: Function { rva: 0x2A9_C100, entry: &[0x41, 0x56, 0x56, 0x57, 0x55, 0x53], rip_relative: &[] },
     }),
+    shadow_shader: Some(ShadowShader {
+        rva: 0x53_748C,
+        bytes: [0x48, 0x8B, 0x8E, 0xE0, 0x49, 0x00, 0x00],
+        global: 0x84D_CA20,
+    }),
     audio_mix_unlock: Some(AudioMixUnlock {
         // je title+0x526_7CFB (the epilogue and ret that skip the unlock).
         rva: 0x526_7747,
@@ -2252,6 +2289,19 @@ mod tests {
             .and_then(|h| h.audio_mix_unlock)
             .expect("the build's entry");
         assert_eq!(p.patched(), Some([0x0F, 0x84, 0x32, 0x05, 0x00, 0x00]));
+    }
+
+    /// The load is of the same register and length, and lands on the global.
+    #[test]
+    fn a_cascade_takes_the_shadow_shader_of_now() {
+        let p = hooks("b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93")
+            .and_then(|h| h.shadow_shader)
+            .expect("the build's entry");
+        assert_eq!(p.bytes[..3], [0x48, 0x8B, 0x8E], "mov rcx, [rsi+disp32]");
+        let new = p.patched().expect("in reach");
+        assert_eq!(new[..3], [0x48, 0x8B, 0x0D], "mov rcx, [rip+disp32]");
+        let rel = i32::from_le_bytes(new[3..].try_into().unwrap()) as i64;
+        assert_eq!(p.rva as i64 + 7 + rel, p.global as i64);
     }
 
     #[test]

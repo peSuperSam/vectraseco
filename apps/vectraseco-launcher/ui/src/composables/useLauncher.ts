@@ -653,7 +653,7 @@ export function useLauncher() {
     }
   }
 
-  async function openLink(kind: "kofi" | "github" | "github_org" | "docs" | "fluxer" | "dlss") {
+  async function openLink(kind: "kofi" | "github" | "github_org" | "docs" | "dlss") {
     if (!state.value) return;
     try {
       await invoke("open_link", { kind });

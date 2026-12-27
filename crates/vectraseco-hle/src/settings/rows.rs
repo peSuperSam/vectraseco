@@ -197,8 +197,10 @@ pub(super) const TABS: &[(&str, &[Id])] = &[
     (
         "vectra.tab.advanced",
         &[
+            Id::Opt("visual_quality"),
             Id::Opt("global_illumination_quality"),
             Id::Opt("reflection_quality"),
+            Id::Opt("ray_regeneration"),
             Id::Opt("mirror_quality"),
             Id::Opt("directional_shadow_quality"),
             Id::Opt("local_shadow_quality"),
@@ -263,6 +265,12 @@ pub(super) struct Here {
     pub(super) blurs: bool,
     pub(super) panel: bool,
     pub(super) first_person: bool,
+    /// Anti-Lag 2 goes together with the frame generation in use.
+    pub(super) lag_beside: bool,
+    /// AMD's denoiser runs here.
+    pub(super) denoises: bool,
+    /// The visual quality chosen.
+    pub(super) quality: u8,
 }
 
 /// Four frames shown for one: what a card is taken to do before the generator
@@ -304,6 +312,9 @@ impl Here {
             blurs: opt_of(s, "motion_blur").and_then(|o| value_of(o).or(o.title)).is_none_or(|v| v != 0.0),
             panel: panel(s) != 0,
             first_person: crate::firstperson::on(),
+            lag_beside: vectraseco_gpu::antilag::beside_generation(),
+            denoises: hw.vendor == Vendor::Amd && vectraseco_gpu::rayregen::offered(),
+            quality: opt_of(s, "visual_quality").and_then(value_of).unwrap_or(0.0) as u8,
         }
     }
 
@@ -313,6 +324,7 @@ impl Here {
         match id {
             Id::Opt("reflex") | Id::Start("mfg_unlocker") => self.vendor != Vendor::Nvidia,
             Id::Opt("antilag2") => self.vendor != Vendor::Amd,
+            Id::Opt("ray_regeneration") => !self.denoises,
             Id::Opt("nvapi_cvv") => !self.mapped,
             Id::Start("fg_backend") => !self.streamline,
             Id::Heap => !self.heap,
@@ -331,7 +343,7 @@ impl Here {
                 "scaling_mode" => self.upscales,
                 "frame_generator" => !self.generates,
                 "limiter_mode" => !(self.generates && self.capped),
-                "antilag2" => self.generates,
+                "antilag2" => self.generates && !self.lag_beside,
                 "hud_placement" => !self.wide,
                 _ => false,
             },
@@ -392,6 +404,11 @@ fn t(key: &str) -> &str {
 /// The rows of a tab that have a use here.
 pub(super) fn of_tab(s: &State, here: &Here, tab: usize) -> Vec<Row> {
     TABS[tab].1.iter().filter_map(|&id| row(s, here, id)).collect()
+}
+
+/// These rows, those of them that have a use here.
+pub(super) fn of_ids(s: &State, here: &Here, ids: &[Id]) -> Vec<Row> {
+    ids.iter().filter_map(|&id| row(s, here, id)).collect()
 }
 
 /// The rows of the keys' screen: the profile, then each action.
@@ -532,6 +549,12 @@ fn shown(s: &State, opt: &Opt, v: f64, text: &str) -> String {
             "ditto" => "Ditto".to_owned(),
             other => other.to_uppercase(),
         },
+        "visual_quality" => t(match text {
+            "high" => "vectra.v.quality_high",
+            "maximum" => "vectra.v.quality_max",
+            _ => "vectra.v.quality_console",
+        })
+        .to_owned(),
         "hud_placement" => t(if v == 0.0 { "vectra.v.centered" } else { "vectra.v.edges" }).to_owned(),
         key if key.starts_with("fov_") => format!("{}°", short(v)),
         _ => super::display_choice(opt.def.target, text),
@@ -569,7 +592,9 @@ enum Unset {
 
 fn default_of(here: &Here, opt: &Opt) -> Unset {
     match opt.def.target {
-        Target::Field { .. } | Target::OutputSize { .. } => opt.title.map_or(Unset::Unknown, Unset::Value),
+        Target::Field { .. } | Target::OutputSize { .. } => {
+            opt.raised(here.quality).or(opt.title).map_or(Unset::Unknown, Unset::Value)
+        }
         Target::Upscaler => Unset::Value(if here.dlss { 1.0 } else { 2.0 }),
         Target::FrameGenerator => Unset::Value(if here.dlss_frames { 1.0 } else { 2.0 }),
         Target::UpscalerScale => Unset::Value(0.5),
@@ -590,6 +615,8 @@ fn default_of(here: &Here, opt: &Opt) -> Unset {
         | Target::FrameGeneration
         | Target::LimiterMode
         | Target::TextureDetail
+        | Target::VisualQuality
+        | Target::RayRegeneration
         | Target::NvapiCvv
         | Target::FirstPerson
         | Target::WeatherFix => Unset::Value(0.0),
@@ -1094,6 +1121,9 @@ pub(super) mod tests {
         blurs: true,
         panel: true,
         first_person: false,
+        lag_beside: true,
+        denoises: true,
+        quality: 0,
     };
 
     fn choose(s: &mut State, key: &str, text: &str) {
@@ -1180,6 +1210,24 @@ pub(super) mod tests {
         assert_eq!((row.at, row.default), (None, None));
     }
 
+    /// A raised option left alone shows the raised value as what it has.
+    #[test]
+    fn the_visual_quality_moves_the_default_of_what_it_raises() {
+        let _held = crate::settings::test_globals();
+        let mut s = state();
+        let sun = opt_at(&s, "directional_shadow_quality").expect("there");
+        s.opts[sun].title = Some(2.0);
+        let of = |s: &State, here: &Here| {
+            let row = opt_row(s, here, Id::Opt("directional_shadow_quality"), "directional_shadow_quality").expect("a row");
+            (row.values[row.at.expect("a value")].clone(), row.at == row.default)
+        };
+        assert_eq!(of(&s, &ALL), (t("menu.choice.high").to_owned(), true));
+        let high = Here { quality: 1, ..ALL };
+        assert_eq!(of(&s, &high), (t("menu.choice.ultra").to_owned(), true));
+        choose(&mut s, "directional_shadow_quality", "low");
+        assert_eq!(of(&s, &high), (t("menu.choice.low").to_owned(), false));
+    }
+
     /// Every PC has the same rows and values: a player with another card finds
     /// DLSS, Reflex and the rest where the guides say they are.
     #[test]
@@ -1208,6 +1256,9 @@ pub(super) mod tests {
             blurs: false,
             panel: false,
             first_person: false,
+            lag_beside: false,
+            denoises: false,
+            quality: 0,
         };
         for tab in 0..TABS.len() {
             let of = |here: &Here| of_tab(&s, here, tab).iter().map(|r| (r.id, r.values.len())).collect::<Vec<_>>();
@@ -1226,6 +1277,13 @@ pub(super) mod tests {
             assert!(!row(&s, &ALL, id).expect("a row").unavailable, "{id:?}");
         }
         assert!(!row(&s, &amd, Id::Opt("antilag2")).expect("a row").dim);
+        for (lag_beside, dim) in [(true, false), (false, true)] {
+            let generating = Here { generates: true, lag_beside, ..amd };
+            assert_eq!(row(&s, &generating, Id::Opt("antilag2")).expect("a row").dim, dim);
+        }
+        let other = Here { denoises: false, ..amd };
+        assert!(!row(&s, &amd, Id::Opt("ray_regeneration")).expect("a row").unavailable);
+        assert!(row(&s, &other, Id::Opt("ray_regeneration")).expect("a row").unavailable);
         let upscaler = row(&s, &amd, Id::Opt("upscaler")).expect("a row");
         assert_eq!(texts(&upscaler)[1..], ["DLSS", "FSR", "DittoSR"]);
         assert_eq!(upscaler.blocked, [false, true, false, false]);
@@ -1306,6 +1364,7 @@ pub(super) mod tests {
                 vec!["menu.choice.full", "menu.choice.1_level_down", "menu.choice.2_levels_down"],
                 vec!["menu.choice.rendered", "menu.choice.displayed"],
                 vec!["vectra.v.centered", "vectra.v.edges"],
+                vec!["vectra.v.quality_console", "vectra.v.quality_high", "vectra.v.quality_max"],
                 TABS.iter().map(|tab| tab.0).collect(),
             ])
             .collect();

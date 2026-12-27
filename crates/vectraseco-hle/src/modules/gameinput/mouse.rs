@@ -6,7 +6,7 @@
 //! - Scroll wheel (`WM_MOUSEWHEEL`) for weapon/radio cycling (`VSECO_WHEEL_SENS`, `VSECO_WHEEL_SCROLL_INVERT`)
 //! - Natural PC action-game keybinds + customizable `controls.ini` beside `larp`
 //! - Auto cursor capture on window click (when in `mnk` mode or no controller used),
-//!   auto release on focus loss, `F10` menu open, or `Alt+Tab`
+//!   auto release on focus loss, settings menu open, or `Alt+Tab`
 //! - In gamepad-only mode, hide the OS cursor only over the client area while
 //!   the game window is foreground; keep title-bar and resize cursors visible
 //! - While captured, the OS cursor is centre-locked (`ClipCursor` 1×1) so relative
@@ -1812,6 +1812,25 @@ fn default_vehicle_auto_center() -> AutoCenterMode {
         .unwrap_or(AutoCenterMode::On)
 }
 
+/// Whether a key set for the title's confirm (the A button) is down.
+pub(super) fn confirms(keys: &[KeyState]) -> bool {
+    !keys.is_empty() && any_confirms(&load_config().buttons, keys)
+}
+
+fn any_confirms(buttons: &[(u8, u32)], keys: &[KeyState]) -> bool {
+    buttons.iter().any(|&(vk, bit)| bit == A && key_held(keys, vk))
+}
+
+#[cfg(test)]
+#[test]
+fn space_confirms_as_the_controls_come() {
+    let buttons = build_bindings(&preset_entries(Profile::Classic)).buttons;
+    let key = |vk| KeyState { virtual_key: vk, ..Default::default() };
+    assert!(any_confirms(&buttons, &[key(b'W'), key(0x20)]));
+    assert!(any_confirms(&buttons, &[key(0x0D)]));
+    assert!(!any_confirms(&buttons, &[key(b'W')]));
+}
+
 /// The keys mouse & keyboard binds to each gamepad control (`controls.ini`,
 /// or the defaults), first choice first: what the key-cap prompts show
 /// (`vectraseco_game::prompts::use_bound_keys`). Right-stick directions include the
@@ -2765,20 +2784,20 @@ pub fn handle_window_message(
         wm::WM_SYSKEYDOWN => {
             // On Windows, F10 delivers WM_SYSKEYDOWN rather than WM_KEYDOWN.
             // Release capture when opening the menu and mark it to re-capture on close.
-            // (Where F10 only says that the menu is in the pause menu, the capture stays.)
-            if wparam == 0x79 /* VK_F10 */ && owns_capture(target) && !menu_open && !crate::settings::f10_tells() {
+            // (Where the menu is in the pause menu F10 does nothing, and the capture stays.)
+            if wparam == 0x79 /* VK_F10 */ && owns_capture(target) && !menu_open && crate::settings::f10_opens() {
                 set_capture(hwnd, false);
                 MENU_CAPTURE.store(MENU_CAP_F10_PENDING, Ordering::Relaxed);
             }
             false
         }
         wm::WM_KEYDOWN => {
-            // F10 releases mouse capture cleanly (and re-captures on close); F5 toggles force on-foot mode,
+            // F10 releases mouse capture cleanly where it opens the menu (and re-captures on close); F5 toggles force on-foot mode,
             // F6 toggles cursor capture, F8 cycles vehicle camera auto-center when hooked,
             // and '[' / ']' adjust look sensitivity live.
             let is_repeat = (lparam & (1 << 30)) != 0;
             if wparam == 0x79 /* VK_F10 */ {
-                if owns_capture(target) && !menu_open && !crate::settings::f10_tells() {
+                if owns_capture(target) && !menu_open && crate::settings::f10_opens() {
                     set_capture(hwnd, false);
                     MENU_CAPTURE.store(MENU_CAP_F10_PENDING, Ordering::Relaxed);
                 }

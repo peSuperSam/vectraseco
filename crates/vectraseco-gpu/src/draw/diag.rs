@@ -41,9 +41,9 @@ pub(super) mod resolved_check {
 
     /// A kept answer (`kept`: copy, address, bytes) against the one found
     /// now (`fresh`), for `asker`, kept by `cache` with the count of
-    /// changes at `stamp`: a memo's (`range` none: any change since empties
-    /// it), or a staged view's, the count up to which no change told met
-    /// its `range`.
+    /// changes at `stamp`: a memo's (`range` none: the count of copies' own
+    /// changes, any since empties it), or a staged view's, the count of all
+    /// up to which no change told met its `range`.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::draw) fn compare(
         asker: &str,
@@ -68,7 +68,7 @@ pub(super) mod resolved_check {
         // kept answer may be one a change on another thread replaced
         // meanwhile. None: a change of the answer was not told (the
         // premise of the kept answers).
-        let now = crate::descriptor::stage::seq();
+        let now = crate::descriptor::stage::copies();
         let told = match range {
             Some(range) => crate::descriptor::stage::met_since(stamp, range),
             None => now != stamp,

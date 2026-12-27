@@ -266,6 +266,30 @@ pub fn audio_mix_unlock(blake3_hex: &str, base: usize) {
     }
 }
 
+/// Has a shadow cascade take its shader from the global of now, not from the
+/// phase built before a frame reset freed it
+/// (`vectraseco_game::hooks::ShadowShader`). Call before the title runs.
+pub fn shadow_shader(blake3_hex: &str, base: usize) {
+    let Some(p) = vectraseco_game::hooks::hooks(blake3_hex).and_then(|h| h.shadow_shader.as_ref())
+    else {
+        tracing::debug!("hook: none for this build (shadow shader)");
+        return;
+    };
+    let Some(new) = p.patched() else {
+        tracing::warn!("hook: shadow shader not patched: the global is out of reach");
+        return;
+    };
+    // SAFETY: the table is for this exact image (its hash), mapped at
+    // `base`, and no title code runs yet; a load becomes one of the same
+    // register and length.
+    match unsafe { vectraseco_loader::patch(base + p.rva, &p.bytes, &new) } {
+        Ok(()) => tracing::debug!("hook: the shadow cascades take the shader of now"),
+        Err(e) => {
+            tracing::warn!("hook: shadow shader at title+{:#x} not patched: {e}", p.rva)
+        }
+    }
+}
+
 /// Detours the title's spatial audio endpoint initializer
 /// (`vectraseco_game::hooks::SpatialAudioInit`) to diagnose COM failures on the
 /// default endpoint and fall back to a working spatial render endpoint.
