@@ -33,6 +33,11 @@ Shaders are not compiled again after this update. The first start can still take
   - Textures that stream in no longer make every thread look up its buffers again.
   - Textures and buffers a draw is given but does not read are no longer looked up.
 
+### Tested
+
+- One session of 2 h 43 min of free play on an RX 9060 XT, with FSR frame generation 2x and Ray Regeneration on, ended without a crash. Shadows, reflections and phone photos looked normal.
+- Not tried before publishing: the installer, the update from 0.1.3, NVIDIA cards and Radeon RX 6000 and 7000.
+
 ### Launcher
 
 - After a session in which the graphics card stopped answering, the next five record where it stopped, so a report says what to fix.
