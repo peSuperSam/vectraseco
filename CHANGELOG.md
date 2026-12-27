@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.1.4 (not released)
+## 0.1.4 (2026-12-27)
+
+Shaders are not compiled again after this update. The first start can still take a little longer than usual.
 
 ### In the game
 
@@ -13,18 +15,18 @@
 - The Vectra row has its own icon, a car.
 - On the Vectra page the key set for confirm (Space as it comes) also starts the benchmark and the other rows that are pressed. Only Enter did.
 - Leaving the Vectra page no longer puts the graphics options back as they were when it was opened, until the next start. What you change there stays, and the game no longer asks whether to save it.
-- Fixed a crash that could follow a change of a graphics option, or leaving the Vectra page after one: the sun's shadows were still drawn with a shader the game had just let go. Not yet checked in the game.
+- Fixed a crash that could follow a change of a graphics option, or leaving the Vectra page after one: the sun's shadows were still drawn with a shader the game had just let go. After the fix, 17 changes of graphics options and 3 exits from the page gave no crash; the crash was rare, so this is not proof that it is gone.
 - The classic look of the menu is gone, and so is its transparency.
 - FSR frame generation runs AMD's newest version (4.0) on the RX 9060 line: much less ghosting beside what moves and at the edge of shadows. The RX 9070 line stays on 3.1, and 4.0 can be picked in the launcher.
 - Photos taken with the phone are no longer saved black. Those saved before stay black: the picture was never in the file.
 - Surfaces the game asks to be sharper from far away get that sharpness, which was left out before.
-- New option Visual quality, in ESC, Vectra, Advanced. Console, the default, changes nothing. High raises the shadows of the sun and of lamps one level and filters textures at 16x. Maximum also has long and softer shadows, finer water and sharper distant textures. Both cost FPS, and the texture filter changes at the next start. An option set by itself keeps its value. Not yet checked in the game.
-- AMD Anti-Lag 2 also works together with FSR frame generation on AMD cards. If the driver refuses, it turns off while frames are generated, as before. Not yet checked in the game.
+- New option Visual quality, in ESC, Vectra, Advanced. Console, the default, changes nothing. High raises the shadows of the sun and of lamps one level and filters textures at 16x. Maximum also has long and softer shadows, finer water and sharper distant textures. Both cost FPS, and the texture filter changes at the next start. An option set by itself keeps its value. High and Maximum were switched on in the game; their cost in FPS has not been measured.
+- AMD Anti-Lag 2 also works together with FSR frame generation on AMD cards. If the driver refuses, it turns off while frames are generated, as before. Tried on an RX 9060 XT; the difference in delay has not been measured.
 - Turning FSR frame generation on no longer freezes the game for 7 to 9 seconds the first time. The graphics driver prepares it in the background, and the game goes on without generated frames until it is ready.
-- After more than a second without a new picture, such as in the pause menu, the upscaler (DLSS, FSR, DittoSR) starts from a clean picture, so nothing of the old one trails over the new. Not yet checked in the game.
+- After more than a second without a new picture, such as in the pause menu, the upscaler (DLSS, FSR, DittoSR) starts from a clean picture, so nothing of the old one trails over the new. It happens in the game; whether the trail is gone has not been judged by eye.
 - The lights of distant windows at night wait until the card has picked which to draw, against blinking or missing windows. Not yet checked in the game.
-- New option Ray Regeneration, in ESC, Vectra, Advanced, off by default. AMD's denoiser cleans the noise of ray-traced reflections, for about 1 ms of the card's time a frame. Radeon RX 9000 cards only, and only with AMD's denoiser file in the `fsr` folder. Not yet checked in the game.
-- Less work for the processor, not yet measured in the game:
+- New option Ray Regeneration, in ESC, Vectra, Advanced, off by default. AMD's denoiser cleans the noise of ray-traced reflections, for about 1 ms of the card's time a frame. Radeon RX 9000 cards only, and only with AMD's denoiser file in the `fsr` folder. The installer brings that file; the launcher's update does not, so run the installer over your install to get it. It runs in the game without errors; a visible gain was not clear in still pictures of a wet night.
+- Less work for the processor. What each change gains in the game has not been measured:
   - On AMD cards under Windows whose memory the processor can write (Resizable BAR), the game's fast-changing data goes straight there, without a copy in between. Other cards work as before.
   - Files the game unpacks again and again are kept unpacked in the cache folder, up to 4 GB, from the third time on. It never uses the drive's last 10 GB, and if the folder cannot be used the game goes on as before.
   - Sound is turned into its final form eight samples at a time, with the same result.
