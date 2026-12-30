@@ -38,7 +38,7 @@
 //!
 //! `VSECO_BENCH_RUNS=n` starts n runs by themselves, one after the other, as
 //! soon as the world is there (for measuring a build with no hand on the
-//! keys); the menu does not open with their results.
+//! keys); no notice shows their results.
 //!
 //! Which natives do the job, and with which arguments, is Kerosene's
 //! (teleport.cpp, weather.cpp, world.cpp, freecam.cpp: MIT, ACDevkit/Kerosene);
@@ -161,6 +161,28 @@ static BENCH: Mutex<Option<Bench>> = Mutex::new(None);
 static SETTINGS_FOR: Mutex<Option<(PathBuf, String)>> = Mutex::new(None);
 /// The last result or what last happened, for the menu.
 static LAST: Mutex<Option<String>> = Mutex::new(None);
+/// When the notice of how a run or a recording ended goes away ([`presented`]).
+static NOTICE_ENDS: Mutex<Option<Instant>> = Mutex::new(None);
+/// How long it stands.
+const NOTICE_FOR: Duration = Duration::from_secs(15);
+/// Esc stopped a run and is still down: the title, which would open its pause
+/// menu with it, does not see it until it is let go.
+static STOP_HELD: AtomicBool = AtomicBool::new(false);
+
+/// How a run or a recording ended: for the menu, and the two texts of the
+/// notice at the top.
+struct Ended {
+    note: String,
+    title: String,
+    detail: String,
+}
+
+impl From<String> for Ended {
+    fn from(note: String) -> Self {
+        let title = vectraseco_core::i18n::text("vectra.tab.benchmark").to_owned();
+        Ended { title, detail: note.clone(), note }
+    }
+}
 /// A run or a recording has ended: the tick puts everything back (weather, clock, the
 /// title's own camera, the player).
 static RESTORE: AtomicBool = AtomicBool::new(false);
@@ -507,11 +529,11 @@ pub fn start_run(only: Option<usize>) -> Result<(), String> {
 /// input).
 pub(super) fn watch(keys: &[KeyState]) -> bool {
     let mode = MODE.load(Relaxed);
-    if mode == IDLE {
-        return false;
-    }
     let key = |vk: u8| keys.iter().any(|k| k.virtual_key == vk);
-    let note = {
+    if mode == IDLE {
+        return still_held(&STOP_HELD, key(VK_ESCAPE));
+    }
+    let ended = {
         let mut bench = held(&BENCH);
         let Some(b) = bench.as_mut() else {
             MODE.store(IDLE, Relaxed);
@@ -521,13 +543,13 @@ pub(super) fn watch(keys: &[KeyState]) -> bool {
         if leaving() == Leave::Failed {
             b.failed = Some(vectraseco_core::i18n::text("bench.note.still_paused").to_owned());
         }
-        let note = if let Some(why) = b.failed.take() {
-            Some(why)
+        let ended = if let Some(why) = b.failed.take() {
+            Some(Ended::from(why))
         } else if mode == RECORDING {
-            (key(VK_STOP) || elapsed >= LONGEST).then(|| recorded(b, b.clock, elapsed))
+            (key(VK_STOP) || elapsed >= LONGEST).then(|| recorded(b, b.clock, elapsed).into())
         } else if key(VK_STOP) || key(VK_ESCAPE) {
             tracing::info!(seconds = elapsed.as_secs_f32(), "benchmark: stopped");
-            Some(vectraseco_core::i18n::text("bench.note.stopped").to_owned())
+            Some(vectraseco_core::i18n::text("bench.note.stopped").to_owned().into())
         } else if mode == RUNNING && b.clock >= b.length {
             match b.rest.pop() {
                 Some((route, shots, length)) => {
@@ -550,7 +572,8 @@ pub(super) fn watch(keys: &[KeyState]) -> bool {
         } else {
             None
         };
-        if note.is_some() {
+        if ended.is_some() {
+            STOP_HELD.store(mode != RECORDING && key(VK_ESCAPE), Relaxed);
             *bench = None;
             MODE.store(IDLE, Relaxed);
             NUDGE.store(false, Relaxed);
@@ -567,9 +590,11 @@ pub(super) fn watch(keys: &[KeyState]) -> bool {
                     (vectraseco_core::i18n::format("bench.box.running", &[&(left.as_secs() + 1)]), "bench.box.running.detail")
                 }
             };
+            // (One of an ending just before does not take this one away.)
+            *held(&NOTICE_ENDS) = None;
             vectraseco_gpu::overlay::show_notice(&title, vectraseco_core::i18n::text(detail));
         }
-        note
+        ended
     };
     if let Some((path, head)) = held(&SETTINGS_FOR).take() {
         let written = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, tested(&head)));
@@ -577,15 +602,21 @@ pub(super) fn watch(keys: &[KeyState]) -> bool {
             tracing::warn!(file = %path.display(), %e, "benchmark: the run's settings could not be written");
         }
     }
-    if let Some(note) = note {
-        *held(&LAST) = Some(note.clone());
-        // Not under our lock: the menu has its own. (Not for runs that start by
-        // themselves: the menu would stand in the next one's picture.)
+    if let Some(ended) = ended {
+        *held(&LAST) = Some(ended.note);
+        // (Not for runs that start by themselves: the notice would stand in the
+        // next one's picture.)
         if runs_asked() == 0 {
-            crate::settings::show_benchmark(note);
+            vectraseco_gpu::overlay::show_notice(&ended.title, &ended.detail);
+            *held(&NOTICE_ENDS) = Some(Instant::now() + NOTICE_FOR);
         }
     }
-    running()
+    running() || STOP_HELD.load(Relaxed)
+}
+
+/// Whether the key `stop` stands for is down since it stopped a run; `down` is whether it is now.
+fn still_held(stop: &AtomicBool, down: bool) -> bool {
+    stop.fetch_and(down, Relaxed) && down
 }
 
 /// The pad the title is given in a slot: the host's while a route is recorded (it is
@@ -601,8 +632,12 @@ pub(super) fn pad(first: bool, pad: PadState) -> PadState {
     PadState { left_y: if first && NUDGE.load(Relaxed) { 1.0 } else { 0.0 }, ..PadState::default() }
 }
 
-/// After each present of the title's: the time since the one before, while a ride is shown.
+/// After each present of the title's: the time since the one before, while a ride is shown;
+/// and the end of the notice of how it ended.
 pub(super) fn presented() {
+    if held(&NOTICE_ENDS).take_if(|at| Instant::now() >= *at).is_some() {
+        vectraseco_gpu::overlay::hide_notice();
+    }
     if MODE.load(Relaxed) != RUNNING {
         return;
     }
@@ -1160,10 +1195,10 @@ fn curve(frames: &[f32]) -> String {
 }
 
 /// The run has shown its routes: its result is written. What to say.
-fn finished(b: &Bench) -> String {
+fn finished(b: &Bench) -> Ended {
     let Some(r) = result(&b.frames) else {
         tracing::info!(frames = b.frames.len(), "benchmark: the run presented too few frames to say anything");
-        return vectraseco_core::i18n::text("bench.note.no_frames").to_owned();
+        return vectraseco_core::i18n::text("bench.note.no_frames").to_owned().into();
     };
     let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let when = stamp(unix);
@@ -1229,7 +1264,7 @@ fn finished(b: &Bench) -> String {
     if let Err(e) = written {
         tracing::warn!(folder = %folder.display(), %e, "benchmark: the result could not be written");
     }
-    vectraseco_core::i18n::format(
+    let note = vectraseco_core::i18n::format(
         "bench.note.done",
         &[
             &format!("{:.1}", r.average),
@@ -1239,7 +1274,13 @@ fn finished(b: &Bench) -> String {
             &format!("{:.0}", r.seconds),
             &csv.display(),
         ],
-    )
+    );
+    let one = |fps: f32| format!("{fps:.1}");
+    Ended {
+        note,
+        title: vectraseco_core::i18n::format("bench.box.done", &[&one(r.average)]),
+        detail: vectraseco_core::i18n::format("bench.box.done.detail", &[&one(r.low_1), &one(r.low_01)]),
+    }
 }
 
 #[cfg(test)]
@@ -1252,6 +1293,14 @@ mod curve_tests {
         let vars = [("PATH", "x"), ("VSECO_PERF_OVERLAY", "1"), ("VSECO_CACHE_DIR", "D:\\cache"), ("VSECO_DEFER_LISTS", "1")];
         let text = super::switches(vars.iter().map(|(n, v)| ((*n).to_owned(), (*v).to_owned())));
         assert_eq!(text, "VSECO_DEFER_LISTS = 1\r\nVSECO_PERF_OVERLAY = 1\r\n");
+    }
+
+    /// Else the Esc that stops a run opens the title's pause menu.
+    #[test]
+    fn the_key_that_stopped_a_run_is_kept_from_the_title_until_let_go() {
+        let stop = super::AtomicBool::new(true);
+        let steps = [true, true, false, true].map(|down| super::still_held(&stop, down));
+        assert_eq!(steps, [true, true, false, false]);
     }
 
     #[test]

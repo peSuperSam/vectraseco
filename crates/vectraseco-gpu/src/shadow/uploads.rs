@@ -284,12 +284,13 @@ pub(crate) enum Upload {
 
 /// An upload of title memory to a copy in the card's memory, waiting for
 /// the next submission ([`owned_sends`]): the caller copies `len` bytes
-/// from `offset` in `upload` to the start of `copy` ahead of the
-/// submission's lists.
+/// from `offset` in `upload` to `at` in `copy` ahead of the submission's
+/// lists.
 pub(crate) struct OwnedSend {
     pub(crate) copy: Arc<Shadow>,
     pub(crate) upload: ID3D12Resource,
     pub(crate) offset: u64,
+    pub(crate) at: u64,
     pub(crate) len: u64,
     /// The upload arena it was cut from (`crate::staging::Piece`); none for
     /// a buffer of its own, which the caller retires once it is on the queue.
@@ -379,6 +380,56 @@ pub(super) fn first_sends(
     Ok((sends, piece))
 }
 
+/// The least bytes of a buffer object whose later uploads take only what
+/// changed: under it an asking of the kernel costs about what the copy does.
+/// (Counted in the game: 24 MB a frame went up in 69 uploads, 7% of it
+/// changed; 84% of it was in the 13 uploads of buffers over this.)
+const PART_LEAST: u64 = 512 << 10;
+
+/// What the kernel said of a buffer's writes, asked before its upload: the
+/// asking, and the pages written with the asking that last found each.
+pub(super) type Asked = (u64, Vec<(usize, u64)>);
+
+/// The kernel's answer for the upload of `shadow`'s bytes at a write lock's
+/// close; `None` where they go up whole whatever changed. Only a buffer
+/// object's do not: nothing but its uploads writes its copy
+/// (`crate::bufobj`), so what did not change is there already. Shaders write
+/// a taken buffer's copy, and its upload puts the title's bytes back.
+fn asked_for(shadow: &Shadow, why: Upload) -> Option<Asked> {
+    let object = shadow.uploaded.as_ref()?;
+    if !matches!(why, Upload::Written) || shadow.len < PART_LEAST || !object.in_class() {
+        return None;
+    }
+    crate::watch::writes_fresh(shadow.start as usize, (shadow.start + shadow.len) as usize)
+}
+
+/// The part `[from, to)` of the `len` bytes at `start` that goes up, by
+/// `asked`: from the first page written since the asking `went` to the last
+/// (none written: an empty part). All of it with no answer, or where no
+/// upload was asked about before (`went` is 0).
+///
+/// An upload asks before it reads, and notes its asking with the upload
+/// queued, in one section of [`OWNED_SENDS`]. A write the asking did not see
+/// is in a later one; one that another asker found first is in the journal
+/// under that asking's number, which is higher than any upload's before it.
+/// Two closes that ask in one order and queue in the other send nothing
+/// less: the first to queue with the higher number read what both found.
+pub(super) fn part_to_send(asked: Option<&Asked>, went: u64, start: u64, len: u64) -> (u64, u64) {
+    let Some((_, pages)) = asked.filter(|_| went != 0) else {
+        return (0, len);
+    };
+    const PAGE: u64 = crate::watch::PAGE as u64;
+    let mut new = pages.iter().filter(|p| p.1 > went).map(|p| p.0 as u64);
+    let Some(first) = new.next() else {
+        return (0, 0);
+    };
+    let last = new.next_back().unwrap_or(first);
+    (
+        (first * PAGE).saturating_sub(start).min(len),
+        ((last + 1) * PAGE).saturating_sub(start).min(len),
+    )
+}
+
 /// The bytes of title memory under the copy `shadow` (a taken buffer's, a
 /// buffer object's), now, into upload memory that goes to the copy on the
 /// card ahead of the next submission's lists ([`owned_sends`];
@@ -386,13 +437,27 @@ pub(super) fn first_sends(
 /// queued in one section of [`OWNED_SENDS`]: a later upload holds later
 /// bytes, whichever threads make them. Upload memory is made with the lock
 /// let go (`crate::staging`): the submitting thread waits for this lock.
+///
+/// A big buffer object's go up only from the first page the title wrote
+/// since the last upload to the last ([`part_to_send`]).
 fn owned_upload(shadow: &Arc<Shadow>, why: Upload) {
+    let asked = asked_for(shadow, why);
     let mut made: Option<crate::staging::Made> = None;
     loop {
         let mut sends = OWNED_SENDS.lock().unwrap_or_else(|e| e.into_inner());
-        match sends.staging.cut_from(shadow.len, &mut made) {
+        let went = shadow.went.load(Ordering::Relaxed);
+        let part = part_to_send(asked.as_ref(), went, shadow.start, shadow.len);
+        if part.0 == part.1 && shadow.len != 0 {
+            nothing_new(sends, shadow, asked.as_ref().map_or(0, |a| a.0));
+            drop(made);
+            return;
+        }
+        match sends.staging.cut_from(part.1 - part.0, &mut made) {
             Ok(piece) => {
-                owned_upload_held(sends, piece, shadow, why);
+                if let Some((now, _)) = &asked {
+                    shadow.went.store(went.max(*now), Ordering::Relaxed);
+                }
+                owned_upload_held(sends, piece, shadow, why, part);
                 // (Made for another length: dropped unlocked.)
                 drop(made);
                 return;
@@ -426,17 +491,44 @@ pub(super) fn no_upload(shadow: &Shadow) {
     }
 }
 
+/// A write lock on the big buffer object under `shadow` closed with no page
+/// of it written since its last upload, by the asking `now`: nothing goes up.
+fn nothing_new(sends: std::sync::MutexGuard<'static, Sends>, shadow: &Arc<Shadow>, now: u64) {
+    shadow.went.fetch_max(now, Ordering::Relaxed);
+    let Some(object) = &shadow.uploaded else {
+        return;
+    };
+    #[cfg(not(feature = "diagnostics"))]
+    crate::bufobj::sent(object, crate::bufobj::Sent::Close, &[]);
+    #[cfg(feature = "diagnostics")]
+    {
+        let mut beside = vec![0u8; shadow.len as usize];
+        if !crate::host::read_title(shadow.start as *const u8, &mut beside) {
+            beside.fill(0);
+        }
+        crate::bufobj::sent(object, crate::bufobj::Sent::Close, &beside);
+        let went = shadow.went.load(Ordering::Relaxed);
+        crate::sendstat::holds(shadow.id, shadow.start as usize, &beside, (0, 0), went);
+        drop(sends);
+        crate::sendstat::sent(shadow.start as usize, &beside, 0);
+    }
+    #[cfg(not(feature = "diagnostics"))]
+    drop(sends);
+}
+
 /// [`owned_upload`] with [`OWNED_SENDS`] held already (`sends`) and the
-/// piece of upload memory cut in that same section (`piece`, of
-/// `shadow.len` bytes at least; for its first upload, of
-/// [`Shadow::first_upload`]).
+/// piece of upload memory cut in that same section (`piece`, of the bytes
+/// of `part` at least; for its first upload, of [`Shadow::first_upload`]).
+/// `part` is what of the buffer goes up, from and to; all of it but for a
+/// buffer object's.
 pub(super) fn owned_upload_held(
     mut sends: std::sync::MutexGuard<'static, Sends>,
     piece: crate::staging::Piece,
     shadow: &Arc<Shadow>,
     why: Upload,
+    part: (u64, u64),
 ) {
-    let len = shadow.len;
+    let len = part.1 - part.0;
     let crate::staging::Piece {
         buffer: upload,
         offset,
@@ -452,6 +544,9 @@ pub(super) fn owned_upload_held(
     unsafe { std::ptr::write_bytes(data.add(len as usize), 0, (sent - len) as usize) };
     // SAFETY: the upload memory's mapping, `len` bytes at least.
     let into = unsafe { std::slice::from_raw_parts_mut(data, len as usize) };
+    // What went up, for the count of what of it was new (`crate::sendstat`).
+    #[cfg(feature = "diagnostics")]
+    let mut went: Option<Vec<u8>> = None;
     match &shadow.uploaded {
         Some(object) => {
             let why = match why {
@@ -462,16 +557,24 @@ pub(super) fn owned_upload_held(
             // not from the upload memory (write-combined).
             #[cfg(feature = "diagnostics")]
             {
-                let mut beside = vec![0u8; len as usize];
+                let mut beside = vec![0u8; shadow.len as usize];
                 if !crate::host::read_title(shadow.start as *const u8, &mut beside) {
                     beside.fill(0);
                 }
-                into.copy_from_slice(&beside);
+                into.copy_from_slice(&beside[part.0 as usize..part.1 as usize]);
                 crate::bufobj::sent(object, why, &beside);
+                crate::sendstat::holds(
+                    shadow.id,
+                    shadow.start as usize,
+                    &beside,
+                    (part.0 as usize, part.1 as usize),
+                    shadow.went.load(Ordering::Relaxed),
+                );
+                went = Some(beside);
             }
             #[cfg(not(feature = "diagnostics"))]
             {
-                if !crate::host::read_title(shadow.start as *const u8, into) {
+                if !crate::host::read_title((shadow.start + part.0) as *const u8, into) {
                     into.fill(0);
                 }
                 crate::bufobj::sent(object, why, into);
@@ -487,9 +590,21 @@ pub(super) fn owned_upload_held(
                 }
                 into.copy_from_slice(&beside);
                 crate::copyback::readbacks::sent_up(rb, &beside);
-            } else if !crate::host::read_title(shadow.start as *const u8, into) {
+            } else {
+                #[cfg(feature = "diagnostics")]
+                {
+                    let mut beside = vec![0u8; len as usize];
+                    if !crate::host::read_title(shadow.start as *const u8, &mut beside) {
+                        beside.fill(0);
+                    }
+                    into.copy_from_slice(&beside);
+                    went = Some(beside);
+                }
                 // A page not readable reads as zeros.
-                into.fill(0);
+                #[cfg(not(feature = "diagnostics"))]
+                if !crate::host::read_title(shadow.start as *const u8, into) {
+                    into.fill(0);
+                }
             }
             if !matches!(why, Upload::Readback) {
                 let i = why as usize * 2;
@@ -502,10 +617,19 @@ pub(super) fn owned_upload_held(
         copy: shadow.clone(),
         upload,
         offset,
+        at: part.0,
         len: sent,
         arena,
     });
     OWNED_WAITING.store(true, Ordering::Release);
+    // With the uploads' lock let go: the submitting thread waits for it.
+    #[cfg(feature = "diagnostics")]
+    {
+        drop(sends);
+        if let Some(went) = went {
+            crate::sendstat::sent(shadow.start as usize, &went, len);
+        }
+    }
 }
 
 /// Whether uploads of taken buffers or buffer objects wait for a

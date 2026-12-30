@@ -20,6 +20,12 @@ pub(super) type SmallList = (
 pub(super) static SMALL_LISTS: Mutex<Vec<SmallList>> = Mutex::new(Vec::new());
 pub(super) static SMALL_COMPUTE_LISTS: Mutex<Vec<SmallList>> = Mutex::new(Vec::new());
 
+/// Lists of [`SMALL_LISTS`] whose submission has finished, opened again ahead
+/// of their next use ([`Host::small_ahead`]): opening one took the thread that
+/// sends a frame 0.15 to 0.30 ms a frame, with the card waiting for it.
+static SMALL_READY: Mutex<Vec<Small>> = Mutex::new(Vec::new());
+const SMALL_READY_MOST: usize = 4;
+
 /// The copy queue's lists ([`Host::copy_send`]), each with the submission
 /// it went ahead of and the lease of the allocator it was recorded from:
 /// given back, and the list used again, once that submission has finished
@@ -519,6 +525,12 @@ impl Host {
     pub(super) fn small_list_for(&self, compute: bool) -> Option<Small> {
         let kind = crate::queues::allocator_kind(compute);
         let is_compute = kind == crate::allocators::COMPUTE;
+        if !is_compute {
+            let ready = SMALL_READY.lock().unwrap_or_else(|e| e.into_inner()).pop();
+            if ready.is_some() {
+                return ready;
+            }
+        }
         let finished = FINISHED.load(Ordering::Acquire);
         let kept = {
             let pool_lock = if is_compute {
@@ -544,6 +556,48 @@ impl Host {
             Err(e) => {
                 tracing::warn!(error = %e, "submissions: a list sent ahead of one did not open");
                 None
+            }
+        }
+    }
+
+    /// Opens small lists of the graphics queue ahead of their use, up to
+    /// [`SMALL_READY_MOST`], from those whose submission has finished: by the
+    /// thread that resets landed lists, which nobody waits for. None is made
+    /// here, so there are as many as the sends made.
+    pub(super) fn small_ahead(&self) {
+        let ready = || SMALL_READY.lock().unwrap_or_else(|e| e.into_inner());
+        let room = SMALL_READY_MOST.saturating_sub(ready().len());
+        if room == 0 {
+            return;
+        }
+        let finished = FINISHED.load(Ordering::Acquire);
+        let mut leases = Vec::new();
+        let mut lists = Vec::new();
+        {
+            let mut pool = SMALL_LISTS.lock().unwrap_or_else(|e| e.into_inner());
+            leases.extend(
+                pool.iter_mut()
+                    .filter(|(n, ..)| *n <= finished)
+                    .filter_map(|(_, lease, ..)| lease.take()),
+            );
+            while lists.len() < room
+                && let Some(i) = pool.iter().position(|(n, ..)| *n <= finished)
+            {
+                lists.push(pool.swap_remove(i));
+            }
+        }
+        // (Their allocators are reset here, with the pool let go.)
+        drop(leases);
+        for (_, _, list, held) in lists {
+            drop(held);
+            match crate::submitzones::host(|| {
+                crate::allocators::open_ahead(crate::allocators::DIRECT, &list)
+            }) {
+                Ok(lease) => ready().push((lease, list)),
+                Err(e) => {
+                    tracing::warn!(error = %e, "submissions: a list to be sent ahead of one did not open");
+                    return;
+                }
             }
         }
     }
@@ -655,7 +709,7 @@ impl Host {
                     to: &send.copy.buffer,
                     from: &send.upload,
                     offset: send.offset,
-                    at: 0,
+                    at: send.at,
                     len: send.len,
                 });
             }
@@ -732,7 +786,7 @@ impl Host {
                     to: send.copy.buffer.clone(),
                     from: send.upload.clone(),
                     offset: send.offset,
-                    at: 0,
+                    at: send.at,
                     len: send.len,
                 })
                 .collect();
@@ -782,7 +836,7 @@ impl Host {
                 for send in &owned {
                     list.CopyBufferRegion(
                         &send.copy.buffer,
-                        0,
+                        send.at,
                         &send.upload,
                         send.offset,
                         send.len,
@@ -1669,14 +1723,32 @@ impl Host {
     /// way, ends here, with the card's if the other queue was idle too
     /// ([`CARD_CLOCK_US`]).
     pub(super) fn card_sent(&self, queue: usize) {
+        self.clock_sent(queue, None);
+    }
+
+    /// [`Host::card_sent`] where the host's own fence for the queue is
+    /// signalled with `value` behind the lists: the clock goes by that, and
+    /// no second signal is sent.
+    pub(super) fn card_sent_behind(&self, queue: usize, value: u64) {
+        self.clock_sent(queue, Some(value));
+    }
+
+    fn clock_sent(&self, queue: usize, signalled: Option<u64>) {
         let Some(clock) = self.card_clock() else {
             return;
         };
         let _host = crate::submitzones::within(crate::submitzones::Kind::Host);
         let mut state = clock.state.lock().unwrap_or_else(|e| e.into_inner());
         state.sent[queue] += 1;
-        // SAFETY: our queue and the clock's fence.
-        let _ = unsafe { self.queues[queue].Signal(&clock.fences[queue], state.sent[queue]) };
+        state.mark[queue] = match signalled {
+            Some(value) => ClockMark { host: true, value },
+            None => {
+                let value = state.sent[queue];
+                // SAFETY: our queue and the clock's fence.
+                let _ = unsafe { self.queues[queue].Signal(&clock.fences[queue], value) };
+                ClockMark { host: false, value }
+            }
+        };
         if state.idle[queue].take().is_some() {
             if let Some((since, worked_then)) = state.none.take() {
                 CARD_CLOCK_US[0].fetch_add(since.elapsed().as_micros() as u64, Ordering::Relaxed);

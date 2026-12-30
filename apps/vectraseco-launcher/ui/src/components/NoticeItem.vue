@@ -13,9 +13,9 @@ const { playing, installing, newRelease, section, reporting, choose, install, op
 
 const GOOD = [
   "cache_cleared", "zip_logs_done", "saves_backed_up", "restored", "prewarm_done", "dlss_installed", "update_restart",
-  "legacy_images_cleaned",
+  "legacy_images_cleaned", "nv_profile_applied",
 ];
-const PLAIN = ["folder_opened", "log_opened", "cache_clearing", "prewarm_started", "prepare_canceled", "nv_profile_sent"];
+const PLAIN = ["folder_opened", "log_opened", "cache_clearing", "prewarm_started", "prepare_canceled"];
 
 const look = computed((): { icon: IconName; tone: string } => {
   const { code } = props.notice;

@@ -97,6 +97,49 @@ fn longer(block: &[u8], at: &mut usize, len: &mut usize) -> Option<()> {
     }
 }
 
+/// Unpacks from `at` and `to` on for as long as each sequence is a short one
+/// far from both ends, which most are: up to 14 literals and a match of up to
+/// 18 bytes from 16 back or more. One look at the room left then does for the
+/// whole sequence. Gives where it stopped, always between two sequences:
+/// whatever it does not take, damaged ones too, is [`unpack`]'s.
+#[inline]
+fn short_ones(block: &[u8], mut at: usize, out: &mut [u8], mut to: usize) -> (usize, usize) {
+    /// The token, the literals' step, and the place of the match after 14.
+    const TAKEN: usize = 17;
+    /// 14 literals and two steps of 16.
+    const GIVEN: usize = 46;
+    while block.len() - at >= TAKEN && out.len() - to >= GIVEN {
+        // SAFETY: `TAKEN` bytes of `block` from `at`: the token, 16 bytes
+        // after it, and with at most 14 literals the two bytes after those.
+        // `GIVEN` bytes of `out` from `to`: 16 for the literals, and 32 from
+        // at most 14 further on. The match's source begins `back` bytes
+        // before its place, asked to lie in `out`, and with `back >= 16` no
+        // step of 16 overlaps its source. The two slices are apart.
+        unsafe {
+            let from = block.as_ptr().add(at);
+            let token = usize::from(*from);
+            let (literals, more) = (token >> 4, token & 15);
+            if literals == 15 || more == 15 {
+                break;
+            }
+            let back = usize::from(u16::from_le_bytes([*from.add(1 + literals), *from.add(2 + literals)]));
+            if back < 16 || back > to + literals {
+                break;
+            }
+            let into = out.as_mut_ptr().add(to);
+            std::ptr::copy_nonoverlapping(from.add(1), into, 16);
+            let into = into.add(literals);
+            std::ptr::copy_nonoverlapping(into.sub(back).cast_const(), into, 16);
+            if more + LEAST > 16 {
+                std::ptr::copy_nonoverlapping(into.sub(back).add(16).cast_const(), into.add(16), 16);
+            }
+            at += 3 + literals;
+            to += literals + more + LEAST;
+        }
+    }
+    (at, to)
+}
+
 /// Unpacks `block` into the whole of `out`. `None` where it is no block of
 /// exactly that many bytes (part of `out` may then be written).
 pub(super) fn unpack(block: &[u8], out: &mut [u8]) -> Option<()> {
@@ -105,6 +148,7 @@ pub(super) fn unpack(block: &[u8], out: &mut [u8]) -> Option<()> {
     const STEP: usize = 16;
     let (mut at, mut to) = (0usize, 0usize);
     loop {
+        (at, to) = short_ones(block, at, out, to);
         let token = *block.get(at)?;
         at += 1;
         let mut literals = usize::from(token >> 4);

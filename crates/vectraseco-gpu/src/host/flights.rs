@@ -2249,6 +2249,9 @@ pub(super) fn lander() {
             crate::list::recycle(lists, &order);
             LAND_STATS[1].fetch_max(at.elapsed().as_micros() as u64, Ordering::Relaxed);
         }
+        if let Some(host) = host() {
+            host.small_ahead();
+        }
     }
 }
 

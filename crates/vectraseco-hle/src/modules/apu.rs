@@ -151,6 +151,36 @@ struct State {
     dequeued: u32,
     /// Reusable Opus decode scratch buffer shared across commands on this connection.
     pcm_scratch: Vec<f32>,
+    /// Decoders of streams no longer active, for the next ones.
+    spare: Spare,
+}
+
+/// Opus decoders to use again, those of one channel and those of two: the
+/// title activates a stream for each sound, and a decoder made anew asks for
+/// some 100 to 200 KB of zeroed memory on its audio thread.
+#[derive(Default)]
+struct Spare([Vec<OpusDecoder>; 2]);
+
+/// The most decoders kept of each kind.
+const SPARE_MOST: usize = 16;
+
+impl Spare {
+    /// A decoder of `channels` (1 or 2) as a new one is.
+    fn take(&mut self, channels: usize) -> Option<OpusDecoder> {
+        if let Some(mut d) = self.0[channels - 1].pop()
+            && d.reset_state().is_ok()
+        {
+            return Some(d);
+        }
+        OpusDecoder::new(48_000, channels).ok()
+    }
+
+    fn give(&mut self, decoder: OpusDecoder) {
+        let kept = &mut self.0[decoder.channels() - 1];
+        if kept.len() < SPARE_MOST {
+            kept.push(decoder);
+        }
+    }
 }
 
 fn lock(c: &Connection) -> std::sync::MutexGuard<'_, State> {
@@ -225,6 +255,7 @@ pub extern "system" fn XApuConnect(
             commands: 0,
             dequeued: 0,
             pcm_scratch: Vec::new(),
+            spare: Spare::default(),
         }),
     });
     // SAFETY: checked non-null.
@@ -295,7 +326,7 @@ pub extern "system" fn XApuEnqueueCommand(
             result.error = if slot.is_some() {
                 ALREADY_ACTIVE
             } else {
-                match Stream::new(connection.process, channels, start_pitch) {
+                match Stream::new(connection.process, channels, start_pitch, &mut state_ref.spare) {
                     Some(s) => {
                         *slot = Some(s);
                         S_OK
@@ -308,7 +339,9 @@ pub extern "system" fn XApuEnqueueCommand(
             };
         }
         DEACTIVATE => {
-            *slot = None;
+            if let Some(Stream { decoder: Some(d), .. }) = slot.take() {
+                state_ref.spare.give(d);
+            }
             #[cfg(feature = "diagnostics")]
             opus_log(handle, stream, None);
         }
@@ -391,14 +424,14 @@ struct Stream {
 }
 
 impl Stream {
-    fn new(process: u32, channels: u32, start_pitch: f32) -> Option<Stream> {
+    fn new(process: u32, channels: u32, start_pitch: f32, spare: &mut Spare) -> Option<Stream> {
         if !(1..=2).contains(&channels) {
             return None;
         }
         let channels = channels as usize;
         let decoder = match process {
             CONVERT_PCM => None,
-            _ => Some(OpusDecoder::new(48_000, channels).ok()?),
+            _ => Some(spare.take(channels)?),
         };
         let converter = (process != DECODE_OPUS).then(|| Converter::new(channels, start_pitch));
         Some(Stream { decoder, converter })
@@ -1291,6 +1324,110 @@ mod tests {
         assert_eq!(conv.input_head, 0);
         assert_eq!(conv.input_frames(), 0);
         assert!(conv.output.is_empty());
+    }
+
+    /// `count` packets of a tone and noise, with `application`'s coding.
+    fn packets(channels: usize, application: Application, count: usize) -> Vec<Vec<u8>> {
+        let mut encoder = OpusEncoder::new(48_000, channels, application).unwrap();
+        let mut seed = 1u32;
+        (0..count)
+            .map(|p| {
+                let pcm: Vec<f32> = (0..960 * channels)
+                    .map(|i| {
+                        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                        let noise = (seed >> 16) as f32 / 65_536.0 - 0.5;
+                        ((p * 960 + i / channels) as f32 * 0.05).sin() * 0.4 + noise * 0.1
+                    })
+                    .collect();
+                let mut packet = [0u8; 1500];
+                let n = encoder.encode(&pcm, 960, &mut packet).unwrap();
+                packet[..n].to_vec()
+            })
+            .collect()
+    }
+
+    /// A stream activated with a decoder another stream used decodes, bit by
+    /// bit, what one with a new decoder does.
+    #[test]
+    fn a_decoder_used_again_decodes_as_a_new_one() {
+        let bits = |d: &mut OpusDecoder, packets: &[Vec<u8>]| -> Vec<u32> {
+            let mut pcm = Vec::new();
+            let mut all = Vec::new();
+            for p in packets {
+                let kept = decode_into_scratch(d, p, &mut pcm, 0, MAX_FRAMES).unwrap();
+                all.extend(kept.iter().map(|s| s.to_bits()));
+            }
+            all
+        };
+        for channels in [1, 2] {
+            for before in [Application::Audio, Application::Voip] {
+                for after in [Application::Audio, Application::Voip] {
+                    let mut spare = Spare::default();
+                    let mut used = spare.take(channels).unwrap();
+                    bits(&mut used, &packets(channels, before, 7));
+                    // (A lost packet and a bad one too.)
+                    let mut lost = vec![0.0; MAX_FRAMES * channels];
+                    let _ = used.decode(&[], 960, &mut lost);
+                    let _ = used.decode(&[0xff; 3], MAX_FRAMES, &mut lost);
+                    spare.give(used);
+                    let mut again = spare.take(channels).unwrap();
+                    assert!(spare.0[channels - 1].is_empty());
+                    let mut new = OpusDecoder::new(48_000, channels).unwrap();
+                    let next = packets(channels, after, 7);
+                    assert_eq!(bits(&mut again, &next), bits(&mut new, &next));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_stream_ended_leaves_its_decoder_to_the_next() {
+        let (handle, _) = connect(DECODE_OPUS, 0, 0);
+        // SAFETY: made above.
+        let spare = |c: usize| lock(unsafe { &*handle }).spare.0[c - 1].len();
+        assert_eq!({ run(handle, &activate(0, 2, 1.0).id).error }, S_OK);
+        assert_eq!((spare(1), spare(2)), (0, 0));
+        assert_eq!({ run(handle, &id(DEACTIVATE, 0)).error }, S_OK);
+        assert_eq!((spare(1), spare(2)), (0, 1));
+        assert_eq!({ run(handle, &activate(1, 1, 1.0).id).error }, S_OK);
+        assert_eq!((spare(1), spare(2)), (0, 1));
+        assert_eq!({ run(handle, &activate(0, 2, 1.0).id).error }, S_OK);
+        assert_eq!((spare(1), spare(2)), (0, 0));
+        XApuDisconnect(handle);
+        // No more are kept than the most.
+        let mut spare = Spare::default();
+        for _ in 0..SPARE_MOST + 3 {
+            spare.give(OpusDecoder::new(48_000, 1).unwrap());
+        }
+        assert_eq!(spare.0[0].len(), SPARE_MOST);
+    }
+
+    /// What a decoder costs: made and let go, and used again.
+    #[test]
+    #[ignore = "a measurement"]
+    fn what_a_decoder_costs() {
+        for channels in [1, 2] {
+            let mut spare = Spare::default();
+            let each = |f: &mut dyn FnMut()| {
+                let mut all: Vec<f64> = (0..2001)
+                    .map(|_| {
+                        // (The caches hold other things between two sounds.)
+                        std::hint::black_box(vec![1u8; 4 << 20]);
+                        let went = std::time::Instant::now();
+                        f();
+                        went.elapsed().as_nanos() as f64 / 1e3
+                    })
+                    .collect();
+                all.sort_by(f64::total_cmp);
+                all[1000]
+            };
+            let new = each(&mut || drop(std::hint::black_box(OpusDecoder::new(48_000, channels))));
+            let again = each(&mut || {
+                let d = spare.take(channels).unwrap();
+                spare.give(std::hint::black_box(d));
+            });
+            println!("{channels} channels: new {new:.1} us, used again {again:.1} us");
+        }
     }
 
     #[test]

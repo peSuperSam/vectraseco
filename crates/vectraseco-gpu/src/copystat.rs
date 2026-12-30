@@ -401,18 +401,75 @@ static BIG_AT: [std::sync::atomic::AtomicUsize; 64] =
     [const { std::sync::atomic::AtomicUsize::new(0) }; 64];
 static BIG_BYTES: [AtomicU64; 64] = [const { AtomicU64::new(0) }; 64];
 const BIG: usize = 32 << 20;
+/// The return addresses above the allocation of each block of [`BIG_AT`],
+/// nearest first (0: no more), which say whose the block is.
+static BIG_FROM: [[std::sync::atomic::AtomicUsize; 24]; 64] =
+    [const { [const { std::sync::atomic::AtomicUsize::new(0) }; 24] }; 64];
+
+/// Keeps the calling thread's stack in `from`. Called inside the allocator:
+/// it allocates nothing.
+#[inline(never)]
+fn note_stack(from: &[std::sync::atomic::AtomicUsize; 24]) {
+    use windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace;
+    let mut frames = [std::ptr::null_mut(); 24];
+    // SAFETY: room for the frames asked for; skips this function.
+    let n = unsafe {
+        RtlCaptureStackBackTrace(
+            1,
+            frames.len() as u32,
+            frames.as_mut_ptr(),
+            std::ptr::null_mut(),
+        )
+    };
+    for (i, (kept, frame)) in from.iter().zip(frames).enumerate() {
+        let frame = if i < usize::from(n) {
+            frame as usize
+        } else {
+            0
+        };
+        kept.store(frame, Relaxed);
+    }
+}
+
+/// The title's part of [`OWN`], in the same classes: the blocks it asks of
+/// `XMemAllocDefault`, which the binary's allocator serves too.
+static TITLE: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+
+/// A block of `size` bytes was taken from the binary's allocator for the
+/// title, or given back.
+pub fn title_block(size: usize, made: bool) {
+    let class = block_class(size);
+    if made {
+        TITLE[class].fetch_add(size as u64, Relaxed);
+        TITLE[4 + class].fetch_add(1, Relaxed);
+    } else {
+        TITLE[class].fetch_sub(size as u64, Relaxed);
+        TITLE[4 + class].fetch_sub(1, Relaxed);
+    }
+}
+
+/// Whether an address lies in a page of the binary's allocator, as the
+/// binary answers it ([`allocator_holds`]).
+static HOLDS: std::sync::OnceLock<fn(usize) -> bool> = std::sync::OnceLock::new();
+
+/// Gives the memory map the binary's allocator to ask which of the
+/// process's memory it holds. `holds` must not read at the address.
+pub fn allocator_holds(holds: fn(usize) -> bool) {
+    let _ = HOLDS.set(holds);
+}
 
 /// A block of [`BIG`] bytes or more was made at `at`, or released there.
 fn big(at: *mut u8, size: usize, made: bool) {
     if size < BIG {
         return;
     }
-    for (place, bytes) in BIG_AT.iter().zip(&BIG_BYTES) {
+    for ((place, bytes), from) in BIG_AT.iter().zip(&BIG_BYTES).zip(&BIG_FROM) {
         if made {
             if place
                 .compare_exchange(0, at as usize, Relaxed, Relaxed)
                 .is_ok()
             {
+                note_stack(from);
                 bytes.store(size as u64, Relaxed);
                 return;
             }
@@ -441,6 +498,30 @@ fn big_blocks() -> String {
     } else {
         text.join(", ")
     }
+}
+
+/// Our own big blocks alive, largest first, each with the stack that made
+/// it: every frame as its module's base and the offset in it.
+fn big_blocks_from() -> Vec<(u64, String)> {
+    let mut blocks: Vec<(u64, String)> = BIG_BYTES
+        .iter()
+        .zip(&BIG_FROM)
+        .filter_map(|(bytes, from)| {
+            let bytes = bytes.load(Relaxed);
+            let frames: Vec<String> = from
+                .iter()
+                .map(|f| f.load(Relaxed))
+                .take_while(|&f| f != 0)
+                .map(|f| match crate::writers::module_of(f) {
+                    0 => format!("{f:#x}"),
+                    module => format!("{module:#x}+{:#x}", f - module),
+                })
+                .collect();
+            (bytes != 0).then(|| (bytes, frames.join(" < ")))
+        })
+        .collect();
+    blocks.sort_unstable_by_key(|b| std::cmp::Reverse(b.0));
+    blocks
 }
 
 /// An allocator with every block counted in [`OWN`] (two atomic additions
@@ -527,7 +608,7 @@ fn system_memory() -> (u64, u64) {
 
 /// Asks which of the pages in `asked` (address, answer) are in physical
 /// memory and adds the bytes each stands for (kind, bytes) to its kind.
-fn in_memory(asked: &mut Vec<[usize; 2]>, stands: &mut Vec<(usize, u64)>, present: &mut [u64; 10]) {
+fn in_memory(asked: &mut Vec<[usize; 2]>, stands: &mut Vec<(usize, u64)>, present: &mut [u64; 11]) {
     use windows_sys::Win32::System::ProcessStatus::K32QueryWorkingSetEx;
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
     // SAFETY: our own process; `asked` holds that many entries of two
@@ -570,7 +651,7 @@ fn log_memory_map() {
         MEM_COMMIT, MEM_FREE, MEM_IMAGE, MEM_MAPPED, MEMORY_BASIC_INFORMATION, PAGE_WRITECOMBINE,
         VirtualQuery,
     };
-    const KINDS: [&str; 10] = [
+    const KINDS: [&str; 11] = [
         "the title's heaps (private, console addresses)",
         "views of the title's pages (mapped, console addresses)",
         "the title's page pool (mapped, 1 GB and more)",
@@ -581,6 +662,7 @@ fn log_memory_map() {
         "other private allocations under 1 MB",
         "files and other mappings at host addresses",
         "programs and libraries",
+        "our allocator's (what it keeps free included)",
     ];
     /// Console addresses lie below this.
     const HOST: usize = 1 << 40;
@@ -619,6 +701,22 @@ fn log_memory_map() {
     for r in &regions {
         *whole.entry(r.0).or_default() += r.2;
     }
+    // The private allocations at host addresses with a page of the binary's
+    // allocator in them. It answers for pages in use only, so one is looked
+    // for through the allocation, a step at a time.
+    let mut ours: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    if let Some(holds) = HOLDS.get() {
+        for r in regions.iter().filter(|r| r.3 && r.0 >= HOST) {
+            if r.4 != MEM_IMAGE
+                && r.4 != MEM_MAPPED
+                && r.5 & PAGE_WRITECOMBINE == 0
+                && !ours.contains(&r.0)
+                && (r.1..r.1 + r.2).step_by(STEP).any(holds)
+            {
+                ours.insert(r.0);
+            }
+        }
+    }
     let kind = |r: &Region| -> usize {
         let size = whole.get(&r.0).copied().unwrap_or(0);
         let console = r.0 < HOST;
@@ -632,6 +730,8 @@ fn log_memory_map() {
             }
         } else if console {
             0
+        } else if ours.contains(&r.0) {
+            10
         } else if size == 0xfd_0000 {
             3
         } else if size == 4 << 20 {
@@ -644,8 +744,8 @@ fn log_memory_map() {
             7
         }
     };
-    let mut committed = [0u64; 10];
-    let mut present = [0u64; 10];
+    let mut committed = [0u64; 11];
+    let mut present = [0u64; 11];
     let mut asked: Vec<[usize; 2]> = Vec::with_capacity(4096);
     let mut stands: Vec<(usize, u64)> = Vec::with_capacity(4096);
     for r in regions.iter().filter(|r| r.3) {
@@ -689,7 +789,7 @@ fn log_memory_map() {
     let mut by_allocation: HashMap<usize, (usize, u64)> = HashMap::new();
     for r in regions.iter().filter(|r| r.3) {
         let k = kind(r);
-        if k == 5 || k == 6 {
+        if k == 5 || k == 6 || k == 10 {
             by_allocation.entry(r.0).or_insert((k, 0)).1 += r.2 as u64;
         }
     }
@@ -710,7 +810,11 @@ fn log_memory_map() {
             format!(
                 "{n} of {:.2} MB{}: {} MB",
                 size as f64 / (1 << 20) as f64,
-                if k == 5 { " write-combined" } else { "" },
+                match k {
+                    5 => " write-combined",
+                    10 => " of our allocator",
+                    _ => "",
+                },
                 bytes >> 20
             )
         })
@@ -720,6 +824,78 @@ fn log_memory_map() {
         biggest.len(),
         groups.len(),
         biggest.join("; ")
+    );
+}
+
+/// How many of the bytes of `blocks` (kind, bytes) are in physical memory,
+/// by kind: each page they touch is asked about.
+fn bytes_in_memory<'a>(blocks: impl Iterator<Item = (usize, &'a [u8])>) -> [u64; 11] {
+    const PAGE: usize = 4 << 10;
+    let mut present = [0u64; 11];
+    let mut asked: Vec<[usize; 2]> = Vec::with_capacity(4096);
+    let mut stands: Vec<(usize, u64)> = Vec::with_capacity(4096);
+    for (kind, bytes) in blocks {
+        let mut at = bytes.as_ptr() as usize;
+        let end = at + bytes.len();
+        while at < end {
+            let next = ((at & !(PAGE - 1)) + PAGE).min(end);
+            asked.push([at & !(PAGE - 1), 0]);
+            stands.push((kind, (next - at) as u64));
+            if asked.len() == 4096 {
+                in_memory(&mut asked, &mut stands, &mut present);
+            }
+            at = next;
+        }
+    }
+    if !asked.is_empty() {
+        in_memory(&mut asked, &mut stands, &mut present);
+    }
+    present
+}
+
+/// Logs how much of the shaders kept is in physical memory, and the room
+/// their blocks have beyond their bytes: what keeping them in a file mapped
+/// into memory instead could give back.
+fn log_shader_memory() {
+    const KINDS: [&str; 4] = [
+        "containers",
+        "translations",
+        "quad mask variants",
+        "translations through the lists",
+    ];
+    let mb = |v: u64| v as f64 / (1 << 20) as f64;
+    let started = std::time::Instant::now();
+    let shaders = crate::pipeline::all_kept();
+    let mut held = [[0u64; 3]; 4];
+    for shader in &shaders {
+        for (k, (bytes, room)) in shader.kept_bytes().into_iter().enumerate() {
+            held[k][0] += u64::from(!bytes.is_empty());
+            held[k][1] += bytes.len() as u64;
+            held[k][2] += (room - bytes.len()) as u64;
+        }
+    }
+    let present = bytes_in_memory(shaders.iter().flat_map(|s| {
+        s.kept_bytes()
+            .into_iter()
+            .enumerate()
+            .map(|(k, (bytes, _))| (k, bytes))
+    }));
+    let text: Vec<String> = (0..KINDS.len())
+        .map(|k| {
+            format!(
+                "{} {} {:.1} MB ({:.1} MB in memory, {:.1} MB of room unused)",
+                held[k][0],
+                KINDS[k],
+                mb(held[k][1]),
+                mb(present[k]),
+                mb(held[k][2])
+            )
+        })
+        .collect();
+    tracing::debug!(
+        "memory, the shaders kept ({} ms): {}",
+        started.elapsed().as_millis(),
+        text.join("; ")
     );
 }
 
@@ -754,6 +930,7 @@ fn log_memory() {
             .name("larp-memory-map".into())
             .spawn(|| {
                 log_memory_map();
+                log_shader_memory();
                 WALKING.store(false, Relaxed);
             });
         if walk.is_err() {
@@ -891,6 +1068,26 @@ fn log_memory() {
         mb(census[9]),
         big_blocks(),
     );
+    let title: Vec<u64> = TITLE.iter().map(|o| o.load(Relaxed)).collect();
+    tracing::debug!(
+        "memory, of our own allocations the title's (XMemAllocDefault): {:.0} MB in {} blocks (under 4 KiB {:.0} MB in {}, to 64 KiB {:.0} MB in {}, to 1 MiB {:.0} MB in {}, larger {:.0} MB in {})",
+        mb(title[..4].iter().sum()),
+        title[4..].iter().sum::<u64>(),
+        mb(title[0]),
+        title[4],
+        mb(title[1]),
+        title[5],
+        mb(title[2]),
+        title[6],
+        mb(title[3]),
+        title[7],
+    );
+    for (bytes, from) in big_blocks_from() {
+        tracing::debug!(
+            "memory, our block of {:.2} MB was made by: {from}",
+            mb(bytes)
+        );
+    }
     // Round 3: whether windows hold the same memory more than once (they
     // can, once they are cut finer than 4 MiB), and how many host lists
     // the title made and never used.
@@ -1840,6 +2037,63 @@ mod tests {
             .filter(|(p, _)| p.load(Relaxed) == at)
             .map(|(_, b)| b.load(Relaxed))
             .collect()
+    }
+
+    /// A big block's stack is kept with it, and a block made by the title
+    /// counts apart from the rest.
+    #[test]
+    fn a_big_block_says_what_made_it() {
+        const HERE: usize = 0x7600_0000_0000;
+        let _clears = Clears(&[HERE]);
+        let layout = Layout::from_size_align(77 * MB, 8).unwrap();
+        // SAFETY: a fake allocator; nothing is dereferenced.
+        unsafe { Counting(At(HERE)).alloc(layout) };
+        let found = big_blocks_from();
+        let (_, from) = found
+            .iter()
+            .find(|b| b.0 == (77 * MB) as u64)
+            .expect("the block");
+        let ours = crate::writers::module_of(note_stack as *const () as usize);
+        assert!(ours != 0);
+        assert!(from.contains(&format!("{ours:#x}+0x")), "{from}");
+    }
+
+    /// Bytes on pages never touched are not in memory, and a block that
+    /// starts inside a page counts only its own bytes.
+    #[test]
+    fn only_touched_pages_are_in_memory() {
+        use windows_sys::Win32::System::Memory::{
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
+        };
+        const LEN: usize = 64 << 10;
+        // SAFETY: a new allocation, zeroed by the system and freed below.
+        let block = unsafe {
+            let at = VirtualAlloc(
+                std::ptr::null(),
+                LEN,
+                MEM_COMMIT | MEM_RESERVE,
+                PAGE_READWRITE,
+            )
+            .cast::<u8>();
+            assert!(!at.is_null());
+            at.write_volatile(1);
+            at.add(4096).write_volatile(1);
+            std::slice::from_raw_parts(at, LEN)
+        };
+        let present = bytes_in_memory([(0, block), (1, &block[100..5000])].into_iter());
+        assert_eq!(present[..3], [8192, 4900, 0]);
+        // SAFETY: made above, not used again.
+        unsafe { VirtualFree(block.as_ptr().cast_mut().cast(), 0, MEM_RELEASE) };
+    }
+
+    #[test]
+    fn the_titles_blocks_count_by_size() {
+        title_block(5 * MB, true);
+        assert_eq!(TITLE[3].load(Relaxed), (5 * MB) as u64);
+        assert_eq!(TITLE[7].load(Relaxed), 1);
+        title_block(5 * MB, false);
+        assert_eq!(TITLE[3].load(Relaxed), 0);
+        assert_eq!(TITLE[7].load(Relaxed), 0);
     }
 
     /// A realloc that moves a big block keeps the entry of a block made at

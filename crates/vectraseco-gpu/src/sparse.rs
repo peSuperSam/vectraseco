@@ -24,7 +24,9 @@
 //! mapping not yet on a queue) or mapped. A taken chunk whose users go to none gives its piece
 //! back at once: nothing on a queue maps it. A mapped chunk with no user for [`IDLE_US`] is
 //! unmapped: a structure freed and another built in its place a frame later costs no queue
-//! operation.
+//! operation. On a card with room ([`keeps`]) it stays mapped instead, until the card's memory
+//! runs short: each `UpdateTileMappings` holds the graphics queue (up to 0.9 ms a call in a
+//! capture of an RX 9060 XT), and in play 15 to 45 chunks a frame were unmapped and mapped anew.
 //!
 //! Acceleration structures (the ray-tracing specification, "Acceleration structure memory
 //! restrictions"): "if a tile is ever mapped into an ASB and a non-ASB simultaneously ... this
@@ -88,6 +90,24 @@ const UNMAP_BATCH_US: u64 = 500_000;
 /// Flush expired idle chunks immediately once at least this many idle entries
 /// are queued, rather than waiting for [`UNMAP_BATCH_US`].
 const IDLE_FLUSH_THRESHOLD: usize = 64;
+
+/// Between two looks at the card's memory for [`keeps`], in microseconds.
+const LOOK_US: u64 = 500_000;
+
+/// The room beside the layer's reserve ([`crate::cardmem::Figures::reserve`]) at which a card
+/// that ran short keeps idle chunks mapped again: about what letting them go gives back, so
+/// that the two do not take turns.
+const KEEP_AGAIN: u64 = 512 << 20;
+
+/// Whether chunks with no user stay mapped, on a card of `dedicated_vram` bytes: where streamed
+/// geometry is whole too ([`geometry_whole_fits`]), while the use and the layer's reserve
+/// (`needed`) stay under the target, with [`KEEP_AGAIN`] to spare if they are not `kept` now.
+/// `figures`: `needed` and the target; with none, the card's size alone decides.
+fn keeps(dedicated_vram: u64, kept: bool, figures: Option<(u64, u64)>) -> bool {
+    let spare = if kept { 0 } else { KEEP_AGAIN };
+    geometry_whole_fits(dedicated_vram)
+        && figures.is_none_or(|(needed, target)| needed.saturating_add(spare) < target)
+}
 
 /// What a buffer is for, for the counts.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -178,6 +198,29 @@ struct Registry {
     idle: VecDeque<(u64, u64, u32)>,
     dead: Vec<u64>,
     last_idle_flush: u64,
+    /// Chunks with no user stay mapped ([`keeps`]): `idle` is empty then.
+    keep: bool,
+}
+
+impl Registry {
+    /// Chunks with no user stay mapped from now on, or are let go by their time again: those
+    /// that stood idle meanwhile are then queued, oldest first.
+    fn set_keep(&mut self, keep: bool) {
+        self.keep = keep;
+        self.idle.clear();
+        if keep {
+            return;
+        }
+        let mut idle: Vec<(u64, u64, u32)> = Vec::new();
+        for (&id, e) in self.buffers.iter().filter(|(_, e)| !e.dead) {
+            idle.extend(e.chunks.iter().filter_map(|(&c, k)| {
+                let at = k.idle_at.filter(|_| k.mapped && k.users == 0)?;
+                Some((at, id, c))
+            }));
+        }
+        idle.sort_unstable();
+        self.idle = idle.into();
+    }
 }
 
 // SAFETY: D3D12 objects are free-threaded.
@@ -190,6 +233,7 @@ static SPARSE: Mutex<Registry> = Mutex::new(Registry {
     idle: VecDeque::new(),
     dead: Vec::new(),
     last_idle_flush: 0,
+    keep: false,
 });
 
 fn registry() -> std::sync::MutexGuard<'static, Registry> {
@@ -203,6 +247,10 @@ static WORK_PENDING: AtomicBool = AtomicBool::new(false);
 /// Earliest [`crate::host::now_us`] timestamp when [`send`] should next lock
 /// [`SPARSE`] to flush expired [`Registry::idle`] chunks (`u64::MAX` if empty).
 static NEXT_IDLE_US: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// When [`send`] next looks at the card's memory for [`keeps`]; never again on a card too small
+/// for it.
+static NEXT_LOOK_US: AtomicU64 = AtomicU64::new(0);
 
 /// The device's tiled resources tier, asked once (-1: not yet).
 static TIER: AtomicI32 = AtomicI32::new(-1);
@@ -615,6 +663,7 @@ fn release_chunks(r: &mut Registry, id: u64, chunks: &[u32]) -> Vec<crate::heaps
         to_map,
         idle,
         last_idle_flush,
+        keep,
         ..
     } = r;
     let Some(entry) = buffers.get_mut(&id) else {
@@ -632,8 +681,10 @@ fn release_chunks(r: &mut Registry, id: u64, chunks: &[u32]) -> Vec<crate::heaps
         }
         if k.mapped {
             k.idle_at = Some(now);
-            idle.push_back((now, id, c));
-            added_idle = true;
+            if !*keep {
+                idle.push_back((now, id, c));
+                added_idle = true;
+            }
         } else {
             if let Some(k) = entry.chunks.remove(&c) {
                 freed.push(k.tiles);
@@ -665,6 +716,7 @@ fn release(r: &mut Registry, id: u64, first: u32, last: u32) -> Vec<crate::heaps
         to_map,
         idle,
         last_idle_flush,
+        keep,
         ..
     } = r;
     let Some(entry) = buffers.get_mut(&id) else {
@@ -682,8 +734,10 @@ fn release(r: &mut Registry, id: u64, first: u32, last: u32) -> Vec<crate::heaps
         }
         if k.mapped {
             k.idle_at = Some(now);
-            idle.push_back((now, id, c));
-            added_idle = true;
+            if !*keep {
+                idle.push_back((now, id, c));
+                added_idle = true;
+            }
         } else {
             if let Some(k) = entry.chunks.remove(&c) {
                 freed.push(k.tiles);
@@ -714,16 +768,41 @@ struct Op {
     heap: Option<(ID3D12Heap, u32)>,
 }
 
+/// Looks at the card's memory and has chunks with no user kept mapped or not ([`keeps`]).
+fn look(host: &crate::host::Host, now: u64) {
+    static VRAM: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let vram = *VRAM.get_or_init(|| host.adapter_memory());
+    if !geometry_whole_fits(vram) {
+        NEXT_LOOK_US.store(u64::MAX, Ordering::Relaxed);
+        return;
+    }
+    NEXT_LOOK_US.store(now.saturating_add(LOOK_US), Ordering::Relaxed);
+    let figures = crate::cardmem::figures().map(|f| (f.used + f.reserve(), f.target()));
+    let mut r = registry();
+    let keep = keeps(vram, r.keep, figures);
+    if keep == r.keep {
+        return;
+    }
+    r.set_keep(keep);
+    drop(r);
+    tracing::info!(
+        keep,
+        "ray tracing memory: chunks no structure uses stay mapped while the card has room"
+    );
+}
+
 /// The buffers' queue operations, ahead of the lists of the submission being prepared
 /// (`Host::submit`, under the submission lock): every taken chunk mapped; every chunk idle for
-/// [`IDLE_US`], and every mapped chunk of a buffer that ended, mapped to NULL, its piece going
+/// [`IDLE_US`] (where they are not kept, [`keeps`]), and every mapped chunk of a buffer that ended, mapped to NULL, its piece going
 /// back once this submission has finished (and an ended buffer with it).
 pub(crate) fn send(host: &crate::host::Host) {
     let work = WORK_PENDING.load(Ordering::Acquire);
     let now = if work {
         crate::host::now_us()
     } else {
-        let next = NEXT_IDLE_US.load(Ordering::Acquire);
+        let next = NEXT_IDLE_US
+            .load(Ordering::Acquire)
+            .min(NEXT_LOOK_US.load(Ordering::Relaxed));
         if next == u64::MAX {
             return;
         }
@@ -733,6 +812,9 @@ pub(crate) fn send(host: &crate::host::Host) {
         }
         now
     };
+    if now >= NEXT_LOOK_US.load(Ordering::Relaxed) {
+        look(host, now);
+    }
     let (mut maps, mut unmaps) = (Vec::new(), Vec::new());
     // Whether a chunk of the pieces' buffers is among those mapped (module comment).
     let mut geometry = false;
@@ -846,11 +928,11 @@ pub(crate) fn send(host: &crate::host::Host) {
     if !unmaps.is_empty() {
         let max_null_unmap_tiles = host_null_unmap_tile_limit(host);
         host.tiles_send(true, |queue| {
-            update(queue, &mut unmaps, max_null_unmap_tiles)
+            timed(queue, &mut unmaps, max_null_unmap_tiles)
         });
     }
     if !maps.is_empty() {
-        host.tiles_send(false, |queue| update(queue, &mut maps, u32::MAX));
+        host.tiles_send(false, |queue| timed(queue, &mut maps, u32::MAX));
     }
     if geometry {
         host.geometry_tiles_sent();
@@ -942,6 +1024,20 @@ fn coalesce_runs(runs: &mut Vec<(u32, u32, u32)>, has_heap: bool) {
         }
     }
     runs.truncate(w + 1);
+}
+
+/// [`update`], its time on the queue taken in diagnostics builds.
+fn timed(queue: &ID3D12CommandQueue, ops: &mut [Op], max_null_unmap_tiles: u32) {
+    #[cfg(feature = "diagnostics")]
+    {
+        let unmap = ops.first().is_some_and(|o| o.heap.is_none());
+        let tiles = ops.iter().map(|o| o.tiles).sum();
+        crate::tilestat::around(queue, unmap, tiles, || {
+            update(queue, ops, max_null_unmap_tiles)
+        });
+    }
+    #[cfg(not(feature = "diagnostics"))]
+    update(queue, ops, max_null_unmap_tiles);
 }
 
 /// `ops` on `queue`, grouping by buffer and heap (to NULL: buffer). Contiguous runs are
@@ -1198,5 +1294,172 @@ mod tests {
         split_runs_by_tiles(&runs, 128, &mut split, &mut ends);
         assert_eq!(split, runs);
         assert_eq!(ends, vec![2, 3]);
+    }
+}
+
+#[cfg(test)]
+mod keep_tests {
+    use super::*;
+
+    #[test]
+    fn idle_chunks_stay_mapped_only_on_a_large_card_with_room() {
+        const GIB: u64 = 1 << 30;
+        // Cards under 14 GiB let them go by time, whatever room there is.
+        assert!(!keeps(0, false, None));
+        assert!(!keeps(8 * GIB, true, Some((GIB, 7 * GIB))));
+        assert!(!keeps(12 * GIB, false, None));
+        // A large one keeps them while there is room, or no figures.
+        assert!(keeps(16 * GIB, false, None));
+        assert!(keeps(16 * GIB, false, Some((12 * GIB, 13 * GIB))));
+        assert!(!keeps(16 * GIB, true, Some((13 * GIB, 13 * GIB))));
+        // Once it ran short it takes more room to keep them again.
+        let near = Some((13 * GIB - KEEP_AGAIN, 13 * GIB));
+        assert!(keeps(16 * GIB, true, near));
+        assert!(!keeps(16 * GIB, false, near));
+    }
+
+    #[test]
+    fn chunks_kept_mapped_are_queued_oldest_first_when_the_card_runs_short() {
+        let Some(host) = crate::host::host() else {
+            return;
+        };
+        const STATE: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        let Some(sparse) = Sparse::new(8 * TILE, TILE, STATE, Class::Positions) else {
+            return;
+        };
+        let chunk = |users, mapped, idle_at| Chunk {
+            users,
+            tiles: crate::heaps::tiles(
+                &host.device,
+                crate::heaps::Kind::Card,
+                Class::Positions.pool(),
+                TILE,
+            )
+            .expect("a tile"),
+            mapped,
+            idle_at,
+        };
+        // A registry of its own: other tests use the one of the layer.
+        let mut r = Registry {
+            buffers: BTreeMap::new(),
+            next: 0,
+            to_map: BTreeSet::new(),
+            idle: VecDeque::new(),
+            dead: Vec::new(),
+            last_idle_flush: 0,
+            keep: false,
+        };
+        let chunks = [
+            (0, chunk(0, true, Some(30))),
+            (1, chunk(1, true, None)),
+            (2, chunk(0, true, Some(10))),
+            (3, chunk(1, true, None)),
+            (4, chunk(1, false, None)),
+        ];
+        r.buffers.insert(
+            7,
+            Entry {
+                resource: sparse.resource().clone(),
+                chunk: TILE,
+                width: 8 * TILE,
+                class: Class::Positions,
+                chunks: chunks.into_iter().collect(),
+                dead: false,
+            },
+        );
+        r.idle = [(10, 7, 2), (30, 7, 0)].into();
+        r.set_keep(true);
+        assert!(r.idle.is_empty());
+        // Its last user gone, a mapped chunk is neither freed nor queued.
+        assert!(release(&mut r, 7, 3, 3).is_empty());
+        assert!(r.idle.is_empty());
+        assert_eq!(r.buffers[&7].chunks.len(), 5);
+        // Its time was noted; one between the others' puts the order to the test.
+        let kept = r.buffers.get_mut(&7).unwrap().chunks.get_mut(&3).unwrap();
+        assert!(kept.idle_at.is_some());
+        kept.idle_at = Some(20);
+
+        r.set_keep(false);
+        let queued: Vec<u32> = r.idle.iter().map(|&(_, _, c)| c).collect();
+        assert_eq!(queued, [2, 3, 0]);
+        // From here on a chunk let go of is queued by its time again.
+        assert!(release(&mut r, 7, 1, 1).is_empty());
+        assert_eq!(r.idle.back().map(|&(_, _, c)| c), Some(1));
+    }
+
+    /// How long a call holds the graphics queue: `cargo test --release -p vectraseco-gpu
+    /// tile_mapping_calls -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "measures the card; run in release mode with --ignored --nocapture"]
+    fn tile_mapping_calls_hold_the_graphics_queue() {
+        let host = crate::host::host().expect("a card");
+        const STATE: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        const CHUNKS: u32 = 512;
+        let sparse = Sparse::new(u64::from(CHUNKS) * TILE, TILE, STATE, Class::Positions)
+            .expect("a reserved buffer");
+        let tiles = crate::heaps::tiles(
+            &host.device,
+            crate::heaps::Kind::Card,
+            Class::Positions.pool(),
+            16 * TILE,
+        )
+        .expect("tiles");
+        let mut queue = None;
+        host.tiles_send(false, |q| queue = Some(q.clone()));
+        let queue = &queue.expect("the graphics queue");
+        // SAFETY: a fence of the test's own; waits for what was sent.
+        let fence: ID3D12Fence =
+            unsafe { host.device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.unwrap();
+        let mut value = 0;
+        let mut finish = || {
+            value += 1;
+            unsafe {
+                queue.Signal(&fence, value).unwrap();
+                while fence.GetCompletedValue() < value {
+                    std::hint::spin_loop();
+                }
+            }
+        };
+        for (what, count, null) in [
+            ("no call", 0, false),
+            ("map 1 chunk", 1, false),
+            ("map 16 apart", 16, false),
+            ("unmap 1 chunk", 1, true),
+            ("unmap 16 apart", 16, true),
+        ] {
+            let mut took = Vec::new();
+            for _ in 0..64 {
+                let mut ops: Vec<Op> = (0..count)
+                    .map(|i| Op {
+                        resource: sparse.resource().clone(),
+                        tile: i * (CHUNKS / 16),
+                        tiles: 1,
+                        heap: (!null)
+                            .then(|| (tiles.heap().clone(), (tiles.at() / TILE) as u32 + i)),
+                    })
+                    .collect();
+                finish();
+                let start = std::time::Instant::now();
+                timed(queue, &mut ops, u32::MAX);
+                finish();
+                took.push(start.elapsed().as_secs_f64() * 1e6);
+            }
+            took.sort_by(f64::total_cmp);
+            println!(
+                "{what}: median {:.0} us, 95th percentile {:.0} us",
+                took[32], took[60]
+            );
+            // The same by the timestamps, as the game's log has it.
+            #[cfg(feature = "diagnostics")]
+            {
+                let mut us = crate::tilestat::taken();
+                us.sort_by(f64::total_cmp);
+                assert_eq!(us.len(), 64);
+                println!(
+                    "  on the queue: median {:.0} us, 95th percentile {:.0} us",
+                    us[32], us[60]
+                );
+            }
+        }
     }
 }

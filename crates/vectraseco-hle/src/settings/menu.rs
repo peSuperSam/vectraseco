@@ -488,18 +488,6 @@ pub(super) fn from_pause(s: &State) -> bool {
     s.menu.from_pause
 }
 
-/// Opens the menu at the benchmark's tab with `note` shown.
-pub(super) fn show_benchmark(note: String) {
-    let mut guard = super::state();
-    let Some(s) = guard.as_mut() else { return };
-    s.menu.open = true;
-    super::set_menu_open(true);
-    s.menu.swallow = None;
-    s.menu.note = Some(note);
-    super::look::to_benchmark(s);
-    show(s);
-}
-
 fn open(s: &mut State) {
     // (What the mouse did while the menu was closed is not for it.)
     super::pointer::take();

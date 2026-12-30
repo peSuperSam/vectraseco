@@ -208,7 +208,7 @@ unsafe fn read_in_place(dst: *mut u8, src: *const u8, len: usize) -> bool {
 #[cfg(target_arch = "x86_64")]
 fn install() {
     use windows_sys::Win32::Foundation::{
-        EXCEPTION_ACCESS_VIOLATION, EXCEPTION_IN_PAGE_ERROR, NTSTATUS,
+        EXCEPTION_ACCESS_VIOLATION, EXCEPTION_IN_PAGE_ERROR, NTSTATUS, STATUS_GUARD_PAGE_VIOLATION,
     };
     use windows_sys::Win32::System::Diagnostics::Debug::{
         AddVectoredExceptionHandler, EXCEPTION_CONTINUE_EXECUTION, EXCEPTION_CONTINUE_SEARCH,
@@ -222,6 +222,7 @@ fn install() {
             let code = r.ExceptionCode;
             if code != EXCEPTION_ACCESS_VIOLATION as NTSTATUS
                 && code != EXCEPTION_IN_PAGE_ERROR as NTSTATUS
+                && code != STATUS_GUARD_PAGE_VIOLATION
             {
                 return EXCEPTION_CONTINUE_SEARCH;
             }
@@ -531,6 +532,81 @@ mod tests {
         // The destination below the source in memory.
         assert!(trails(at(0x5010), at(0x9000)));
         assert!(!trails(at(0x4FF0), at(0x9000)));
+    }
+
+    /// What a title's call hands over is read in place; a page that is gone or
+    /// a guard page sends the read to the kernel, never to a crash.
+    #[test]
+    fn a_passed_read_gives_the_bytes_or_the_kernels_answer() {
+        use windows_sys::Win32::System::Memory::{
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_GUARD, PAGE_READWRITE, VirtualAlloc,
+            VirtualFree, VirtualProtect,
+        };
+        let passed = |at: usize, dst: &mut [u8]| crate::host::read_passed(at as *const u8, dst);
+        // SAFETY: a reservation of this test's own, freed below.
+        let base = unsafe { VirtualAlloc(std::ptr::null(), 3 * 4096, MEM_RESERVE, PAGE_READWRITE) };
+        assert!(!base.is_null());
+        // SAFETY: within the reservation above: its last page is left out.
+        assert!(!unsafe { VirtualAlloc(base, 2 * 4096, MEM_COMMIT, PAGE_READWRITE) }.is_null());
+        // SAFETY: two committed pages.
+        let bytes = unsafe { std::slice::from_raw_parts_mut(base.cast::<u8>(), 2 * 4096) };
+        for (i, b) in bytes.iter_mut().enumerate() {
+            *b = (i * 7 + i / 256) as u8;
+        }
+        let want = bytes.to_vec();
+        let base = base as usize;
+        for len in [4, 8, 32, 48, 56, 80, 1500, 4096] {
+            for at in [0, 1, 4090, 2 * 4096 - len] {
+                let mut dst = vec![0u8; len];
+                assert!(passed(base + at, &mut dst));
+                assert_eq!(dst, want[at..at + len], "{at} {len}");
+            }
+            // Its last byte in the page that is not there.
+            assert!(!passed(base + 2 * 4096 - len + 1, &mut vec![0u8; len]));
+        }
+        assert!(!passed(8, &mut [0; 8]));
+        for len in [8usize, 2048] {
+            let mut old = 0;
+            // SAFETY: the reservation's second page.
+            let set = unsafe {
+                VirtualProtect(
+                    (base + 4096) as *const _,
+                    4096,
+                    PAGE_READWRITE | PAGE_GUARD,
+                    &mut old,
+                )
+            };
+            assert_ne!(set, 0);
+            let mut dst = vec![0u8; len];
+            assert!(!copy_known(
+                (base + 4096) as *const u8,
+                dst.as_mut_ptr(),
+                len
+            ));
+        }
+        // SAFETY: matches the reservation above.
+        unsafe { VirtualFree(base as *mut _, 0, MEM_RELEASE) };
+    }
+
+    #[test]
+    #[ignore = "microbenchmark"]
+    fn bench_passed_reads() {
+        let from = vec![7u8; 1 << 20];
+        for len in [8usize, 32, 48, 56, 80] {
+            let mut dst = vec![0u8; len];
+            let mut ns = |f: fn(*const u8, &mut [u8]) -> bool| {
+                let start = std::time::Instant::now();
+                for i in 0..200_000 {
+                    assert!(f(from[i * 64 % (1 << 19)..].as_ptr(), &mut dst));
+                }
+                start.elapsed().as_nanos() as f64 / 200_000.0
+            };
+            let (into, passed) = (
+                ns(|s, d| crate::host::read_into(s, d)),
+                ns(|s, d| crate::host::read_passed(s, d)),
+            );
+            println!("{len} bytes: read_into {into:.0} ns, read_passed {passed:.1} ns");
+        }
     }
 
     #[test]

@@ -24,8 +24,9 @@
 //! owns, and title memory's bytes go up to it ahead of the next
 //! submission; the whole object goes up again at each close of a write
 //! lock on it (`tex_unlock` at entry, mode other than read), seen opened or
-//! not. Nothing asks the write watch, refreshes, snapshots, compares or
-//! writes back for it. Its range is not the GPU's: title memory stays the
+//! not (of a big one, only the part the write watch says was written since
+//! its last upload: `crate::shadow`'s `part_to_send`). Nothing refreshes,
+//! snapshots, compares or writes back for it. Its range is not the GPU's: title memory stays the
 //! truth, for the title and for the layer's own readers of it. A list
 //! that reads it while a write lock on it is open is noted
 //! (`crate::host::HostList::note_open_use`), and the object's bytes as

@@ -111,6 +111,12 @@ struct State {
     /// Reservations (with their placement) no heap could be made for: not
     /// tried again.
     refused: Vec<(usize, usize, u64)>,
+    /// Textures of the pool the title released while something of ours held
+    /// their host copy, and so its heap: what [`look`] says of them.
+    released: Vec<(std::sync::Weak<crate::resource::HostTexture>, String)>,
+    /// When the pool was last laid out in the place of an earlier layout,
+    /// until [`look`] has looked.
+    replaced: Option<std::time::Instant>,
 }
 // SAFETY: D3D12 objects are free-threaded.
 unsafe impl Send for State {}
@@ -283,8 +289,15 @@ fn place(address: usize, desc: &D3D12_RESOURCE_DESC) -> Option<(ID3D12Heap, u64)
         // the title freed: their heaps stay with what is still placed in
         // them.
         let live = crate::regions::pool_ranges();
-        s.layouts
-            .retain(|l| l.placement == placement && live.contains(&l.range));
+        let going: Vec<Layout> = s
+            .layouts
+            .extract_if(.., |l| l.placement != placement || !live.contains(&l.range))
+            .collect();
+        if !going.is_empty() {
+            lower(&going);
+            s.replaced = Some(std::time::Instant::now());
+            LOOK.store(true, Relaxed);
+        }
         s.refused
             .retain(|r| r.2 == placement && live.contains(&(r.0, r.1)));
         if s.refused.contains(&(range.0, range.1, placement)) {
@@ -316,6 +329,81 @@ fn place(address: usize, desc: &D3D12_RESOURCE_DESC) -> Option<(ID3D12Heap, u64)
         return None;
     }
     Some((layout.heaps[place.heap].clone(), place.offset))
+}
+
+/// The heaps of layouts that go: nothing new is placed in them, but one
+/// texture still held keeps a whole heap, hundreds of MB. While it does, the
+/// system is to take their memory before that of what is drawn now: over a
+/// card's budget it took the new targets' instead (8.7 GB of 7.1 on a card of
+/// 8 GB after four changes of the upscaler, 2 to 4 frames a second).
+fn lower(going: &[Layout]) {
+    let Some(host) = crate::host::host() else {
+        return;
+    };
+    for heap in going.iter().flat_map(|l| &l.heaps) {
+        crate::residency::set_heap(&host.device, heap, crate::residency::Priority::Low);
+    }
+}
+
+/// The title released the texture `host`, of the pool at `address`, and
+/// something of ours holds it: noted for [`look`].
+pub(crate) fn still_held(
+    host: &std::sync::Arc<crate::resource::HostTexture>,
+    address: usize,
+    what: impl FnOnce() -> String,
+) {
+    if !crate::cardmem::share_pool() || crate::regions::pool_range_of(address).is_none() {
+        return;
+    }
+    if let Some(s) = state().as_mut() {
+        s.released.retain(|r| r.0.strong_count() > 0);
+        s.released.push((std::sync::Arc::downgrade(host), what()));
+    }
+}
+
+/// [`look`] has something to look at.
+static LOOK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Some seconds after the pool was laid out again: says what of the earlier
+/// layouts is still there. Called now and then.
+pub(crate) fn look() {
+    const AFTER: std::time::Duration = std::time::Duration::from_secs(20);
+    if !LOOK.load(Relaxed) {
+        return;
+    }
+    let live = crate::regions::pool_ranges();
+    let mut g = state();
+    let Some(s) = g.as_mut() else { return };
+    if s.replaced.is_none_or(|at| at.elapsed() < AFTER) {
+        return;
+    }
+    s.replaced = None;
+    LOOK.store(false, Relaxed);
+    s.released.retain(|r| r.0.strong_count() > 0);
+    let held: Vec<String> = s
+        .released
+        .iter()
+        .take(6)
+        .map(|(host, what)| format!("{what} held {} times", host.strong_count()))
+        .collect();
+    let (released, objects) = (
+        s.released.len(),
+        s.members
+            .keys()
+            .filter(|&&at| !live.iter().any(|&(from, to)| from <= at && at < to))
+            .count(),
+    );
+    drop(g);
+    let on_card = crate::hostmem::now().pools[crate::hostmem::Pool::AliasPool as usize]
+        [crate::hostmem::Place::Card as usize];
+    tracing::info!(
+        on_card_mb = on_card >> 20,
+        layout_mb = LAST[2].load(Relaxed) >> 20,
+        released_and_held = released,
+        title_objects_of_earlier_pools = objects,
+        ?held,
+        "alias pool: some seconds after it was laid out again (more on the card than the layout: an earlier one is still held)"
+    );
 }
 
 enum Why {

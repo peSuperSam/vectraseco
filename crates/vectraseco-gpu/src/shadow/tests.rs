@@ -262,7 +262,7 @@ fn a_store_into_memory_not_there_is_reported() {
 
 #[cfg(test)]
 mod window_reach_tests {
-    use super::window_reach;
+    use super::{note_refreshed, window_reach};
     use crate::regions::{take, touches_taken, untake};
 
     /// Whether an ask through a window would be said as reading a taken
@@ -338,6 +338,22 @@ mod window_reach_tests {
         // One that ends below the buffer does not.
         assert!(!reaches_taken(ask, ask + 0x100, window_end, false));
         assert!(untake(taken as usize));
+    }
+
+    /// What copies over taken buffers note until the next submission: one
+    /// range for each window, all of its copies joined.
+    #[test]
+    fn a_windows_refreshes_are_noted_as_one_range() {
+        let (one, other) = ((0x40_0000, 0x40_0000), (0x80_0000, 0x40_0000));
+        let mut noted = Vec::new();
+        note_refreshed(&mut noted, one, 0x41_0000, 0x42_0000);
+        note_refreshed(&mut noted, other, 0x80_0000, 0x80_1000);
+        note_refreshed(&mut noted, one, 0x40_8000, 0x41_8000);
+        note_refreshed(&mut noted, one, 0x43_0000, 0x43_1000);
+        assert_eq!(
+            noted,
+            [(one, 0x40_8000, 0x43_1000), (other, 0x80_0000, 0x80_1000)]
+        );
     }
 }
 
@@ -687,6 +703,7 @@ mod workers_characterization_tests {
 
 #[cfg(test)]
 mod uploads_characterization_tests {
+    use super::uploads::{Asked, part_to_send};
     use super::*;
 
     // Addresses no other test registers a buffer at.
@@ -743,6 +760,145 @@ mod uploads_characterization_tests {
         assert!(meets_registered(start as usize + 420, 1));
         unregister(0x54, start + 400);
         assert!(!meets_registered(start as usize + 420, 1));
+    }
+
+    #[test]
+    fn an_upload_takes_from_the_first_page_written_since_the_last_to_the_last() {
+        const P: u64 = crate::watch::PAGE as u64;
+        let (start, len) = (10 * P + 100, 8 * P);
+        let asked = |pages: &[(usize, u64)]| Some((9u64, pages.to_vec()));
+        let part = |a: Option<Asked>, went| part_to_send(a.as_ref(), went, start, len);
+        // No answer, or no asking noted yet: whole.
+        assert_eq!(part(None, 5), (0, len));
+        assert_eq!(part(asked(&[]), 0), (0, len));
+        assert_eq!(part(asked(&[]), 5), (0, 0));
+        assert_eq!(part(asked(&[(12, 5), (13, 4)]), 5), (0, 0));
+        assert_eq!(part(asked(&[(12, 6)]), 5), (2 * P - 100, 3 * P - 100));
+        assert_eq!(
+            part(asked(&[(11, 5), (12, 6), (14, 5), (15, 9)]), 5),
+            (2 * P - 100, 6 * P - 100)
+        );
+        // The pages it shares with its neighbours are cut to it.
+        assert_eq!(part(asked(&[(10, 6)]), 5), (0, P - 100));
+        assert_eq!(part(asked(&[(18, 6)]), 5), (8 * P - 100, len));
+    }
+
+    /// Writers close locks on one buffer of write-watched memory while
+    /// others ask of the same pages (and so take the kernel's marks): after
+    /// all of them the copy holds the buffer's bytes.
+    #[test]
+    fn parts_sent_by_many_threads_leave_the_copy_whole() {
+        use windows_sys::Win32::System::Memory::{
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
+        };
+        const MEM_WRITE_WATCH: u32 = 0x20_0000;
+        const P: usize = crate::watch::PAGE;
+        const PAGES: usize = 24;
+        // A buffer off the pages' grid, with neighbours on both sides.
+        let (skew, len) = (4096 + 48, (PAGES - 2) * P);
+        // SAFETY: memory of this test's own, given back below.
+        let base = unsafe {
+            VirtualAlloc(
+                std::ptr::null(),
+                PAGES * P,
+                MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH,
+                PAGE_READWRITE,
+            )
+        } as usize;
+        assert_ne!(base, 0);
+        let start = base + skew;
+        let cell = |at: usize| {
+            // SAFETY: inside the allocation, on 8 bytes, shared as atomics.
+            unsafe { &*((start + at) as *const AtomicU64) }
+        };
+        let copy: Mutex<Vec<u64>> = Mutex::new(vec![0; len / 8]);
+        let went = AtomicU64::new(0);
+        let small = AtomicU64::new(0);
+        // Closes, and finds in the copy the `mine` its thread wrote before.
+        let close = |mine: [(usize, u64); 3]| {
+            let asked = crate::watch::writes_fresh(start, start + len);
+            assert!(asked.is_some());
+            let mut copy = copy.lock().unwrap();
+            let was = went.load(Ordering::Relaxed);
+            let (from, to) = part_to_send(asked.as_ref(), was, start as u64, len as u64);
+            for at in (from as usize..to as usize).step_by(8) {
+                copy[at / 8] = cell(at).load(Ordering::Acquire);
+            }
+            for (word, value) in mine {
+                assert_eq!(copy[word], value, "a write before the close is not sent");
+            }
+            small.fetch_add(u64::from(to - from < len as u64), Ordering::Relaxed);
+            went.store(was.max(asked.unwrap().0), Ordering::Relaxed);
+        };
+        std::thread::scope(|s| {
+            for t in 0..4u64 {
+                let (close, cell) = (&close, &cell);
+                s.spawn(move || {
+                    let mut dice = 0x9e37_79b9_7f4a_7c15u64.wrapping_mul(t + 1);
+                    for i in 0..400u64 {
+                        // One place each, so that none is written twice.
+                        let mine = std::array::from_fn(|k| {
+                            dice ^= dice << 13;
+                            dice ^= dice >> 7;
+                            dice ^= dice << 17;
+                            // Each thread has words of its own.
+                            let third = len / 96;
+                            let word = (k * third + dice as usize % third) * 4 + t as usize;
+                            let value = i << 8 | (t + 1);
+                            cell(word * 8).store(value, Ordering::Release);
+                            (word, value)
+                        });
+                        close(mine);
+                    }
+                });
+            }
+            // Other copies' askings over the same pages.
+            for _ in 0..2 {
+                s.spawn(|| {
+                    for _ in 0..800 {
+                        crate::watch::writes_fresh(base, base + PAGES * P);
+                        std::thread::yield_now();
+                    }
+                });
+            }
+        });
+        let copy = copy.into_inner().unwrap();
+        let wrong = (0..len / 8).filter(|&w| copy[w] != cell(w * 8).load(Ordering::Relaxed));
+        assert_eq!(wrong.count(), 0);
+        assert!(small.load(Ordering::Relaxed) > 0, "every upload was whole");
+        // SAFETY: the allocation above, no longer used.
+        unsafe { VirtualFree(base as *mut _, 0, MEM_RELEASE) };
+    }
+
+    /// An asking ahead that covers a buffer does not answer for writes
+    /// after it: a close's asking is made anew.
+    #[test]
+    fn a_fresh_asking_sees_a_write_made_after_one_ahead() {
+        use windows_sys::Win32::System::Memory::{
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
+        };
+        const P: usize = crate::watch::PAGE;
+        // SAFETY: memory of this test's own, given back below.
+        unsafe {
+            let kind = MEM_RESERVE | MEM_COMMIT;
+            let base =
+                VirtualAlloc(std::ptr::null(), 4 * P, kind | 0x20_0000, PAGE_READWRITE) as usize;
+            assert_ne!(base, 0);
+            ((base + P) as *mut u8).write_volatile(1);
+            let (first, pages) = crate::watch::writes_fresh(base, base + 4 * P).unwrap();
+            assert_eq!(pages, [(base / P + 1, first)]);
+            crate::watch::ask_ahead(&[(base, base + P), (base + 2 * P, base + 4 * P)]);
+            ((base + 3 * P) as *mut u8).write_volatile(1);
+            let (then, pages) = crate::watch::writes_fresh(base, base + 4 * P).unwrap();
+            crate::watch::ask_ahead_done();
+            assert!(then > first);
+            assert_eq!(pages, [(base / P + 1, first), (base / P + 3, then)]);
+            VirtualFree(base as *mut _, 0, MEM_RELEASE);
+            // Memory that is not write-watched: no answer.
+            let plain = VirtualAlloc(std::ptr::null(), P, kind, PAGE_READWRITE) as usize;
+            assert_eq!(crate::watch::writes_fresh(plain, plain + P), None);
+            VirtualFree(plain as *mut _, 0, MEM_RELEASE);
+        }
     }
 
     #[test]

@@ -95,12 +95,6 @@ fn t(key: &str) -> &str {
     vectraseco_core::i18n::text(key)
 }
 
-/// The benchmark's tab is the one shown when the screen opens next.
-pub(super) fn to_benchmark(s: &mut State) {
-    s.menu.look.leave();
-    s.menu.look.tab = TABS.iter().position(|tab| tab.1.contains(&Id::BenchRun)).unwrap_or(0);
-}
-
 fn cursor(s: &mut State) -> &mut Cursor {
     let look = &mut s.menu.look;
     match look.keys.as_mut() {

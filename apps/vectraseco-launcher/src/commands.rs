@@ -218,8 +218,8 @@ pub fn launch_game(
     let _working = work(&state)?;
     let mut config = LauncherConfig::load(&state.root).map_err(|error| error.to_string())?;
     // For this Play only: the log then says where a card that is lost stopped.
-    // (Also by itself for the sessions after one that lost it.)
-    config.dred |= detailed.unwrap_or(false) || crate::session::card_lost_lately(&state.root);
+    // Only ever because the player pressed for it, never by itself.
+    config.dred |= detailed.unwrap_or(false);
     let game_dir = read_game_dir(&state.root)
         .map_err(|error| error.to_string())?
         .ok_or_else(|| "missing_game_dir".to_owned())?;
@@ -719,42 +719,35 @@ pub fn import_dlss(state: tauri::State<'_, LauncherState>) -> Result<bool, Strin
     Ok(true)
 }
 
-#[tauri::command]
-pub fn apply_nv_profile(state: tauri::State<'_, LauncherState>) -> Result<(), String> {
-    let runtime = crate::runner::resolve_runtime(&state.root)
-        .ok_or_else(|| "missing_runtime".to_owned())?;
-    launch_elevated_nv_profile(&runtime)
+/// How the NVIDIA driver's shader heap stands now, for the window to ask before Play.
+/// Asked only with an NVIDIA card.
+#[tauri::command(async)]
+pub fn check_nv_profile(state: tauri::State<'_, LauncherState>) -> crate::nvprofile::Heap {
+    runner::resolve_runtime(&state.root).map_or(crate::nvprofile::Heap::Unknown, |runtime| {
+        crate::nvprofile::check(&runtime)
+    })
 }
 
-#[cfg(windows)]
-fn launch_elevated_nv_profile(runtime: &Path) -> Result<(), String> {
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::UI::Shell::ShellExecuteW;
-    let wide = |s: &OsStr| -> Vec<u16> { s.encode_wide().chain(Some(0)).collect() };
-    let verb = wide(OsStr::new("runas"));
-    let file = wide(runtime.as_os_str());
-    let params = wide(OsStr::new("nv-profile --mb 2048"));
-    // SAFETY: all strings are NUL-terminated UTF-16 and live for the duration of the call.
-    let result = unsafe {
-        ShellExecuteW(
-            std::ptr::null_mut(),
-            verb.as_ptr(),
-            file.as_ptr(),
-            params.as_ptr(),
-            std::ptr::null(),
-            1,
-        )
+/// Off the window's thread: it waits for the player's answer to Windows.
+#[tauri::command(async)]
+pub fn apply_nv_profile(
+    app: AppHandle,
+    state: tauri::State<'_, LauncherState>,
+) -> Result<(), String> {
+    let _working = work(&state)?;
+    let runtime =
+        runner::resolve_runtime(&state.root).ok_or_else(|| "missing_runtime".to_owned())?;
+    #[cfg(windows)]
+    let owner = app
+        .get_webview_window("main")
+        .and_then(|window| window.hwnd().ok())
+        .map_or(0, |handle| handle.0 as isize);
+    #[cfg(not(windows))]
+    let owner = {
+        let _ = app;
+        0
     };
-    if (result as isize) <= 32 {
-        return Err(format!("nv_profile_failed:{}", result as isize));
-    }
-    Ok(())
-}
-
-#[cfg(not(windows))]
-fn launch_elevated_nv_profile(_runtime: &Path) -> Result<(), String> {
-    Err("windows_only".to_owned())
+    crate::nvprofile::apply(&runtime, owner)
 }
 
 fn watch_game_exit(app: AppHandle, mut child: std::process::Child, pid: u32) {

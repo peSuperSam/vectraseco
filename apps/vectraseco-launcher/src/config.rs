@@ -119,6 +119,10 @@ pub struct LauncherConfig {
     pub fps_cap: FpsCap,
     pub skip_intro: bool,
     pub dred: bool,
+    /// Whether `dred` was saved by a version that has it off by default. Older ones
+    /// had it on and saved it so, which nobody chose: `load` turns that off once.
+    #[serde(default)]
+    pub dred_chosen: bool,
     pub d3d12_debug: bool,
     pub shader_opt_639: bool,
     pub trainer: bool,
@@ -145,6 +149,7 @@ impl Default for LauncherConfig {
             fps_cap: FpsCap::Unset,
             skip_intro: true,
             dred: false,
+            dred_chosen: true,
             d3d12_debug: false,
             shader_opt_639: true,
             trainer: true,
@@ -180,7 +185,11 @@ impl LauncherConfig {
         }
         let text = std::fs::read_to_string(&path)
             .with_context(|| format!("não foi possível ler {}", path.display()))?;
-        serde_json::from_str(&text).with_context(|| format!("JSON inválido em {}", path.display()))
+        let mut config: Self = serde_json::from_str(&text)
+            .with_context(|| format!("JSON inválido em {}", path.display()))?;
+        config.dred &= config.dred_chosen;
+        config.dred_chosen = true;
+        Ok(config)
     }
 
     pub fn save(&self, root: &Path) -> Result<()> {
@@ -334,5 +343,17 @@ mod tests {
         assert_eq!(loaded.frame_generation, FrameGeneration::Auto);
         assert_eq!(loaded.fsr_fg_version, FsrFgVersion::Default);
         assert_eq!(loaded.anti_lag, AntiLag::Auto);
+    }
+
+    #[test]
+    fn dred_left_on_by_an_older_version_is_turned_off_once() {
+        let scratch = Scratch::new("dred");
+        std::fs::write(LauncherConfig::file(&scratch.0), r#"{"dred":true}"#).unwrap();
+        let mut config = LauncherConfig::load(&scratch.0).unwrap();
+        assert!(!config.dred);
+        // Turned on by the player from here on, it stays.
+        config.dred = true;
+        config.save(&scratch.0).unwrap();
+        assert!(LauncherConfig::load(&scratch.0).unwrap().dred);
     }
 }

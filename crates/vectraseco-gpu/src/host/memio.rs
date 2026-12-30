@@ -31,6 +31,13 @@ pub(crate) fn copy_mapped(dst: *mut u8, src: *const u8, len: usize, title_dst: b
     if crate::regions::touches_taken(src as usize, len) {
         crate::regions::stale_read(src as usize, len, std::panic::Location::caller());
     }
+    copy_title(dst, src, len, title_dst);
+}
+
+/// [`copy_mapped`] with no count of reads inside buffers the GPU owns: for
+/// the refresh of a window's copy, over which the next submission puts those
+/// buffers' own bytes (`crate::shadow::taken_overlays`).
+pub(crate) fn copy_title(dst: *mut u8, src: *const u8, len: usize, title_dst: bool) {
     if len == 0 {
         return;
     }
@@ -181,6 +188,26 @@ pub(crate) fn read_into(src: *const u8, dst: &mut [u8]) -> bool {
         crate::regions::stale_read(src as usize, dst.len(), std::panic::Location::caller());
     }
     read_title(src, dst)
+}
+
+/// [`read_into`] for memory the title has just handed to the call being
+/// served, or its own data the layer knows the place of (its structure
+/// arena): committed, so it is read in place with nothing asked first
+/// ([`crate::safecopy::copy_known`]). A page that faults after all sends the
+/// read to [`read_into`]. A small read through the kernel takes about 500 ns
+/// (5800X3D), in place 3.
+#[track_caller]
+pub(crate) fn read_passed(src: *const u8, dst: &mut [u8]) -> bool {
+    let (at, len) = (src as usize, dst.len());
+    // In a buffer the GPU owns the read is counted, there.
+    if !crate::regions::touches_taken(at, len)
+        && crate::safecopy::copy_known(src, dst.as_mut_ptr(), len)
+    {
+        #[cfg(feature = "diagnostics")]
+        crate::regions::read_any(at, len);
+        return true;
+    }
+    read_into(src, dst)
 }
 
 /// [`read_into`] with no count of reads inside buffers the GPU owns: for

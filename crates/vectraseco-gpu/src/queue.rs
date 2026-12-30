@@ -390,6 +390,33 @@ fn hold(this: This, what: impl FnOnce() -> Held) -> bool {
     true
 }
 
+/// How many waits, all met in memory already, stand between the front of
+/// `held` and the next part, if that part can be sent with one that goes
+/// behind `after` on host queue `queue` as one submission: it must not make
+/// the first wait for more of the other queue than it does.
+fn joins(held: &[Held], after: &[u64; 2], queue: usize) -> Option<usize> {
+    let waits = held
+        .iter()
+        .take_while(|h| matches!(h, Held::Value(_)))
+        .count();
+    let Some(Held::Run(_, _, behind)) = held.get(waits) else {
+        return None;
+    };
+    let other = crate::queues::other(queue);
+    (behind[other] <= after[other]
+        && held[..waits]
+            .iter()
+            .all(|h| matches!(h, Held::Value(w) if w.met())))
+    .then_some(waits)
+}
+
+/// The lists `more`, run in the order `then`, put behind `lists` in `order`.
+fn put_behind<T>(lists: &mut Vec<T>, order: &mut Vec<usize>, more: Vec<T>, then: Vec<usize>) {
+    let first = lists.len();
+    lists.extend(more);
+    order.extend(then.into_iter().map(|i| first + i));
+}
+
 fn drain_held(all: bool) {
     drain_held_with(all, emit_pix_op);
 }
@@ -451,7 +478,7 @@ fn drain_held_with(all: bool, mut on_pix: impl FnMut(&Queue, PixOp)) {
                             }
                         }
                     }
-                    Held::Run(lists, order, after) => {
+                    Held::Run(mut lists, mut order, mut after) => {
                         // Diagnostics: the fed heap's check names the
                         // lists a released part (`crate::heapfeed::Released`).
                         #[cfg(feature = "diagnostics")]
@@ -489,7 +516,28 @@ fn drain_held_with(all: bool, mut on_pix: impl FnMut(&Queue, PixOp)) {
                             // until they are settled.
                             // SAFETY: a live queue, as above.
                             let kind = unsafe { (*(q as *const Queue)).kind };
-                            host.execute_late(lists, order, crate::queues::for_kind(kind), after);
+                            let queue = crate::queues::for_kind(kind);
+                            // The part behind goes with this one where only
+                            // waits met already part them: one submission
+                            // for two. Only while the card has other work
+                            // and with a light part, so that this one's
+                            // start does not wait for the other's making.
+                            while !all
+                                && host.has_flights(queue, 0)
+                                && let Some(waits) = joins(&held, &after, queue)
+                                && let Some(Held::Run(more, then, _)) = held.get(waits)
+                                && crate::host::sendprep::light(
+                                    then.iter().map(|&i| more[i].host()).collect(),
+                                )
+                            {
+                                if let Some(Held::Run(more, then, behind)) =
+                                    held.drain(..=waits).next_back()
+                                {
+                                    put_behind(&mut lists, &mut order, more, then);
+                                    after[queue] = after[queue].max(behind[queue]);
+                                }
+                            }
+                            host.execute_late(lists, order, queue, after);
                         } else {
                             let _ = after;
                             let ran = {
@@ -1483,6 +1531,56 @@ mod tests {
             colour_space,
             _rest: [0; 7],
         }
+    }
+
+    #[test]
+    fn a_part_joins_the_one_before_only_past_met_waits_and_no_new_wait_for_the_other_queue() {
+        let word = Box::new(5u64);
+        let wait = |reference| {
+            Held::Value(crate::list::ValueWait::equal_for_test(
+                &raw const *word as u64,
+                reference,
+            ))
+        };
+        let run = |after| Held::Run(Vec::new(), Vec::new(), after);
+        let q = crate::queues::GRAPHICS;
+        let other = crate::queues::other(q);
+        let behind = |own: u64, others: u64| {
+            let mut after = [0; 2];
+            (after[q], after[other]) = (own, others);
+            after
+        };
+        let none = [0; 2];
+        // Met, twice met, nothing between.
+        assert_eq!(joins(&[wait(5), run(none)], &none, q), Some(1));
+        assert_eq!(joins(&[wait(5), wait(5), run(none)], &none, q), Some(2));
+        assert_eq!(joins(&[run(none)], &none, q), Some(0));
+        // Not met; one of two not met.
+        assert_eq!(joins(&[wait(6), run(none)], &none, q), None);
+        assert_eq!(joins(&[wait(5), wait(6), run(none)], &none, q), None);
+        // A signal, a marker or nothing in between or behind.
+        assert_eq!(
+            joins(&[wait(5), Held::Pix(PixOp::EndEvent), run(none)], &none, q),
+            None
+        );
+        assert_eq!(joins(&[wait(5)], &none, q), None);
+        assert_eq!(joins(&[], &none, q), None);
+        // Its own queue's order holds by itself; the other's must be waited
+        // for already.
+        assert_eq!(joins(&[wait(5), run(behind(9, 0))], &none, q), Some(1));
+        assert_eq!(joins(&[wait(5), run(behind(0, 9))], &none, q), None);
+        assert_eq!(
+            joins(&[wait(5), run(behind(0, 9))], &behind(0, 9), q),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn a_part_put_behind_another_runs_after_it_in_its_own_order() {
+        let (mut lists, mut order) = (vec!['a', 'b'], vec![1, 0]);
+        put_behind(&mut lists, &mut order, vec!['c', 'd', 'e'], vec![2, 0, 0]);
+        let ran: String = order.iter().map(|&i| lists[i]).collect();
+        assert_eq!((lists.len(), ran.as_str()), (5, "baecc"));
     }
 
     #[test]

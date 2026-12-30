@@ -179,7 +179,10 @@ impl Marks {
 /// In place of `xmem_cache_writeback_range(address, len)`: the range is
 /// final; a range from the current base of a heap the job writes back is
 /// the job's (no other writer starts there), and its end is that heap's
-/// mark. Then the function.
+/// mark. The function itself, a `clwb` for every line of the range, is left
+/// out: the console's card reads past the caches, the PC's does not, and here
+/// it only makes the title wait for the memory and read the range from there
+/// again. It runs for a range the caches do not hold anyway ([`WHOLE_CACHE`]).
 extern "system" fn written_back(address: usize, len: usize) -> u64 {
     // SAFETY: the function as it was.
     let original: extern "system" fn(usize, usize) -> u64 = unsafe { original(WRITEBACK) };
@@ -199,8 +202,14 @@ extern "system" fn written_back(address: usize, len: usize) -> u64 {
             }
         }
     }
-    original(address, len)
+    if len > WHOLE_CACHE {
+        return original(address, len);
+    }
+    0
 }
+
+/// From here on writing a range back at once was measured to be no slower.
+const WHOLE_CACHE: usize = 8 << 20;
 
 /// In place of `frameheap_flip()`: before the function, the bottom-up
 /// ranges of heaps 1 to 3 that the job did not write back (from its mark,

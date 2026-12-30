@@ -540,6 +540,11 @@ pub(super) fn create() -> windows::core::Result<Host> {
                 "host device: AMD GPU detected (AMD workarounds active; NVIDIA unaffected)"
             );
         }
+        let is_intel = vendor_id == Some(0x8086);
+        vectraseco_shader::emit::set_host_intel(is_intel);
+        if is_intel {
+            tracing::info!("host device: Intel GPU detected (Intel workarounds active; AMD's and NVIDIA's are not)");
+        }
         if let Some(programs) = vectraseco_shader::emit::no_live_quads_key() {
             tracing::info!(
                 programs,
@@ -558,11 +563,11 @@ pub(super) fn create() -> windows::core::Result<Host> {
         // `VSECO_HOST_FLOAT` defaults to `0b101` on AMD and is opt-in on NVIDIA.
         let nvidia = vendor_id == Some(0x10de);
         vectraseco_shader::emit::set_host_nvidia(nvidia);
-        if (nvidia || is_amd) && vectraseco_shader::emit::host_float_bits() != 0 {
+        if nvidia || is_amd {
             tracing::info!(
                 vendor = if nvidia { "NVIDIA" } else { "AMD" },
                 bits = vectraseco_shader::emit::host_float_bits(),
-                "host float forms enabled (VSECO_HOST_FLOAT: FMax/FMin, med3 clamp, legacy_mul)"
+                "host float forms in use, 0 for none (VSECO_HOST_FLOAT: FMax/FMin, med3 clamp, legacy_mul)"
             );
         }
         if native {
@@ -573,6 +578,7 @@ pub(super) fn create() -> windows::core::Result<Host> {
             );
         }
         say_card(adapter.as_ref());
+        caps::say(&device);
         tracing::info!("host device: D3D12 device made");
         Ok(Host {
             device,
@@ -601,6 +607,23 @@ pub(super) fn create() -> windows::core::Result<Host> {
     }
 }
 
+/// The driver's version as DXGI gives it, with NVIDIA's public number for it on
+/// an NVIDIA card.
+pub(super) fn driver_text(vendor: u32, driver: Option<u64>) -> String {
+    match driver {
+        Some(v) => {
+            let part = |shift: u32| (v >> shift) & 0xffff;
+            let mut text = format!("driver {}.{}.{}.{}", part(48), part(32), part(16), part(0));
+            if vendor == 0x10de {
+                let public = Host::nvidia_driver_version_from_umd(v);
+                text.push_str(&format!(" (NVIDIA {}.{:02})", public / 100, public % 100));
+            }
+            text
+        }
+        None => "driver version not given by the system".to_owned(),
+    }
+}
+
 /// The log's `gpu` line: the card the host device is on, as a report needs
 /// it: its name, its PCI ids, the driver's version as DXGI gives it (with
 /// NVIDIA's public number for it on an NVIDIA card), its own memory and the
@@ -613,18 +636,7 @@ pub(super) fn card_line(
     own_mb: u64,
     budget_mb: Option<u64>,
 ) -> String {
-    let driver = match driver {
-        Some(v) => {
-            let part = |shift: u32| (v >> shift) & 0xffff;
-            let mut text = format!("driver {}.{}.{}.{}", part(48), part(32), part(16), part(0));
-            if vendor == 0x10de {
-                let public = Host::nvidia_driver_version_from_umd(v);
-                text.push_str(&format!(" (NVIDIA {}.{:02})", public / 100, public % 100));
-            }
-            text
-        }
-        None => "driver version not given by the system".to_owned(),
-    };
+    let driver = driver_text(vendor, driver);
     let budget = match budget_mb {
         Some(mb) => format!("the system's budget for this process {mb} MB"),
         None => "budget not given by the system".to_owned(),
@@ -677,6 +689,8 @@ pub(super) fn say_card(adapter: Option<&IDXGIAdapter3>) {
 /// default adapter if `IDXGIFactory6` enumeration yields none.
 pub(super) unsafe fn create_host_device() -> windows::core::Result<ID3D12Device> {
     let mut last_err: Option<windows::core::Error> = None;
+    // The cards without enhanced barriers, and whether one failed for something else.
+    let (mut passed_over, mut others_failed) = (Vec::new(), false);
     if let Ok(factory) =
         unsafe { CreateDXGIFactory2::<IDXGIFactory6>(DXGI_CREATE_FACTORY_FLAGS(0)) }
     {
@@ -734,8 +748,16 @@ pub(super) unsafe fn create_host_device() -> windows::core::Result<ID3D12Device>
                             vendor = format_args!("{vendor:#06x}"),
                             vram_mb,
                             error = %e,
+                            features = %caps::Caps::of(&dev),
                             "host device: skipping adapter without enhanced barriers"
                         );
+                        // SAFETY: a plain query of a live adapter.
+                        let driver = unsafe { adapter.CheckInterfaceSupport(&IDXGIDevice::IID) };
+                        passed_over.push(caps::NoBarriers {
+                            name,
+                            vendor,
+                            driver: driver.ok().map(|v| v as u64),
+                        });
                         last_err = Some(e);
                     }
                 },
@@ -747,6 +769,7 @@ pub(super) unsafe fn create_host_device() -> windows::core::Result<ID3D12Device>
                         error = %e,
                         "host device: skipping adapter (D3D12CreateDevice failed)"
                     );
+                    others_failed = true;
                     last_err = Some(e);
                 }
             }
@@ -757,7 +780,12 @@ pub(super) unsafe fn create_host_device() -> windows::core::Result<ID3D12Device>
         .map_err(|e| last_err.clone().unwrap_or(e))?;
     let device =
         device.ok_or_else(|| last_err.clone().unwrap_or_else(windows::core::Error::empty))?;
-    enhanced_barriers(&device).map_err(|e| last_err.unwrap_or(e))?;
+    enhanced_barriers(&device).map_err(|e| {
+        if !others_failed {
+            caps::none_has_barriers(passed_over);
+        }
+        last_err.unwrap_or(e)
+    })?;
     // SAFETY: live D3D12 device.
     crate::mfg::set_device_adapter(unsafe { device.GetAdapterLuid() });
     Ok(device)

@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.1.5 (not released yet)
+
+Shaders are compiled again once after this update, so the first start takes longer.
+
+### In the game
+
+- Less work for the processor, in many small cuts: recording and sending the frame, reading game files, sound, controllers and ray tracing's memory. On the test PC, two laps of one benchmark route went from 40.3 to 42.3 FPS on average against 0.1.4; the 1% low did not change. The last changes of this version came after that measure and have only been tried in free play. Results on other PCs will differ.
+- Files the game unpacks again and again now take up to 16 GB of the cache folder on an SSD and 8 GB on another drive (it was 4 GB). It still never uses the drive's last 10 GB.
+- The threads that record the frame go one step ahead in line for a processor while they work.
+- On cards with 14 GB or more, ray tracing keeps its memory while there is room, instead of giving it back and asking again, which held the card for up to 3.5 ms in one frame.
+- On cards with under 10 GB, less video memory is left unused between pieces of different sizes. Tried only outside the game.
+- The sun's shadow shader was made shorter, with the same result.
+- Streaming budget: the menu warns when the chosen size is more than the card has room for, which can halve the frame rate.
+- At the end of a benchmark a notice shows the result for 15 seconds and the game goes on. The menu no longer opens by itself, and the Esc that stops a run no longer opens the pause menu.
+- With a controller in use, the pointer no longer shows on the map until the mouse is used, and it hides as soon as the map closes.
+- Fixed a fault in the shader translator that could stop it on some shaders.
+- After the upscaler's mode is changed in the menu, some old data could be used for a moment. Fixed: ten changes in a row in the game, no error in the log.
+
+### Graphics cards
+
+- A card or driver without D3D12 enhanced barriers is now refused with a clear message, in place of a black picture.
+- The log says what the graphics driver offers, which helps with problem reports.
+- Intel Arc: a fix for the crash while the shaders are made. Tried with Intel's own shader compiler, not yet on a card. A stop later in the game, with ray-traced distant shadows, is still open.
+
+### Launcher
+
+- On NVIDIA cards, Play checks the driver's shader memory. When it is under 1024 MB the launcher explains, asks Windows for permission and sets 2048 MB for VectraSeco only. The game opens even if you say no. Not yet tried on an NVIDIA card.
+- DRED, the graphics card's crash recorder, never turns itself on. One left on by an older version is turned off once.
+
+### Tested
+
+- Free play on an RX 9060 XT with a Ryzen 7 5800X3D: over 2 hours on the build before the last fix, and about 10 minutes on the last one, without a crash.
+- Not tried: NVIDIA and Intel cards, Radeon RX 6000 and 7000, cards with under 10 GB, the installer and the update from 0.1.4.
+
 ## 0.1.4 (2026-12-27)
 
 Shaders are not compiled again after this update. The first start can still take a little longer than usual.

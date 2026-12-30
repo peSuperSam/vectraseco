@@ -324,6 +324,7 @@ pub(crate) fn on() -> bool {
 /// first thing it makes again: what is asked is taken from here on.
 pub fn resetting() {
     crate::slotfree::frame_reset();
+    crate::descriptor::stage::hurry();
     let asked = asked_for();
     let was = TAKEN.swap(asked, Relaxed);
     if was != asked {

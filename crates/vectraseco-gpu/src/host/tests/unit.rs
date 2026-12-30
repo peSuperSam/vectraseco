@@ -515,6 +515,76 @@ fn headless_adapters_are_named_by_their_description() {
 
 #[cfg(test)]
 #[test]
+fn the_features_line_says_each_one_or_that_it_was_not_read() {
+    let caps = super::super::caps::Caps {
+        barriers: Some(true),
+        shader_model: Some(0x66),
+        mesh: Some(true),
+        barycentrics: Some(false),
+        raytracing: Some(11),
+        waves: Some((8, 32)),
+        heaps: Some(2),
+        tiles: None,
+        upload_heaps: Some(false),
+    };
+    assert_eq!(
+        caps.to_string(),
+        "enhanced barriers yes, shader model 6.6, mesh shaders yes, barycentrics no, ray tracing tier 1.1, \
+         waves 8 to 32, resource heap tier 2, tiled resources tier not read, card memory the CPU maps (ReBAR) no"
+    );
+    let unread = super::super::caps::Caps::default().to_string();
+    assert_eq!(unread.matches("not read").count(), 9, "{unread}");
+}
+
+#[cfg(test)]
+#[test]
+fn the_barriers_refusal_names_the_card_its_driver_and_what_to_do() {
+    use super::super::caps::{NoBarriers, barriers_refusal};
+    let card = |name: &str, vendor| NoBarriers {
+        name: name.to_owned(),
+        vendor,
+        driver: Some(0x0020_0000_0065_1a2b),
+    };
+    let arc = barriers_refusal(&[card("Intel(R) Arc(TM) A770 Graphics", 0x8086)], false);
+    for part in [
+        "host device: unsupported GPU",
+        "Intel(R) Arc(TM) A770 Graphics (driver 32.0.101.6699)",
+        "newest driver",
+        "Arc A-series",
+        "not a lost device",
+        SUPPORTED_GPUS,
+    ] {
+        assert!(arc.contains(part), "{part:?} in {arc}");
+    }
+    assert!(!arc.contains("vkd3d"), "{arc}");
+    let other = barriers_refusal(&[card("A", 0x1002), card("B", 0x10de)], true);
+    assert!(
+        other.contains("A (driver") && other.contains("B (driver"),
+        "{other}"
+    );
+    assert!(!other.contains("Arc") && other.contains("vkd3d"), "{other}");
+}
+
+/// The card the tests run on answers every question, in line with what the
+/// start asks it.
+#[cfg(test)]
+#[test]
+fn the_features_of_a_real_device_are_read() {
+    let Some(host) = host() else { return };
+    let caps = super::super::caps::Caps::of(&host.device);
+    println!("{caps}");
+    assert_eq!(caps.barriers, Some(true));
+    assert!(caps.shader_model.is_some_and(|m| m >= 0x66), "{caps}");
+    assert_eq!(caps.raytracing, raytracing_tier(&host.device));
+    assert!(
+        caps.waves
+            .is_some_and(|(least, most)| least <= most && most <= 128),
+        "{caps}"
+    );
+}
+
+#[cfg(test)]
+#[test]
 fn the_card_line_names_the_card_its_driver_and_its_memory() {
     assert_eq!(
         card_line(

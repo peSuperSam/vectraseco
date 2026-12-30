@@ -513,6 +513,7 @@ fn identity_now(dir: &Path) -> Option<[u8; IDENTITY]> {
 /// (`view_title_limit`), whether the host runs waves of 32
 /// (`host_uses_wave32`), the host's float lowering mode
 /// (`host_float_bits`), whether the host is NVIDIA's (`host_nvidia`),
+/// the programs whose killed lanes leave at the kill (`no_live_quads_key`),
 /// every switch a translation reads
 /// (`vectraseco_shader::SWITCHES`) and the clean-up passes (`shader_opt`). This
 /// hashes the same settings, by the same accessors, the switches by name
@@ -539,6 +540,13 @@ fn translation_settings_for(float_bits: u32) -> [u8; 32] {
     // under another mode must not be reused.
     hash.update(&float_bits.to_le_bytes());
     hash.update(&[u8::from(vectraseco_shader::emit::host_nvidia())]);
+    // `VSECO_NO_LIVE_QUADS` as it comes out on this host, as the shader cache takes it in:
+    // nothing where it takes no program.
+    if let Some(value) = vectraseco_shader::emit::no_live_quads_key() {
+        hash.update(b"VSECO_NO_LIVE_QUADS=");
+        hash.update(value.as_bytes());
+        hash.update(&[0]);
+    }
     hash.update(&vectraseco_shader::emit::shader_opt().to_le_bytes());
     hash.update(&(vectraseco_shader::SWITCHES.len() as u64).to_le_bytes());
     for name in vectraseco_shader::SWITCHES {

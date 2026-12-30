@@ -7,7 +7,7 @@ import type { BenchmarkRow, InitState, LauncherConfig, Release, SupportInfo, Upd
  * http://localhost:1420/. Every value is made up. `main.ts` loads this file only in
  * development and outside Tauri, so the built launcher does not have it.
  *
- * `?lang=` picks the language and `?scene=` a situation: `cold`, `update`, `notices`, `no-folder`, `tour`, `crash`.
+ * `?lang=` picks the language and `?scene=` a situation: `cold`, `update`, `notices`, `no-folder`, `tour`, `crash`, `nvidia`.
  */
 const query = new URLSearchParams(location.search);
 const scene = query.get("scene") ?? "";
@@ -51,6 +51,7 @@ if (scene === "notices") {
   state.host.vram_gb = 8;
   state.config.d3d12_debug = true;
 }
+if (scene === "nvidia") Object.assign(state.host, { is_amd: false, is_nvidia: true });
 if (scene === "no-folder") {
   Object.assign(state, { game_dir: null, game_name: null, game_ready: false, play_block_reason: "missing_game_dir" });
 }
@@ -88,6 +89,7 @@ const support: SupportInfo = {
 };
 
 let playing = false;
+let nvApplied = false;
 let started = 1_768_939_200;
 let exitCode = 0;
 let background: string | null = null;
@@ -176,8 +178,10 @@ const commands: Record<string, (args: Args) => unknown> = {
     support.legacy_images_bytes = 0;
     return freed;
   },
+  check_nv_profile: () => (nvApplied ? "enough" : "low"),
   apply_nv_profile: () => {
-    if (state.host.is_amd) throw "nv_profile_failed:5";
+    if (state.host.is_amd) throw "nv_profile_refused";
+    nvApplied = true;
   },
   open_log: () => {
     if (scene === "notices") throw "no_log";

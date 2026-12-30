@@ -11,6 +11,7 @@ mod cache;
 mod commands;
 mod config;
 mod host;
+mod nvprofile;
 mod process;
 mod runner;
 mod saves;
@@ -80,6 +81,7 @@ fn main() {
             commands::install_dlss,
             commands::import_dlss,
             commands::apply_nv_profile,
+            commands::check_nv_profile,
             commands::prepare_shaders,
             commands::stop_prepare_shaders,
             commands::support_info,

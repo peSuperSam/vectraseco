@@ -48,7 +48,8 @@ mod mem_views;
 mod wave_ds;
 pub use host_caps::{
     bvh_fences_enabled, coherent_views_enabled, heap_first_lane_enabled, host_float_bits,
-    host_is_amd, host_nvidia, host_uses_wave32, set_host_amd, set_host_max_wave, set_host_nvidia,
+    host_is_amd, host_is_intel, host_nvidia, host_uses_wave32, set_host_amd, set_host_intel, set_host_max_wave,
+    set_host_nvidia,
 };
 #[cfg(test)]
 pub(crate) use host_caps::resolve_host_float_bits;
@@ -354,6 +355,34 @@ pub(crate) fn norm_quotient_consts(w: u32) -> (u32, u32) {
     let hi_f = f32::from_bits(hi_bits);
     let lo_f = (inv - f64::from(hi_f)) as f32;
     (hi_bits, lo_f.to_bits())
+}
+
+/// The magnitudes (the bits less the sign) of the classes a `v_cmp_class` mask takes, from
+/// the first to before the second, where it takes a number's class with its mirrored one
+/// and they are one range.
+fn class_magnitudes(mask: u32, f16: bool) -> Option<(u32, u32)> {
+    // Zero, denormal, normal, infinity, signalling NaN, quiet NaN, in the order of their
+    // bits: the mask's bits of each, and where it starts.
+    let starts: [u32; 7] = if f16 {
+        [0, 1, 0x0400, 0x7C00, 0x7C01, 0x7E00, 0x8000]
+    } else {
+        [0, 1, 0x0080_0000, 0x7F80_0000, 0x7F80_0001, 0x7FC0_0000, 0x8000_0000]
+    };
+    let mut range: Option<(u32, u32)> = None;
+    for (k, bits) in [0x060, 0x090, 0x108, 0x204, 0x001, 0x002].into_iter().enumerate() {
+        if mask & bits == 0 {
+            continue;
+        }
+        if mask & bits != bits {
+            return None;
+        }
+        range = match range {
+            None => Some((starts[k], starts[k + 1])),
+            Some((lo, end)) if end == starts[k] => Some((lo, starts[k + 1])),
+            Some(_) => return None,
+        };
+    }
+    Some(range.unwrap_or((0, 0)))
 }
 
 /// The f16 bits of inline float constant `c` (240..=248: 0.5, -0.5, 1.0,
@@ -5946,6 +5975,36 @@ impl<'a> Lower<'a> {
         })
     }
 
+    /// Whether the bits `x` are of a class of `mask`, where the mask takes each class with
+    /// its mirrored one and what it takes is one range of magnitudes ([`class_magnitudes`]):
+    /// one compare, where the general form has some fifteen operations.
+    fn in_classes(&mut self, x: V, mask: u32, f16: bool) -> Option<V> {
+        let (lo, end) = class_magnitudes(mask, f16)?;
+        let c = self.cur;
+        // "Is infinite", by far the most asked: `v_cmp_class_f32` itself on AMD.
+        if !f16 && (lo, end) == (0x7F80_0000, 0x7F80_0001) && host_is_amd() {
+            let (x, i1t) = (self.as_float(x), self.s.m.int(1));
+            return Some(self.s.op(c, "isSpecialFloat.f32", Attr::ReadNone, i1t, 9, &[x]));
+        }
+        let sign = if f16 { 0x8000 } else { 0x8000_0000 };
+        if (lo, end) == (0, sign) || lo == end {
+            return Some(self.s.m.bool(lo != end));
+        }
+        let magnitude = self.s.m.i32(sign - 1);
+        let a = self.s.m.bin(c, Bin::And, x, magnitude);
+        let (klo, kend) = (self.s.m.i32(lo), self.s.m.i32(end));
+        Some(if end - lo == 1 {
+            self.s.m.cmp(c, pred::EQ, a, klo)
+        } else if lo == 0 {
+            self.s.m.cmp(c, pred::IULT, a, kend)
+        } else if end == sign {
+            self.s.m.cmp(c, pred::IUGE, a, klo)
+        } else {
+            let (over, count) = (self.s.m.bin(c, Bin::Sub, a, klo), self.s.m.i32(end - lo));
+            self.s.m.cmp(c, pred::IULT, over, count)
+        })
+    }
+
     fn compare(&mut self, inst: &Inst, rest: &str) -> Result<(), Why> {
         let (op, ty) = rest.rsplit_once('_').ok_or("a compare")?;
         let c = self.cur;
@@ -5973,6 +6032,12 @@ impl<'a> Lower<'a> {
                     self.as_int(x)
                 };
                 let mask = self.src(inst, 1)?;
+                if let Some(known) = self.s.m.int_value(mask)
+                    && let Some(r) = self.in_classes(x, known as u32, f16)
+                {
+                    self.lane_bits_for(inst, r);
+                    return Ok(());
+                }
                 let k = |l: &mut Self, v: u32| l.s.m.i32(v);
                 let (exp_sh, sign_sh, exp_mask, mant_mask, quiet_bit) = if f16 {
                     (10, 15, 0x1F, 0x03FF, 0x0200)

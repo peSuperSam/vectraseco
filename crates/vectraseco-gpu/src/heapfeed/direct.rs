@@ -15,19 +15,29 @@
 //!
 //! **Order.** The last bytes written to an address must be the newest. A
 //! thread reads title memory and writes the card's under the lock of the
-//! address's block ([`BLOCK`]), so whoever comes last has read last, after
+//! address's block ([`BLOCK`]; of all the blocks it writes at once), so whoever comes last has read last, after
 //! every announcement before it. The bytes have left the processor before the
 //! lock is let go, so before the announcement returns, and so before any
 //! submission the title makes after it.
 
-use std::sync::{Mutex, OnceLock, PoisonError, RwLock};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock, PoisonError, RwLock, RwLockReadGuard};
 
 use super::{Event, REFUSED, count, outside, take};
 
 /// Bytes of title memory under one lock, and how many locks there are: a
-/// block's is the one of its number.
-const BLOCK: usize = 64 << 10;
-const LOCKS: usize = 256;
+/// block's is the one of its number. The title announces some 12,000 ranges a
+/// frame, neighbours from different threads, and most waits are those of draw
+/// packets, four ranges of some 500 bytes together: with 4 KB under a lock six
+/// threads took 2.3 times as long over them (`what_a_packets_locks_cost`).
+/// Less than 1 KB makes the larger ranges dearer than it saves.
+const BLOCK: usize = 1 << 10;
+const LOCKS: usize = 4096;
+
+/// The most blocks written at once, under all their locks and with one fence:
+/// those of one aligned stretch. Its locks follow each other and are taken in
+/// their order, so no two writers wait for each other.
+const STRETCH: usize = 16;
 
 /// The fed heap's card buffer as the CPU writes it.
 pub(super) struct Direct {
@@ -36,10 +46,59 @@ pub(super) struct Direct {
     end: usize,
     /// Where the CPU writes the byte of `start`.
     card: usize,
-    locks: [Mutex<()>; LOCKS],
-    /// The ranges the card alone writes ([`super::cards_own`]), held for
-    /// reading while a write is under way.
-    cards_own: RwLock<Vec<(usize, usize)>>,
+    /// (On the heap: too large to be made on the stack of a title's thread.)
+    locks: Box<[BlockLock]>,
+    /// The ranges the card alone writes ([`super::cards_own`]).
+    cards_own: CardsOwn,
+}
+
+/// A block's lock, on a line of memory of its own: a lock is two bytes, and
+/// with 32 on a line, threads that wrote different blocks waited for the line.
+#[repr(align(64))]
+struct BlockLock(Mutex<()>);
+
+/// Copies of [`CardsOwn`]'s ranges.
+const COPIES: usize = 16;
+
+/// The ranges the card alone writes, in copies with a lock each: a write
+/// holds one copy for reading while it is under way. With one lock for all,
+/// the title's threads passed its line of memory between them at each of the
+/// frame's thousands of writes, twice; the ranges change once a frame.
+struct CardsOwn([Copy; COPIES]);
+
+/// A copy, on lines of memory of its own (the processor fetches them in twos).
+#[repr(align(128))]
+struct Copy(RwLock<Vec<(usize, usize)>>);
+
+thread_local! {
+    /// The copy this thread reads.
+    static COPY: usize = {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        NEXT.fetch_add(1, Ordering::Relaxed) % COPIES
+    };
+}
+
+impl CardsOwn {
+    fn new(ranges: Vec<(usize, usize)>) -> CardsOwn {
+        CardsOwn(std::array::from_fn(|_| Copy(RwLock::new(ranges.clone()))))
+    }
+
+    fn read(&self) -> RwLockReadGuard<'_, Vec<(usize, usize)>> {
+        self.0[COPY.with(|&i| i)]
+            .0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Each copy in turn: a write that began with the ranges before holds its
+    /// copy, so none is under way when this returns.
+    fn set(&self, ranges: &[(usize, usize)]) {
+        for copy in &self.0 {
+            let mut own = copy.0.write().unwrap_or_else(PoisonError::into_inner);
+            own.clear();
+            own.extend_from_slice(ranges);
+        }
+    }
 }
 
 /// The heap's, once it is made and for the run.
@@ -60,7 +119,7 @@ pub(super) fn begin(
 }
 
 impl Direct {
-    pub(super) const fn new(
+    pub(super) fn new(
         start: usize,
         end: usize,
         card: usize,
@@ -70,18 +129,15 @@ impl Direct {
             start,
             end,
             card,
-            locks: [const { Mutex::new(()) }; LOCKS],
-            cards_own: RwLock::new(cards_own),
+            locks: (0..LOCKS).map(|_| BlockLock(Mutex::new(()))).collect(),
+            cards_own: CardsOwn::new(cards_own),
         }
     }
 
     /// The card alone writes `ranges` from here on: no write into them is
     /// under way when this returns.
-    pub(super) fn cards_own(&self, ranges: Vec<(usize, usize)>) {
-        *self
-            .cards_own
-            .write()
-            .unwrap_or_else(PoisonError::into_inner) = ranges;
+    pub(super) fn cards_own(&self, ranges: &[(usize, usize)]) {
+        self.cards_own.set(ranges);
     }
 
     /// Title memory `[from, to)`, what of it lies in the heap and is not the
@@ -91,10 +147,7 @@ impl Direct {
         if from >= to {
             return;
         }
-        let own = self
-            .cards_own
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
+        let own = self.cards_own.read();
         let mut kept = 0;
         for (a, b) in outside(from, to, &own) {
             self.put(a, b);
@@ -116,19 +169,26 @@ impl Direct {
     fn put(&self, from: usize, to: usize) {
         let mut at = from;
         while at < to {
-            let block = at / BLOCK;
-            let end = to.min((block + 1) * BLOCK);
-            let _block = self.locks[block % LOCKS]
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let first = at / BLOCK;
+            let end = to.min((first / STRETCH + 1) * STRETCH * BLOCK);
+            let mut held = [const { None }; STRETCH];
+            for (block, held) in (first..end.div_ceil(BLOCK)).zip(&mut held) {
+                *held = Some(
+                    self.locks[block % LOCKS]
+                        .0
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner),
+                );
+            }
             take(at, (self.card + (at - self.start)) as *mut u8, end - at);
             // Card memory is write-combined: sent out before the next writer
-            // of the block may come.
+            // of the blocks may come.
             #[cfg(target_arch = "x86_64")]
             // SAFETY: a fence alone.
             unsafe {
                 std::arch::x86_64::_mm_sfence();
             }
+            drop(held);
             at = end;
         }
     }
@@ -137,9 +197,9 @@ impl Direct {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64};
 
-    const HEAP: usize = 3 * BLOCK + 512;
+    const HEAP: usize = 40 * BLOCK + 512;
 
     fn memory(byte: u8) -> usize {
         vec![byte; HEAP].leak().as_mut_ptr() as usize
@@ -163,7 +223,7 @@ mod tests {
         }
         // Outside it: nothing.
         direct.write(title - 4096, title, Event::Layer);
-        direct.cards_own(Vec::new());
+        direct.cards_own(&[]);
         direct.write(own.0 + 1, own.0 + 2, Event::Layer);
         assert_eq!(bytes(card)[BLOCK - 101..BLOCK - 97], [7, 0, 7, 0]);
         direct.fill();
@@ -176,8 +236,8 @@ mod tests {
     fn the_newest_bytes_stay_whoever_comes_last() {
         let (title, card) = (memory(0), memory(0));
         let direct = Direct::new(title, title + HEAP, card, Vec::new());
-        // (Across the edge of two blocks.)
-        let first = title.next_multiple_of(BLOCK) - 256;
+        // (Across the edge of two blocks, and not before the memory's start.)
+        let first = (title + 256).next_multiple_of(BLOCK) - 256;
         const WORDS: usize = 64;
         let word = |i: usize| {
             // SAFETY: 8 bytes of `memory`'s on 8, only written as atomics here.
@@ -206,6 +266,270 @@ mod tests {
                 go.store(true, Ordering::Release);
             });
             assert_eq!(bytes(card), bytes(title));
+        }
+    }
+
+    /// Every copy of the ranges changes, and the change waits for a write that
+    /// holds any of them.
+    #[test]
+    fn a_change_of_the_cards_own_reaches_every_thread_and_waits_for_writes() {
+        let own = CardsOwn::new(vec![(1, 2)]);
+        own.set(&[(3, 4), (5, 6)]);
+        for copy in &own.0 {
+            assert_eq!(*copy.0.read().unwrap(), [(3, 4), (5, 6)]);
+        }
+        for held in &own.0 {
+            let changed = AtomicBool::new(false);
+            std::thread::scope(|s| {
+                let write = held.0.read().unwrap();
+                s.spawn(|| {
+                    own.set(&[(7, 8)]);
+                    changed.store(true, Ordering::Release);
+                });
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                assert!(!changed.load(Ordering::Acquire));
+                drop(write);
+            });
+            assert!(changed.load(Ordering::Acquire));
+        }
+    }
+
+    /// What asking for the card's own ranges costs a write, with one lock for
+    /// all threads and with the copies.
+    #[test]
+    #[ignore = "a measurement"]
+    fn what_the_cards_own_costs() {
+        const ASKS: usize = 20_000;
+        let ranges = vec![(1usize, 2usize), (3, 4)];
+        let one = RwLock::new(ranges.clone());
+        let copies = CardsOwn::new(ranges);
+        for threads in [1, 4, 8, 12] {
+            let each = |ask: &(dyn Fn() -> usize + Sync)| {
+                let mut all: Vec<f64> = (0..21)
+                    .map(|_| {
+                        let spent = AtomicU64::new(0);
+                        std::thread::scope(|s| {
+                            for _ in 0..threads {
+                                s.spawn(|| {
+                                    let went = std::time::Instant::now();
+                                    for _ in 0..ASKS {
+                                        std::hint::black_box(ask());
+                                    }
+                                    let ns = went.elapsed().as_nanos() as u64;
+                                    spent.fetch_add(ns, Ordering::Relaxed);
+                                });
+                            }
+                        });
+                        spent.load(Ordering::Relaxed) as f64 / (threads * ASKS) as f64
+                    })
+                    .collect();
+                all.sort_by(f64::total_cmp);
+                all[10]
+            };
+            // A write's copy while the ranges are held. (Never inlined: one
+            // loop for all three, or its place in the code is what is measured.)
+            #[inline(never)]
+            fn write(n: usize) -> usize {
+                (0..300).fold(n, |n, i| std::hint::black_box(n ^ i))
+            }
+            let none = each(&|| write(1));
+            let before = each(&|| write(one.read().unwrap().len())) - none;
+            let after = each(&|| write(copies.read().len())) - none;
+            println!("{threads:2} threads: one lock {before:.1} ns, copies {after:.1} ns a write");
+        }
+    }
+
+    /// What the blocks' size costs: a frame's announcements as the title makes them (some
+    /// 12,000 of 1.6 KB on average, neighbours made by different threads) into card memory.
+    #[test]
+    #[ignore = "AMD card on Windows; a measurement"]
+    fn what_a_block_costs() {
+        let host = crate::host::host().unwrap();
+        if !host.is_amd() || crate::host::on_wine() {
+            return;
+        }
+        const SIZE: usize = 32 << 20;
+        let title: &'static [u8] = vec![1u8; SIZE].leak();
+        let fed = crate::shadow::Shadow::test_fed(title);
+        let card = fed.fed_mapped().expect("card memory the CPU maps");
+        let start = title.as_ptr() as usize;
+        // Announcements in address order: 128 bytes to 6 KB.
+        let (mut cuts, mut at, mut seed) = (Vec::new(), start, 1u32);
+        while cuts.len() < 12_000 {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let r = (seed >> 16) as usize;
+            let len = if r.is_multiple_of(4) {
+                1024 + r % 5120
+            } else {
+                128 + r % 1600
+            };
+            cuts.push((at, at + len));
+            at += len;
+        }
+        assert!(at < start + SIZE);
+        let direct = Direct::new(start, start + SIZE, card, Vec::new());
+        let locks: Vec<Mutex<()>> = (0..16384).map(|_| Mutex::new(())).collect();
+        for threads in [1, 6, 12] {
+            for (block, count) in [
+                (0, 0),
+                (64 << 10, 256),
+                (16 << 10, 1024),
+                (4096, 4096),
+                (2048, 8192),
+                (1024, 16384),
+            ] {
+                let (mut best, mut works) = (f64::MAX, Vec::new());
+                for _ in 0..30 {
+                    let (next, spent) = (AtomicUsize::new(0), AtomicU64::new(0));
+                    let went = std::time::Instant::now();
+                    std::thread::scope(|s| {
+                        for _ in 0..threads {
+                            s.spawn(|| {
+                                let went = std::time::Instant::now();
+                                while let Some(&(from, to)) =
+                                    cuts.get(next.fetch_add(1, Ordering::Relaxed))
+                                {
+                                    if block == 0 {
+                                        // As it is.
+                                        direct.put(from, to);
+                                        continue;
+                                    }
+                                    let mut at = from;
+                                    while at < to {
+                                        let n = at / block;
+                                        let end = to.min((n + 1) * block);
+                                        let _block = locks[n % count].lock().unwrap();
+                                        take(at, (card + (at - start)) as *mut u8, end - at);
+                                        // SAFETY: a fence alone.
+                                        unsafe { std::arch::x86_64::_mm_sfence() };
+                                        at = end;
+                                    }
+                                }
+                                spent
+                                    .fetch_add(went.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                            });
+                        }
+                    });
+                    best = best.min(went.elapsed().as_secs_f64() * 1e3);
+                    works.push(spent.load(Ordering::Relaxed) as f64 / 1e6);
+                }
+                works.sort_by(f64::total_cmp);
+                println!(
+                    "{threads:2} threads, {block:6} B: best {best:.2} ms, processor {:.2} ms (median)",
+                    works[15]
+                );
+            }
+        }
+    }
+
+    /// What a block's size and a lock's place cost a draw packet's announcements: three ranges
+    /// and the 92 bytes behind them, packets side by side made by different threads, into card
+    /// memory; and the larger ranges of the other announcements.
+    #[test]
+    #[ignore = "AMD card on Windows; a measurement"]
+    fn what_a_packets_locks_cost() {
+        let host = crate::host::host().unwrap();
+        if !host.is_amd() || crate::host::on_wine() {
+            return;
+        }
+        trait Lock: Sync {
+            fn of(&self) -> &Mutex<()>;
+        }
+        impl Lock for Mutex<()> {
+            fn of(&self) -> &Mutex<()> {
+                self
+            }
+        }
+        impl Lock for BlockLock {
+            fn of(&self) -> &Mutex<()> {
+                &self.0
+            }
+        }
+        #[inline(never)]
+        fn put<const B: usize, L: Lock>(locks: &[L], from: usize, to: usize, card: usize) {
+            let mut at = from;
+            while at < to {
+                let first = at / B;
+                let end = to.min((first / STRETCH + 1) * STRETCH * B);
+                let mut held = [const { None }; STRETCH];
+                for (block, held) in (first..end.div_ceil(B)).zip(&mut held) {
+                    *held = Some(locks[block % LOCKS].of().lock().unwrap());
+                }
+                take(at, (card + (at - from)) as *mut u8, end - at);
+                // SAFETY: a fence alone.
+                unsafe { std::arch::x86_64::_mm_sfence() };
+                drop(held);
+                at = end;
+            }
+        }
+        const SIZE: usize = 32 << 20;
+        let title: &'static [u8] = vec![1u8; SIZE].leak();
+        let fed = crate::shadow::Shadow::test_fed(title);
+        let card = fed.fed_mapped().expect("card memory the CPU maps");
+        let start = title.as_ptr() as usize;
+        let near: Vec<Mutex<()>> = (0..LOCKS).map(|_| Mutex::new(())).collect();
+        let apart: Vec<BlockLock> = (0..LOCKS).map(|_| BlockLock(Mutex::new(()))).collect();
+        type Put<'a> = &'a (dyn Fn(usize, usize) + Sync);
+        let to = |from: usize| card + (from - start);
+        let ways: [(&str, Put); 5] = [
+            ("4096 near", &|a, b| put::<4096, _>(&near, a, b, to(a))),
+            ("4096 apart", &|a, b| put::<4096, _>(&apart, a, b, to(a))),
+            ("2048 apart", &|a, b| put::<2048, _>(&apart, a, b, to(a))),
+            ("1024 apart", &|a, b| put::<1024, _>(&apart, a, b, to(a))),
+            ("512 apart", &|a, b| put::<512, _>(&apart, a, b, to(a))),
+        ];
+        for (what, sizes) in [
+            ("packets", &[64usize, 256, 96, 92][..]),
+            ("larger packets", &[256, 1024, 128, 92][..]),
+            ("ranges of 1.6 KB", &[1600][..]),
+            ("ranges of 16 KB", &[16 << 10][..]),
+        ] {
+            let each: usize = sizes.iter().sum();
+            let packets = (SIZE / each).min(6000);
+            for threads in [1, 6, 12] {
+                for pause in [10, 40] {
+                    let mut all = [const { Vec::new() }; 5];
+                    for _ in 0..15 {
+                        for ((_, put), all) in ways.iter().zip(&mut all) {
+                            let (next, spent) = (AtomicUsize::new(0), AtomicU64::new(0));
+                            std::thread::scope(|s| {
+                                for _ in 0..threads {
+                                    s.spawn(|| {
+                                        let went = std::time::Instant::now();
+                                        loop {
+                                            let n = next.fetch_add(1, Ordering::Relaxed);
+                                            if n >= packets {
+                                                break;
+                                            }
+                                            let mut at = start + n * each;
+                                            for &len in sizes {
+                                                (0..pause).for_each(|_| std::hint::spin_loop());
+                                                put(at, at + len);
+                                                at += len;
+                                            }
+                                        }
+                                        let ns = went.elapsed().as_nanos() as u64;
+                                        spent.fetch_add(ns, Ordering::Relaxed);
+                                    });
+                                }
+                            });
+                            all.push(spent.load(Ordering::Relaxed) as f64 / 1e6);
+                        }
+                    }
+                    let line: Vec<String> = ways
+                        .iter()
+                        .zip(&mut all)
+                        .map(|((name, _), all)| {
+                            all.sort_by(f64::total_cmp);
+                            format!("{name} {:.2}", all[7])
+                        })
+                        .collect();
+                    println!(
+                        "{what}, {threads:2} threads, pause {pause}: {} ms",
+                        line.join(", ")
+                    );
+                }
+            }
         }
     }
 

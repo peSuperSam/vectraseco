@@ -76,7 +76,7 @@ Injected paths:
 | `VSECO_FSR_PATH` | `<root>\bin\fsr` |
 | `VSECO_SHADER_REPLACE` | `<root>\bin\shader-replace` |
 
-Always-injected UI switches: `VSECO_DISPLAY_MODE`, `VSECO_FRAME_RATE` (`30` / `40` / `60`, or `240` for unlocked), `VSECO_D3D12_DRED`, `VSECO_D3D12_DEBUG`, `VSECO_SHADER_OPT` (`639` or `127`), `VSECO_TRAINER`, `VSECO_PROMPTS`, `VSECO_DS_TRIGGERS`. `VSECO_D3D12_DRED` is also on by itself while one of the newest five session logs ends with the card lost (`session::card_lost_lately`).
+Always-injected UI switches: `VSECO_DISPLAY_MODE`, `VSECO_FRAME_RATE` (`30` / `40` / `60`, or `240` for unlocked), `VSECO_D3D12_DRED`, `VSECO_D3D12_DEBUG`, `VSECO_SHADER_OPT` (`639` or `127`), `VSECO_TRAINER`, `VSECO_PROMPTS`, `VSECO_DS_TRIGGERS`. `VSECO_D3D12_DRED` is never on by itself: only the saved switch or the crash banner's detailed Play sets it.
 
 Optional overrides (left unset when **Auto**, so `settings.ini` / the Vectra menu still win): `VSECO_LANGUAGE` (when not `auto`), `VSECO_UPSCALER`, `VSECO_UPSCALER_SCALE`, `VSECO_FRAME_GENERATOR`, `VSECO_FRAME_GENERATION`, `VSECO_FSR_FG_VERSION`, `VSECO_ANTILAG2`. Stream budget is a CLI flag (`--stream-budget <MB>`), not an env var.
 
@@ -94,6 +94,8 @@ Each Play creates `<root>\logs\vectraseco-play-YYYYMMDD-HHMMSS.log` (UTC stamp; 
 
 **Relatar problema** (`report.rs`, `ReportDialog.vue`) asks what happened and for a sentence, then shows the text and the files. It runs `zip-logs` for a draft, offers the last two session logs and the rest, and writes `logs\vectraseco-relato-*.zip` with what stays ticked; `user.env` starts unticked. It opens the GitHub form `launcher_report.yml` with the text in the address (that file must be on the default branch). Nothing is sent by the launcher.
 
+**NVIDIA profile.** With an NVIDIA card on Windows, Play first runs `vectraseco.exe nv-profile --read` (`nvprofile.rs`, no administrator, at most 5 s). Under 1024 MiB, `NvProfileModal.vue` explains and, on a yes, `nv-profile --mb 2048` runs through `ShellExecuteExW` with `runas`; the launcher waits for it and reads the value again before saying it was applied. 1024 MiB is left as it is. The game opens whatever the answer. A no, or a failure, is kept in the window's `localStorage` (`vectraseco.nvRefused`), so Play does not ask again until the profile was seen in place; the button in Support still applies it. A value that cannot be read only gives a notice. The write and the question have not been tried on an NVIDIA card yet.
+
 After the card is lost, the crash banner offers one Play with DRED on (`launch_game` with `detailed`).
 
 **Backup de saves** zips `<root>\data\7952987A\saves` and `storage` to `<root>\backups\saves-YYYYMMDD-HHMMSS.zip`. The source under `data\` is read-only.
@@ -103,7 +105,7 @@ After the card is lost, the crash banner offers one Play with DRED on (`launch_g
 ## Persistence and cache
 
 - `game-dir.txt`: UTF-8 without BOM. A leading BOM is stripped on read.
-- `vectraseco-launcher.json`: `LauncherConfig` with `#[serde(default)]`. Missing keys keep the defaults (Series X, borderless, skip intro, Shader Opt 639, trainer, DualSense, minimize after launch, `language: auto`, picture overrides Auto; DRED and D3D12 Debug off). `onboarding_seen` records whether the first-run guide (`Onboarding.vue`: folder, goal, shaders, ready) finished; the footer opens it again.
+- `vectraseco-launcher.json`: `LauncherConfig` with `#[serde(default)]`. Missing keys keep the defaults (Series X, borderless, skip intro, Shader Opt 639, trainer, DualSense, minimize after launch, `language: auto`, picture overrides Auto; DRED and D3D12 Debug off; a `dred` saved without `dred_chosen`, by a version that had it on by default, is read as off). `onboarding_seen` records whether the first-run guide (`Onboarding.vue`: folder, goal, shaders, ready) finished; the footer opens it again.
 - Cache delete targets only `<root>\cache`. Junctions and any path that is `data` or `7952987A` are refused. `get_cache_size` uses the same lock.
 - If `<root>\user.env` exists, Home says it is active and Settings → Advanced has a button to open it.
 

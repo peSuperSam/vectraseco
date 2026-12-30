@@ -425,7 +425,7 @@ fn on_the_map_the_wheel_mode_keeps_the_mouse_and_gives_the_map_the_wheel_alone()
     ];
     // `VSECO_MAP_MOUSE=wheel`: the wheel goes to the map and only there
     // (the play handling, which makes D-pad presses of it, never sees it).
-    assert_eq!(map_route(true, wm::WM_MOUSEWHEEL), MapRoute { let_go: false, to_map: true });
+    assert_eq!(map_route(true, false, wm::WM_MOUSEWHEEL), MapRoute { let_go: false, to_map: true });
     // Moves, raw input, the buttons and the focus stay on the captured
     // path, as in play. The mouse is never let go, so nothing is taken
     // back when the map closes.
@@ -433,15 +433,33 @@ fn on_the_map_the_wheel_mode_keeps_the_mouse_and_gives_the_map_the_wheel_alone()
         .into_iter()
         .chain(buttons)
     {
-        assert_eq!(map_route(true, m), MapRoute { let_go: false, to_map: false }, "message {m:#x}");
+        assert_eq!(map_route(true, false, m), MapRoute { let_go: false, to_map: false }, "message {m:#x}");
     }
     // The full map mouse, as before: let go, and the map takes the moves,
     // the buttons (not an X button's up) and the wheel.
     for m in [wm::WM_MOUSEMOVE, wm::WM_MOUSEWHEEL].into_iter().chain(buttons) {
         let to_map = m != wm::WM_XBUTTONUP;
-        assert_eq!(map_route(false, m), MapRoute { let_go: true, to_map }, "message {m:#x}");
+        assert_eq!(map_route(false, false, m), MapRoute { let_go: true, to_map }, "message {m:#x}");
     }
-    assert_eq!(map_route(false, wm::WM_INPUT), MapRoute { let_go: true, to_map: false });
+    assert_eq!(map_route(false, false, wm::WM_INPUT), MapRoute { let_go: true, to_map: false });
+}
+
+#[test]
+#[cfg(windows)]
+fn a_pad_on_the_map_keeps_the_pointer_hidden_until_the_mouse_is_used() {
+    use windows_sys::Win32::UI::WindowsAndMessaging as wm;
+    // Nothing a pad's player causes lets the mouse go, a move Windows sends by
+    // itself included.
+    for m in [wm::WM_NULL, wm::WM_SETCURSOR, wm::WM_MOUSEMOVE, wm::WM_INPUT, wm::WM_LBUTTONUP] {
+        assert_eq!(map_route(false, true, m), MapRoute { let_go: false, to_map: false }, "message {m:#x}");
+    }
+    // A button or the wheel does, and the map gets it.
+    for m in [wm::WM_LBUTTONDOWN, wm::WM_RBUTTONDOWN, wm::WM_MBUTTONDOWN, wm::WM_XBUTTONDOWN, wm::WM_MOUSEWHEEL] {
+        assert_eq!(map_route(false, true, m), MapRoute { let_go: true, to_map: true }, "message {m:#x}");
+    }
+    use super::super::LastInput;
+    assert!(pad_in_use(Some(LastInput::Pad)) && pad_in_use(Some(LastInput::PlayStationPad)));
+    assert!(!pad_in_use(Some(LastInput::KeyboardMouse)) && !pad_in_use(None));
 }
 
 #[test]
@@ -1540,6 +1558,46 @@ fn syskeydown_f10_releases_mouse_capture_without_releasing_on_other_syskeys() {
     assert!(!handle_window_message(hwnd, wm::WM_KILLFOCUS, 0, 0));
     crate::settings::set_menu_open_for_test(false);
     assert!(!handle_window_message(hwnd, wm::WM_MOUSEMOVE, 0, 0));
+    assert!(!mouse_captured());
+}
+
+#[cfg(windows)]
+#[test]
+fn closing_the_map_takes_the_mouse_back_without_a_mouse_move() {
+    use windows_sys::Win32::UI::WindowsAndMessaging as wm;
+
+    let _guard = MOUSE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _mock = MockOsGuard::install();
+    let _reset = CaptureStateReset::save_and_reset(false);
+
+    const TEST_RAW: usize = 0x1001;
+    let hwnd = TEST_RAW as windows_sys::Win32::Foundation::HWND;
+    let wake = MockOsOp::PostCursorSync(TEST_RAW);
+    let woken = || with_mock_os(|m| m.ops.iter().filter(|op| **op == wake).count()).unwrap();
+
+    // Never let go: the map's close wakes nobody.
+    assert!(set_capture(hwnd, true));
+    map_poll_saw(true, false);
+    assert_eq!(woken(), 0);
+
+    // Let go for the map: only its close wakes the window, and that message
+    // is enough to take the mouse back.
+    set_capture(hwnd, false);
+    MAP_RELEASED.store(true, Ordering::Relaxed);
+    map_poll_saw(false, true);
+    map_poll_saw(true, true);
+    assert_eq!(woken(), 0);
+    map_poll_saw(true, false);
+    assert_eq!(woken(), 1);
+    assert!(!handle_window_message(hwnd, wm::WM_NULL, 0, 0));
+    assert!(mouse_captured());
+    assert!(!MAP_RELEASED.load(Ordering::Relaxed));
+
+    // Let go by the player (F6), not by the map: the same message takes nothing.
+    set_capture(hwnd, false);
+    assert!(!handle_window_message(hwnd, wm::WM_NULL, 0, 0));
     assert!(!mouse_captured());
 }
 

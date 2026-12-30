@@ -15,10 +15,11 @@
 //! The queue is a ring of entries under a lock of the title's: a thread that has the lock and
 //! is about to take the front entry first puts the phase there, where it may go.
 //!
-//! The thread that records the phase has a priority one step higher while it does: the
-//! recording threads run at the common one, below the title's jobs, and with more threads ready
-//! than processors the phase otherwise waits for one several times on its way. (One step, no
-//! more: at the priority of the title's jobs it was faster still, and took from them.)
+//! A recording thread has a priority one step higher while it records a phase, whichever it is:
+//! the title runs these threads at the common one, below its jobs and our translators, and with
+//! more threads ready than processors a phase otherwise waits for one several times on its way.
+//! (One step, no more: at the priority of the title's jobs the phases were faster still, took
+//! from them, and frames came out uneven.)
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
@@ -145,8 +146,8 @@ fn hurried<R>(work: impl FnOnce() -> R) -> R {
     result
 }
 
-/// In place of a recording thread's call that records the entry it took: the call, the early
-/// phase's [`hurried`], then the phase no longer counted ([`take`]).
+/// In place of a recording thread's call that records the entry it took: the call, [`hurried`],
+/// then the phase no longer counted ([`take`]).
 extern "system" fn run(entry: usize, b: usize, c: usize) -> usize {
     let Some(live) = LIVE.get() else { return 0 };
     let q = live.queue;
@@ -164,11 +165,7 @@ extern "system" fn run(entry: usize, b: usize, c: usize) -> usize {
             });
         }
     }
-    let result = if number == q.early {
-        hurried(|| original(entry, b, c))
-    } else {
-        original(entry, b, c)
-    };
+    let result = hurried(|| original(entry, b, c));
     if holds_back(number, q.early, live.beside) {
         BEFORE.fetch_sub(1, Ordering::Release);
     }
@@ -344,8 +341,7 @@ mod tests {
             assert_eq!((b, c), (7, 9));
             // SAFETY: an entry of the frame under way, which outlives it.
             let entry = unsafe { &*(entry as *const Entry) };
-            let hurried = i32::from(entry.number == 78);
-            assert_eq!(super::priority(), hurried, "phase {}", entry.number);
+            assert_eq!(super::priority(), 1, "phase {}", entry.number);
             assert_eq!(entry.began.swap(now(), Ordering::SeqCst), 0, "taken twice");
             for _ in 0..entry.work {
                 std::hint::spin_loop();
@@ -389,6 +385,7 @@ mod tests {
                     return;
                 }
                 run(entry, 7, 9);
+                assert_eq!(super::priority(), 0);
                 ENDED.fetch_add(1, Ordering::Release);
             }
         }

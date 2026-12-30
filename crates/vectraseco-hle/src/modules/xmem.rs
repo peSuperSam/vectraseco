@@ -666,6 +666,8 @@ pub extern "system" fn XMemAllocDefault(size: usize, attributes: u64) -> *mut c_
         return block.cast();
     }
     HEAP_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
+    #[cfg(feature = "diagnostics")]
+    vectraseco_gpu::title_block(layout.size(), true);
     // SAFETY: the block holds the alignment (at least the header) and then
     // `size` bytes.
     unsafe {
@@ -697,6 +699,8 @@ pub extern "system" fn XMemFreeDefault(address: *mut c_void, attributes: u64) {
         let user = address.cast::<u8>();
         let [size, align] = user.sub(HEADER).cast::<[usize; 2]>().read();
         HEAP_BYTES.fetch_sub(size, Ordering::Relaxed);
+        #[cfg(feature = "diagnostics")]
+        vectraseco_gpu::title_block(size, false);
         dealloc(
             user.sub(align),
             Layout::from_size_align_unchecked(size, align),

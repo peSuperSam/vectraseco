@@ -277,3 +277,167 @@ fn bench_recycled_clean_reset() {
         opt_dt.as_secs_f64() * 1e9 / ITERS as f64,
     );
 }
+
+/// Table lists cut from the room lie one after the other, and only for the
+/// host list and the heap it was taken for.
+#[test]
+fn room_is_cut_in_order_and_is_no_other_lists() {
+    let new = || Room {
+        list: 5,
+        heap: 9,
+        chunk: 77,
+        offset: 1024,
+        data: 0x1_0000,
+        left: 768,
+    };
+    let mut room = new();
+    assert_eq!(room.take(5, 9, 256), Some((77, 1024, 0x1_0000 as *mut u32)));
+    // Too long: nothing is cut.
+    assert_eq!(room.take(5, 9, 768), None);
+    assert_eq!(room.take(5, 9, 512), Some((77, 1280, 0x1_0100 as *mut u32)));
+    assert_eq!(room.take(5, 9, 256), None);
+    assert_eq!(new().take(6, 9, 256), None);
+    assert_eq!(new().take(5, 8, 256), None);
+    // None taken: no list has the number 0.
+    assert_eq!(Room::default().take(5, 0, 256), None);
+}
+
+/// The rounds of `stage_lists` that bring a stage's lists into one chunk end
+/// with them there, wherever the list's scratch memory goes on to its next
+/// chunk: a room kept in the chunk before must not take them back.
+#[test]
+fn a_stages_lists_come_together_across_a_chunks_end() {
+    const CHUNK: u64 = 64 << 10;
+    let starts = (0..CHUNK).step_by(256);
+    for (used, own) in starts.flat_map(|u| [256, 1024, 3072, 3584, 8192].map(|own| (u, own))) {
+        // As `State::place`, over chunks numbered from 1.
+        let (mut room, mut chunk, mut at) = (Room::default(), 1usize, used);
+        let mut place = |len: u64| {
+            if let Some((chunk, ..)) = room.take(5, 9, len) {
+                return chunk;
+            }
+            let ask = if len > ROOM / 4 { len } else { ROOM };
+            if at + ask > CHUNK {
+                (chunk, at) = (chunk + 1, 0);
+            }
+            let got = Room {
+                list: 5,
+                heap: 9,
+                chunk,
+                offset: at,
+                data: 0,
+                left: ask,
+            };
+            at += ask;
+            room.taken(got, len);
+            chunk
+        };
+        // Short tables' lists, then the stage's own.
+        let mut lists = [256, 512, 256, own].map(|len| (len, place(len)));
+        let mut target = lists[3].1;
+        for _ in 0..3 {
+            let away: u64 = lists.iter().filter(|l| l.1 != target).map(|l| l.0).sum();
+            if away == 0 {
+                break;
+            }
+            let to = place(away);
+            for l in lists.iter_mut().filter(|l| l.1 != target) {
+                l.1 = to;
+            }
+            target = to;
+        }
+        assert!(
+            lists.iter().all(|l| l.1 == target),
+            "{used} bytes used before: {lists:?}"
+        );
+    }
+}
+
+#[test]
+fn set_bits_gives_each_bit_set_once_and_in_order() {
+    for word in [0, 1, 1 << 63, u64::MAX, 0x8000_0001_0000_0100] {
+        let walked: Vec<u32> = (0..64).filter(|k| word & 1 << k != 0).collect();
+        assert_eq!(set_bits(word).collect::<Vec<_>>(), walked);
+    }
+}
+
+/// What the walk of the owed entries' bits costs, a few of a table's set.
+#[test]
+#[ignore = "a measurement"]
+fn what_set_bits_cost() {
+    let words: Vec<u64> = (1..4096u64)
+        .map(|k| {
+            let k = k.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            k & k >> 7 & k >> 19 & 0xffff
+        })
+        .collect();
+    let time = |f: &dyn Fn(u64) -> u32| {
+        let went = std::time::Instant::now();
+        for _ in 0..200 {
+            for &word in &words {
+                std::hint::black_box(f(std::hint::black_box(word)));
+            }
+        }
+        went.elapsed().as_nanos() as f64 / (200 * words.len()) as f64
+    };
+    let walk = time(&|w| {
+        (0..64)
+            .filter(|k| w & 1 << k != 0)
+            .fold(0, |a, k| a ^ std::hint::black_box(k))
+    });
+    let set = time(&|w| set_bits(w).fold(0, |a, k| a ^ std::hint::black_box(k)));
+    println!("a word of owed bits: {walk:.1} ns before, {set:.1} ns after");
+}
+
+/// What a table list's place costs: asked of the host list with a look for
+/// the chunk's view, and cut from the room.
+#[test]
+#[ignore = "a D3D12 device; a measurement"]
+fn what_a_place_costs() {
+    const PLACES: usize = 800;
+    let (list, _log) = crate::host::pix_test_support::mock_host_list();
+    let mut views: crate::host::FastMap<(usize, usize), u32> = Default::default();
+    let mut look = |list: &HostList, len: u64| {
+        let (buffer, offset, _, to) = list.scratch_view(len).expect("scratch memory");
+        let chunk = buffer.as_raw() as usize;
+        if !views.contains_key(&(9, chunk)) {
+            views.insert((9, chunk), 1);
+        }
+        (chunk, offset, to as usize)
+    };
+    let median = |f: &mut dyn FnMut()| {
+        let mut all: Vec<f64> = (0..301)
+            .map(|_| {
+                let went = std::time::Instant::now();
+                f();
+                went.elapsed().as_nanos() as f64 / PLACES as f64
+            })
+            .collect();
+        all.sort_by(f64::total_cmp);
+        all[150]
+    };
+    let before = median(&mut || {
+        for _ in 0..PLACES {
+            std::hint::black_box(look(&list, 256));
+        }
+    });
+    let mut room = Room::default();
+    let after = median(&mut || {
+        for _ in 0..PLACES {
+            let place = room.take(list.id(), 9, 256).unwrap_or_else(|| {
+                let (chunk, offset, data) = look(&list, ROOM);
+                room = Room {
+                    list: list.id(),
+                    heap: 9,
+                    chunk,
+                    offset: offset + 256,
+                    data: data + 256,
+                    left: ROOM - 256,
+                };
+                (chunk, offset, data as *mut u32)
+            });
+            std::hint::black_box(place);
+        }
+    });
+    println!("a place: {before:.1} ns before, {after:.1} ns after");
+}

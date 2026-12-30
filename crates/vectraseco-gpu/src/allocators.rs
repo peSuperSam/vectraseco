@@ -135,7 +135,36 @@ fn drain_preserving_capacity<T>(items: &mut Vec<T>, mut consume: impl FnMut(T)) 
 
 #[cfg(test)]
 mod tests {
-    use super::drain_preserving_capacity;
+    use super::*;
+
+    /// What opening a small list costs the thread that sends it: on an
+    /// allocator of its frame's, and on one of the list's own.
+    #[test]
+    #[ignore = "a D3D12 device; a measurement"]
+    fn what_opening_a_list_costs() {
+        let host = crate::host::host().unwrap();
+        let lists: Vec<_> = (0..64)
+            .map(|_| closed_list(DIRECT, &host.device).unwrap())
+            .collect();
+        let mut all = Vec::new();
+        for _ in 0..50 {
+            for list in &lists {
+                let went = std::time::Instant::now();
+                let lease = open(DIRECT, list).unwrap();
+                all.push(went.elapsed().as_nanos() as f64 / 1e3);
+                // SAFETY: the list opened above.
+                unsafe { list.Close() }.unwrap();
+                lease.closed();
+            }
+        }
+        all.sort_by(f64::total_cmp);
+        let mean = all.iter().sum::<f64>() / all.len() as f64;
+        println!(
+            "opening a list: {:.2} us in the middle, {mean:.2} on average, {:.2} at 99%",
+            all[all.len() / 2],
+            all[all.len() * 99 / 100]
+        );
+    }
 
     #[test]
     fn draining_allocators_keeps_the_per_kind_vector_allocation() {
@@ -281,6 +310,27 @@ pub(crate) fn open(kind: usize, list: &ID3D12GraphicsCommandList) -> windows::co
     // SAFETY: a closed list of ours, onto an allocator of its type no other
     // list is recording on.
     open_with(kind, |allocator| unsafe { list.Reset(allocator, None) }).map(|(lease, ())| lease)
+}
+
+/// Opens the closed list `list`, of `kind`, on an allocator of its own, for
+/// another thread to record: no thread's frame holds that allocator, so it is
+/// reset once this list's lease is back.
+pub(crate) fn open_ahead(
+    kind: usize,
+    list: &ID3D12GraphicsCommandList,
+) -> windows::core::Result<Lease> {
+    let pooled = take(kind, false)?;
+    claim(&pooled, crate::queue::presented());
+    let lease = Lease {
+        pooled,
+        recording: AtomicBool::new(true),
+    };
+    COUNTS[LISTS].fetch_add(1, Relaxed);
+    crate::host::validation::opened(list);
+    // SAFETY: a closed list of ours, onto an allocator of its type that is
+    // this list's alone.
+    unsafe { list.Reset(&lease.pooled.allocator, None) }?;
+    Ok(lease)
 }
 
 /// A new list of `kind`, open for recording on one of this thread's

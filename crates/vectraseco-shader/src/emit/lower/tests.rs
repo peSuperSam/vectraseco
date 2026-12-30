@@ -16,6 +16,54 @@ pub(crate) fn f16_bits_rne_model(x: u32, ftz: bool) -> u32 {
 }
 
 #[cfg(test)]
+mod class_tests {
+    use super::class_magnitudes;
+
+    /// The class of `x`, as the console numbers them.
+    fn class(x: u32, f16: bool) -> u32 {
+        let (exp, sign, top, quiet) = if f16 { (10, 15, 0x1F, 1 << 9) } else { (23, 31, 0xFF, 1 << 22) };
+        let (e, m) = (x >> exp & top, x & ((1 << exp) - 1));
+        if e == top && m != 0 {
+            return u32::from(x & quiet != 0);
+        }
+        let positive = match (e, m) {
+            (0, 0) => 6,
+            (0, _) => 7,
+            (e, _) if e == top => 9,
+            _ => 8,
+        };
+        if x >> sign & 1 != 0 { 11 - positive } else { positive }
+    }
+
+    #[test]
+    fn a_range_of_magnitudes_answers_as_the_classes_do() {
+        let halves: Vec<u32> = (0..=0xFFFF).collect();
+        let edges = [0, 1, 0x7F_FFFF, 0x80_0000, 0x3F80_0000, 0x7F7F_FFFF, 0x7F80_0000, 0x7F80_0001];
+        let edges = edges.into_iter().chain([0x7FBF_FFFF, 0x7FC0_0000, 0x7FFF_FFFF]);
+        let floats: Vec<u32> = edges.flat_map(|x| [x, x | 0x8000_0000]).collect();
+        let mut ranges = 0;
+        for mask in 0..1 << 10 {
+            for (f16, values) in [(true, &halves), (false, &floats)] {
+                let Some((lo, end)) = class_magnitudes(mask, f16) else { continue };
+                ranges += 1;
+                let magnitude = if f16 { 0x7FFF } else { 0x7FFF_FFFF };
+                for &x in values {
+                    let got = (lo..end).contains(&(x & magnitude));
+                    assert_eq!(got, mask >> class(x, f16) & 1 != 0, "{x:#x} of {mask:#x} (f16 {f16})");
+                }
+            }
+        }
+        // None, and each run of the six kinds.
+        assert_eq!(ranges, 2 * (1 + 21));
+        assert_eq!(class_magnitudes(0x204, false), Some((0x7F80_0000, 0x7F80_0001)));
+        // One sign alone, and kinds that do not follow each other.
+        for mask in [0x200, 0x004, 0x040, 0x264] {
+            assert_eq!(class_magnitudes(mask, false), None, "{mask:#x}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod rne_tests {
     use super::f16_bits_rne_model;
 

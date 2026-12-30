@@ -96,6 +96,13 @@ pub(crate) fn kept() -> [u64; 4] {
     ]
 }
 
+/// Every shader kept, for the memory map.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn all_kept() -> Vec<Arc<Shader>> {
+    let shaders = SHADERS.lock().unwrap_or_else(|e| e.into_inner());
+    shaders.iter().flat_map(HashMap::values).cloned().collect()
+}
+
 /// The shared container for `bytes`.
 fn shader(stage: &'static str, bytes: &[u8]) -> Arc<Shader> {
     shader_hashed(stage, bytes, blake3::hash(bytes))
@@ -143,6 +150,25 @@ pub(crate) struct Translated {
 }
 
 impl Shader {
+    /// The bytes it keeps: its container, then the host code of its
+    /// translation, quad mask variant and lists variant (empty where not
+    /// made), each with the room its block has.
+    #[cfg(feature = "diagnostics")]
+    pub(crate) fn kept_bytes(&self) -> [(&[u8], usize); 4] {
+        fn code(t: &OnceLock<Option<Translated>>) -> (&[u8], usize) {
+            match t.get() {
+                Some(Some(t)) => (&t.host.dxil, t.host.dxil.capacity()),
+                _ => (&[], 0),
+            }
+        }
+        [
+            (&self.container, self.container.len()),
+            code(&self.translated),
+            code(&self.quad),
+            code(&self.lists),
+        ]
+    }
+
     /// The translation, made on first use; a shader that does not
     /// translate is logged once.
     pub(crate) fn translated(&self) -> Option<&Translated> {

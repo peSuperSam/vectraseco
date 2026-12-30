@@ -67,6 +67,19 @@ static HEAP: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[global_allocator]
 static HEAP: vectraseco_gpu::Counting<mimalloc::MiMalloc> = vectraseco_gpu::Counting(mimalloc::MiMalloc);
 
+/// Whether `address` lies in a page mimalloc has in use, for the memory map
+/// of diagnostics builds (`vectraseco_gpu::allocator_holds`).
+#[cfg(feature = "diagnostics")]
+fn mimalloc_holds(address: usize) -> bool {
+    unsafe extern "C" {
+        // Of the library the `mimalloc` crate links.
+        fn mi_is_in_heap_region(p: *const std::ffi::c_void) -> bool;
+    }
+    // SAFETY: looks the address up in mimalloc's own table of pages, any
+    // address allowed, and reads nothing there.
+    unsafe { mi_is_in_heap_region(address as *const _) }
+}
+
 #[derive(Parser)]
 #[command(
     name = "vectraseco",
@@ -218,6 +231,9 @@ enum Command {
         /// Remove the "VectraSeco (shader heap)" profile (requires Administrator).
         #[arg(long, conflicts_with_all = ["mb", "exes"])]
         remove: bool,
+        /// Print only this executable's shader heap in MiB, 0 for the driver's own (the launcher's check).
+        #[arg(long, conflicts_with_all = ["mb", "remove", "exes"])]
+        read: bool,
         /// Extra executables to check by name or full path; --mb installs by basename.
         #[arg(long = "exe", value_name = "EXE")]
         exes: Vec<String>,
@@ -254,6 +270,8 @@ fn parse_budget_mb(value: &str) -> Result<u64, String> {
 fn main() -> Result<()> {
     agility::choose();
     vectraseco_core::logging::init();
+    #[cfg(feature = "diagnostics")]
+    vectraseco_gpu::allocator_holds(mimalloc_holds);
     vectraseco_tracy::thread_name("larp-main");
     vectraseco_tracy::wait_for_profiler();
     #[cfg(feature = "pgo-train")]
@@ -376,8 +394,10 @@ fn main() -> Result<()> {
         Command::ZipLogs => ziplogs::run(),
         Command::StartupReport { log } => startup_report::run(log),
         #[cfg(windows)]
-        Command::NvProfile { mb, remove, exes } => {
-            if remove {
+        Command::NvProfile { mb, remove, read, exes } => {
+            if read {
+                nvprofile::print_mb()
+            } else if remove {
                 nvprofile::remove()
             } else if let Some(mb) = mb {
                 let names = nvprofile::exe_names(Some(&nvprofile::own_name()), &exes);
@@ -393,6 +413,20 @@ fn main() -> Result<()> {
 mod tests {
     use super::{Cli, describe_game_dir, parse_budget_mb, title_profile_paths};
     use clap::Parser;
+
+    /// The memory map tells mimalloc's memory from the rest by this answer.
+    #[cfg(feature = "diagnostics")]
+    #[test]
+    fn mimalloc_answers_for_its_own_blocks_only() {
+        for size in [100usize, 100 << 10, 100 << 20] {
+            let block = vec![1u8; size];
+            assert!(super::mimalloc_holds(block.as_ptr() as usize), "{size}");
+        }
+        let on_the_stack = 0u8;
+        assert!(!super::mimalloc_holds(&raw const on_the_stack as usize));
+        assert!(!super::mimalloc_holds(super::main as *const () as usize));
+        assert!(!super::mimalloc_holds(0));
+    }
 
     #[test]
     fn budget_parser_accepts_positive_values_without_shift_overflow() {
@@ -436,6 +470,8 @@ mod tests {
             );
         }
         assert!(Cli::try_parse_from(["larp", "nv-profile", "--remove"]).is_ok());
+        assert!(Cli::try_parse_from(["larp", "nv-profile", "--read"]).is_ok());
+        assert!(Cli::try_parse_from(["larp", "nv-profile", "--read", "--mb", "2048"]).is_err());
         assert!(
             Cli::try_parse_from(["larp", "nv-profile", "--mb", "1024", "--exe", "other.exe"])
                 .is_ok()

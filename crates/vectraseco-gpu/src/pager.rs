@@ -326,6 +326,21 @@ fn auto_stream_budget(asked: u64, process_budget: u64, physical: u64) -> u64 {
     (process_budget.min(physical) / 3) & !0xFFFF
 }
 
+/// Whether a pool budget `asked` for (bytes) is more than a card with
+/// `physical` bytes of its own has room for beside the rest: a third of a
+/// card under 10 GiB, what [`auto_stream_budget`] gives at most. Past it
+/// the system moves the excess to the PC's memory: with 3000 MB asked for on
+/// a card of 8 GB, a session ran at about half the frames of one left at
+/// the automatic budget.
+pub fn past_card(asked: u64, physical: u64) -> bool {
+    physical != 0 && physical < (10 << 30) && asked > physical / 3
+}
+
+/// The pool budget the launch asked for, in bytes; 0 for none.
+pub fn asked_budget() -> u64 {
+    ASKED.load(Relaxed)
+}
+
 /// Where the title's pool budget came from: [`BUDGET_TITLES`] until
 /// [`lower_budget`] lowers it.
 static BUDGET_FROM: AtomicU8 = AtomicU8::new(BUDGET_TITLES);
@@ -379,6 +394,16 @@ fn lower_budget() {
     };
     let physical = crate::host::host().map_or(0, |h| h.adapter_memory());
     let process = crate::cardmem::figures().map_or(0, |f| f.budget);
+    if past_card(asked, physical) {
+        tracing::warn!(
+            "streamed memory: the Streaming budget asked for, {} MB, is more than this card of {} MB has room for: \
+             past the card's memory the frame rate can halve. Set it back to default (stream_budget in the settings \
+             menu, or no --stream-budget), {} MB here",
+            asked >> 20,
+            physical >> 20,
+            auto_stream_budget(0, process, physical) >> 20
+        );
+    }
     let asked = auto_stream_budget(asked, process, physical);
     if asked == 0 {
         return;
@@ -1504,8 +1529,22 @@ fn starved_by_asked_budget(r: Refused, from: u8) -> bool {
 }
 
 /// The WARN line, said once, of the refusals `r` said `since` the last under
-/// a `budget` (bytes) asked for at launch ([`starved_by_asked_budget`]).
-fn starved_line(r: Refused, since: Option<std::time::Duration>, budget: u64) -> String {
+/// a `budget` (bytes) asked for at launch ([`starved_by_asked_budget`]);
+/// `past`: more than the card has room for already ([`past_card`]), where a
+/// larger one is the wrong way out.
+fn starved_line(
+    r: Refused,
+    since: Option<std::time::Duration>,
+    budget: u64,
+    past: bool,
+) -> String {
+    let advice = if past {
+        "This card has no room for more: leave the Streaming budget (stream_budget in the settings menu, or \
+         --stream-budget) at default and lower the texture detail instead"
+    } else {
+        "If the card has the memory, raise the Streaming budget (stream_budget in the settings menu, or \
+         --stream-budget) or leave it at default"
+    };
     let since = since.map_or_else(
         || "since the start".to_owned(),
         |d| format!("in the last {} s", d.as_secs()),
@@ -1513,8 +1552,7 @@ fn starved_line(r: Refused, since: Option<std::time::Duration>, budget: u64) -> 
     format!(
         "streamed memory: the title's budget of {} MB was asked for at launch, and {} streamed loads were \
          refused for it {since}; the title asks for them again, so streamed models and textures stay \
-         lower-detail or missing. If the card has the memory, raise the Streaming budget (stream_budget \
-         in the settings menu, or --stream-budget) or leave it at default",
+         lower-detail or missing. {advice}",
         budget >> 20,
         r.budget,
     )
@@ -1570,7 +1608,9 @@ pub(crate) fn line(frames: f64) {
         let words = budget_from(from);
         tracing::info!("{}", refusals_line(r, since, used, budget, words));
         if starved_by_asked_budget(r, from) && !STARVED_SAID.swap(true, Relaxed) {
-            tracing::warn!("{}", starved_line(r, since, budget));
+            let physical = crate::host::host_if_initialized().map_or(0, |h| h.adapter_memory());
+            let past = past_card(budget, physical);
+            tracing::warn!("{}", starved_line(r, since, budget, past));
         }
     }
     // The registry walk and allocator lock below are only for the debug
@@ -1848,12 +1888,42 @@ mod tests {
         let room = refused(0, 0, 1_000_000, 0);
         assert!(!starved_by_asked_budget(room, BUDGET_ASKED));
 
-        let line = starved_line(storm, Some(Duration::from_secs(60)), 2600 << 20);
+        let line = starved_line(storm, Some(Duration::from_secs(60)), 2600 << 20, false);
         assert!(line.contains("2600 MB"), "{line}");
         assert!(line.contains("28034417 streamed loads"), "{line}");
         assert!(line.contains("in the last 60 s"), "{line}");
         assert!(line.contains("stream_budget"), "{line}");
         assert!(line.contains("--stream-budget"), "{line}");
+        assert!(line.contains("raise the Streaming budget"), "{line}");
+        // Past the card's room, a larger one is never the advice.
+        let line = starved_line(storm, None, 3000 << 20, true);
+        assert!(!line.contains("raise"), "{line}");
+        assert!(line.contains("at default"), "{line}");
+    }
+
+    #[test]
+    fn a_budget_past_a_third_of_a_small_card_is_too_much() {
+        let mb = |n: u64| n << 20;
+        // Cards of 8 GB as they report themselves, one of 6, one of 10.
+        for (asked, card, past) in [
+            (3000, 8133, true),
+            (3000, 8192, true),
+            (2500, 8133, false),
+            (0, 8133, false),
+            (3000, 6144, true),
+            (2000, 6144, false),
+            (4000, 10_053, true),
+            (3000, 10_053, false),
+            // With room, or not known: the player's word.
+            (6000, 12_282, false),
+            (6000, 0, false),
+        ] {
+            assert_eq!(past_card(mb(asked), mb(card)), past, "{asked} on {card}");
+        }
+        // The automatic one never is.
+        for card in [mb(4096), mb(6144), mb(8133), mb(10_053)] {
+            assert!(!past_card(auto_stream_budget(0, card, card), card));
+        }
     }
 
     #[test]

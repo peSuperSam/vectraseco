@@ -450,6 +450,62 @@ pub(crate) fn writes(start: usize, end: usize) -> Option<(u64, Vec<(usize, u64)>
     writes_marked(start, end, None)
 }
 
+/// [`writes`] with the kernel asked now, whatever was asked ahead
+/// ([`ask_ahead`], [`ask_once`]): the answer holds every write made before
+/// the call, which one from an asking ahead does not. `None`, with nothing
+/// guarded, where the memory is not write-watched memory of one reservation.
+pub(crate) fn writes_fresh(start: usize, end: usize) -> Option<(u64, Vec<(usize, u64)>)> {
+    use windows_sys::Win32::System::Memory::GetWriteWatch;
+    const WRITE_WATCH_FLAG_RESET: u32 = 1;
+    let (first, last) = (start / PAGE, end.div_ceil(PAGE));
+    let mut j = journal_write();
+    let j = &mut *j;
+    if known_view(&guards(), first) {
+        return None;
+    }
+    let mut count = (last - first) * PAGE / KERNEL_PAGE;
+    j.found.resize(count.max(j.found.len()), 0);
+    let mut granularity = 0;
+    // SAFETY: the answer buffer holds `count` entries.
+    let failed = crate::vmcalls::timed(
+        || unsafe {
+            crate::record_stats::watch();
+            GetWriteWatch(
+                WRITE_WATCH_FLAG_RESET,
+                (first * PAGE) as *const _,
+                (last - first) * PAGE,
+                j.found.as_mut_ptr().cast(),
+                &mut count,
+                &mut granularity,
+            )
+        },
+        |r| {
+            if *r == 0 {
+                crate::vmcalls::Vm::Watch
+            } else {
+                crate::vmcalls::Vm::WatchFailed
+            }
+        },
+    ) != 0;
+    if failed {
+        return None;
+    }
+    j.asked += 1;
+    let now = j.asked;
+    let Journal { found, written, .. } = j;
+    let mut last_page = usize::MAX;
+    for &at in &found[..count] {
+        let page = at / PAGE;
+        if page != last_page {
+            last_page = page;
+            written.insert(page, now);
+        }
+    }
+    let mut out = Vec::new();
+    written.extend_noted(first, last, None, &mut out);
+    Some((now, out))
+}
+
 /// [`writes`] that also records per-2 MiB chunk write marks into `marks` under
 /// the same journal lock (`VSECO_COLD_SKIP`, `crate::shadow::cold_skip`).
 pub(crate) fn writes_marked(

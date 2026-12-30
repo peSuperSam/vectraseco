@@ -404,6 +404,7 @@ pub(crate) struct Stage {
     /// heap's structure slots show (`crate::rt::heap_structures`).
     pub(crate) heap_structures: bool,
     /// The stage runs its program's quad mask variant (`Shader::quad_translated`).
+    #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
     pub(crate) quad: bool,
     /// It runs the translation that reads every table constant view through the
     /// lists (`Shader::lists_translated`): its pipeline's root SRVs of them passed 64 dwords.
@@ -436,6 +437,17 @@ pub(crate) struct Plan {
     /// The table constant views it reads through root SRVs of their own
     /// (`direct_constants`): their entries are in no list of `tables`.
     pub(crate) direct: Vec<vectraseco_shader::emit::DirectConstant>,
+    /// Of its [`Translated`], as named there: a bind that asked the shader
+    /// itself waited for its memory, which nothing had brought.
+    pub(crate) stores: bool,
+    pub(crate) stores_by_address: bool,
+    pub(crate) stores_images: bool,
+    pub(crate) replaced: bool,
+    pub(crate) threads: Option<[u32; 3]>,
+    /// It moves halves through some view (`half_views`).
+    pub(crate) half_views: bool,
+    /// Its user data (`HostShader::user_data`).
+    pub(crate) user_data: Vec<vectraseco_shader::emit::UserData>,
 }
 
 /// One table of a [`Plan`].
@@ -599,6 +611,13 @@ impl Plan {
             table_used,
             tables,
             direct: host.direct_constants.clone(),
+            stores: t.stores,
+            stores_by_address: t.stores_by_address,
+            stores_images: t.stores_images,
+            replaced: t.replaced,
+            threads: t.threads,
+            half_views: !host.half_views.is_empty(),
+            user_data: host.user_data.clone(),
         }
     }
 
@@ -609,9 +628,42 @@ impl Plan {
 }
 
 impl Stage {
+    /// Its program, for diagnostics: a bind reads the [`Plan`], since the shader's
+    /// memory is cold there.
+    #[cfg(any(test, feature = "diagnostics"))]
     pub(crate) fn translated(&self) -> &Translated {
         translation(&self.shader, self.quad, self.lists)
             .expect("host pipelines are made from translated shaders")
+    }
+}
+
+/// Asks for what a bind of `stages` reads, ahead of it: a pipeline a list
+/// has not had lately is cold, and the bind waited for its parts one after
+/// the other. First the stages alone, as the rest is found through them
+/// ([`tables_ahead`]).
+#[inline]
+pub(crate) fn stages_ahead(stages: &[Stage]) {
+    crate::ahead::all(stages);
+}
+
+/// Asks for what `stages` point at, some work after [`stages_ahead`].
+#[inline]
+pub(crate) fn tables_ahead(stages: &[Stage]) {
+    for stage in stages {
+        crate::ahead::all(&stage.plan.tables);
+        crate::ahead::all(&stage.root_cbvs);
+        crate::ahead::all(&stage.root_srvs);
+        crate::ahead::all(&stage.plan.direct);
+        crate::ahead::all(&stage.plan.user_data);
+    }
+}
+
+/// Asks for the bits of the entries `tables` name, once [`tables_ahead`]
+/// brought the tables.
+#[inline]
+pub(crate) fn bits_ahead(tables: &[TablePlan]) {
+    for table in tables {
+        crate::ahead::line(table.named_bits.as_ptr());
     }
 }
 
@@ -2212,6 +2264,192 @@ mod direct_tests {
         let plan = Plan::of(&t);
         assert!(!plan.lists && plan.tables.is_empty() && plan.table_used.is_empty());
         assert_eq!(plan.direct, [d]);
+    }
+
+    /// What a bind's walk of a pipeline's stages costs, the stages cold: as it
+    /// is and asked for ahead ([`stages_ahead`]); and what the asking costs
+    /// with all of it warm. The stages' shape is a guess. (Each stage's root
+    /// views and direct constants in one list of their own: a third slower.)
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn what_a_walk_of_cold_stages_costs() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        let used = |slot: u8, entry: u32| UsedResource {
+            kind: ResourceType::Srv,
+            root: vectraseco_shader::RootType::Table,
+            table_offset_dwords: entry * 8,
+            lower_bound: 0,
+            stride: 0,
+            dwords: 4,
+            user_data: slot,
+            slot,
+        };
+        let mut state = 12345u64;
+        let mut next = move |below: u64| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 32) % below
+        };
+        const PIPELINES: usize = 1_000;
+        let mut junk: Vec<Vec<u8>> = Vec::new();
+        let mut pipelines: Vec<Vec<Stage>> = Vec::new();
+        for _ in 0..PIPELINES {
+            let mut stages = Vec::new();
+            for _ in 0..2 {
+                let (tables, direct) = (1 + next(3) as u8, next(4) as u8);
+                let mut host = vectraseco_shader::emit::host::stub_ps();
+                host.user_data = (0..2 + next(6) as u32)
+                    .map(|index| vectraseco_shader::emit::UserData {
+                        index,
+                        slot: 0,
+                        root: vectraseco_shader::RootType::Constants,
+                        dword: index,
+                    })
+                    .collect();
+                host.direct_constants = (0..direct)
+                    .map(|k| DirectConstant {
+                        root_slot: SLOT_DIRECT_BASE + k,
+                        table_param: 1,
+                        entry: 90 + u32::from(k),
+                        end: 256,
+                    })
+                    .collect();
+                let t = Translated {
+                    host,
+                    used: (0..tables)
+                        .flat_map(|slot| (0..6).map(move |k| (slot, k * 9)))
+                        .map(|(slot, entry)| used(slot, entry))
+                        .collect(),
+                    stores: false,
+                    stores_by_address: false,
+                    stores_images: false,
+                    threads: None,
+                    replaced: false,
+                };
+                let plan = Plan::of(&t);
+                let root_cbvs: Vec<(u8, u32)> = (0..next(3) as u8).map(|k| (k, 1)).collect();
+                let root_srvs: Vec<(u8, u32)> = std::iter::once(SLOT_TABLES)
+                    .chain((0..next(3) as u8).map(|k| 5 + k))
+                    .chain((0..direct).map(|k| SLOT_DIRECT_BASE + k))
+                    .map(|slot| (slot, 2))
+                    .collect();
+                let cell = OnceLock::new();
+                let _ = cell.set(Some(t));
+                junk.push(vec![1; 64 + next(4000) as usize]);
+                stages.push(Stage {
+                    shader: Arc::new(Shader {
+                        stage: "ps",
+                        hash: "0".to_owned(),
+                        container: Arc::from([]),
+                        translated: cell,
+                        quad: OnceLock::new(),
+                        lists: OnceLock::new(),
+                    }),
+                    user_data: None,
+                    root_cbvs,
+                    root_srvs,
+                    root_uavs: Vec::new(),
+                    walks_listed: false,
+                    heap_structures: false,
+                    quad: false,
+                    lists: false,
+                    plan,
+                });
+                junk.push(vec![1; 64 + next(4000) as usize]);
+            }
+            pipelines.push(stages);
+        }
+        // Some work of the processor's own, as the driver's calls between.
+        let work = |steps: u32| {
+            let mut x = 1u64;
+            for _ in 0..steps {
+                x = black_box(x.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            }
+            x
+        };
+        // What `bind` and `stage_lists` read of the plan where they read it.
+        let walk = |stage: &Stage, ahead: bool| {
+            let mut sum = u64::from(stage.plan.stores);
+            if ahead {
+                bits_ahead(&stage.plan.tables);
+            }
+            for table in &stage.plan.tables {
+                sum += work(30) & 1;
+                sum += u64::from(table.slot);
+                sum += u64::from(table.indexed.is_empty());
+                sum += u64::from(table.halves.last().is_none_or(|&k| k < 64));
+                sum += u64::from(table.every_slot) + table.named.len() as u64;
+                sum += u64::from(table.half_dwords.is_empty());
+                sum += u64::from(table.named_bits.iter().any(|&b| b & 1 << 60 != 0));
+            }
+            sum += work(30) & 1;
+            for u in &stage.plan.user_data {
+                sum += u64::from(u.index + u.dword);
+            }
+            sum += work(10) & 1;
+            for (views, srv) in [(&stage.root_cbvs, false), (&stage.root_srvs, true)] {
+                for &(slot, param) in views {
+                    sum += u64::from(param) + u64::from(slot);
+                    if srv && vectraseco_shader::emit::is_direct_constant_slot(slot) {
+                        let d = stage.plan.direct.iter().find(|d| d.root_slot == slot);
+                        let d = d.unwrap();
+                        sum += u64::from(d.entry + d.end) + u64::from(d.table_param);
+                    }
+                    sum += work(10) & 1;
+                }
+            }
+            sum
+        };
+        let mut other = vec![1u64; 128 << 17];
+        let mut order: Vec<usize> = (0..PIPELINES).collect();
+        println!(
+            "a stage is {} bytes, a table's plan {}",
+            size_of::<Stage>(),
+            size_of::<TablePlan>()
+        );
+        // Between: the work from the bind's start to the stages.
+        for between in [50, 300] {
+            let mut took = [0u128; 4];
+            for round in 0..60 {
+                for k in (1..PIPELINES).rev() {
+                    order.swap(k, next(k as u64 + 1) as usize);
+                }
+                for step in 0..took.len() {
+                    let form = (step + round) % took.len();
+                    let (cold, ahead) = (form < 2, form % 2 == 1);
+                    if cold {
+                        other.iter_mut().for_each(|x| *x = x.wrapping_mul(3));
+                    } else {
+                        for &p in &order[..200] {
+                            let p = &pipelines[p];
+                            black_box(p.iter().map(|s| walk(s, false)).sum::<u64>());
+                        }
+                    }
+                    let went = Instant::now();
+                    for &p in &order[..200] {
+                        let p = &pipelines[p];
+                        if ahead {
+                            stages_ahead(p);
+                        }
+                        black_box(work(between));
+                        if ahead {
+                            tables_ahead(p);
+                        }
+                        black_box(p.iter().map(|s| walk(s, ahead)).sum::<u64>());
+                    }
+                    took[form] += went.elapsed().as_nanos();
+                }
+            }
+            let [cold, ahead, warm, warm_ahead] = took.map(|t| t as f64 / (60.0 * 200.0));
+            println!(
+                "a pipeline's walk, {between} steps before it: cold {cold:.0} ns, asked ahead \
+                 {ahead:.0}; warm {warm:.0}, asked ahead {warm_ahead:.0}"
+            );
+        }
+        black_box((&junk, &other));
     }
 
     /// A stage of 40 dwords beside one whose root SRVs of table constant views

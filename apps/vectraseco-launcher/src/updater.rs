@@ -552,14 +552,53 @@ fn safe_zip_path(name: &str) -> Option<PathBuf> {
     (!relative.as_os_str().is_empty()).then_some(relative)
 }
 
-fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
+/// Ordered by the SemVer precedence rules: the derived order follows the fields
+/// (and the variants of `Identifier`) as they are declared.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Version {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    /// A final version ranks above every pre-release of the same numbers.
+    is_final: bool,
+    pre: Vec<Identifier>,
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Identifier {
+    Number(u64),
+    Text(String),
+}
+
+/// Loose on purpose: a leading `v`, a missing minor or patch and `+build`
+/// (ignored) are accepted.
+fn parse_version(text: &str) -> Option<Version> {
     let text = text.trim().trim_start_matches(['v', 'V']);
-    let numeric = text.split(['-', '+']).next()?;
+    let text = text.split('+').next()?;
+    let (numeric, pre) = match text.split_once('-') {
+        Some((numeric, pre)) => (numeric, Some(pre)),
+        None => (text, None),
+    };
     let mut parts = numeric.split('.');
     let major = parts.next()?.parse().ok()?;
     let minor = parts.next().unwrap_or("0").parse().ok()?;
     let patch = parts.next().unwrap_or("0").parse().ok()?;
-    Some((major, minor, patch))
+    let is_final = pre.is_none();
+    let pre = match pre {
+        Some(pre) => pre.split('.').map(parse_identifier).collect::<Option<_>>()?,
+        None => Vec::new(),
+    };
+    Some(Version { major, minor, patch, is_final, pre })
+}
+
+fn parse_identifier(text: &str) -> Option<Identifier> {
+    if text.is_empty() {
+        None
+    } else if text.bytes().all(|byte| byte.is_ascii_digit()) {
+        text.parse().ok().map(Identifier::Number)
+    } else {
+        Some(Identifier::Text(text.to_owned()))
+    }
 }
 
 fn get(url: &str, timeout: Duration) -> Result<ureq::http::Response<ureq::Body>> {
@@ -684,6 +723,65 @@ mod tests {
         assert_eq!(releases.len(), 2);
         assert!(releases[0].installable && releases[0].is_newer);
         assert!(!releases[1].installable && releases[1].is_current);
+    }
+
+    #[test]
+    fn versions_are_ordered_by_semver_precedence() {
+        let order = [
+            "0.1.4",
+            "0.1.5-1",
+            "0.1.5-alpha",
+            "0.1.5-alpha.1",
+            "0.1.5-beta.1",
+            "0.1.5-beta.2",
+            "0.1.5-beta.10",
+            "0.1.5-rc.1",
+            "0.1.5",
+            "0.1.6-beta.1",
+        ];
+        for (i, older) in order.iter().enumerate() {
+            for (j, newer) in order.iter().enumerate() {
+                assert_eq!(is_newer_version(newer, older), j > i, "{newer} over {older}");
+            }
+        }
+    }
+
+    #[test]
+    fn loose_version_forms_are_read_and_unreadable_ones_are_neither_newer_nor_current() {
+        for (loose, exact) in [
+            (" v0.1.5 ", "0.1.5"),
+            ("V0.1", "0.1.0"),
+            ("1", "1.0.0"),
+            ("0.1.5+build-7", "0.1.5"),
+            ("v0.1.5-beta.1+abc", "0.1.5-beta.1"),
+        ] {
+            assert!(parse_version(loose) == parse_version(exact), "{loose}");
+            assert!(parse_version(loose).is_some(), "{loose}");
+        }
+        for bad in ["", "nightly", "v", "0.x.1", "0.1.5-", "0.1.5-beta..1"] {
+            assert!(parse_version(bad).is_none(), "{bad}");
+            assert!(!is_newer_version(bad, "0.1.0") && !is_newer_version("0.1.0", bad), "{bad}");
+            if valid_tag(bad) {
+                let releases = parse_releases(&serde_json::json!([{"tag_name": bad}]), bad).unwrap();
+                assert!(!releases[0].is_newer && !releases[0].is_current, "{bad}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_beta_user_is_offered_the_final_version_and_only_the_exact_one_is_current() {
+        let json = serde_json::json!([
+            {"tag_name": "v0.1.5"},
+            {"tag_name": "v0.1.5-beta.2", "prerelease": true},
+            {"tag_name": "v0.1.5-beta.1", "prerelease": true}
+        ]);
+        let marks = |current: &str| -> Vec<(bool, bool)> {
+            let releases = parse_releases(&json, current).unwrap();
+            releases.iter().map(|item| (item.is_newer, item.is_current)).collect()
+        };
+        assert_eq!(marks("0.1.5-beta.1"), [(true, false), (true, false), (false, true)]);
+        assert_eq!(marks("0.1.5-beta.2"), [(true, false), (false, true), (false, false)]);
+        assert_eq!(marks("0.1.5"), [(false, true), (false, false), (false, false)]);
     }
 
     #[test]

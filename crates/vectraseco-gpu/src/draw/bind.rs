@@ -38,6 +38,12 @@ impl State {
             crate::cardzones::mark(list, self.targets_key | 2, || self.targets_name());
         }
         let l = &list.list;
+        // By host object: a title pipeline released and another made at its
+        // address is another host pipeline (the list keeps the old one).
+        let another = self.host_pipeline != p.pso.as_raw() as usize;
+        if another {
+            crate::pipeline::host::stages_ahead(&p.stages);
+        }
         CAST_USE.with_borrow_mut(CastUse::clear);
         #[cfg(feature = "diagnostics")]
         self.watch_picks(p, compute);
@@ -73,9 +79,8 @@ impl State {
                 }
             }
         });
-        // By host object: a title pipeline released and another made at its
-        // address is another host pipeline (the list keeps the old one).
-        if self.host_pipeline != p.pso.as_raw() as usize {
+        if another {
+            crate::pipeline::host::tables_ahead(&p.stages);
             // SAFETY: an open list and a live pipeline.
             unsafe { l.SetPipelineState(&p.pso) };
             self.host_pipeline = p.pso.as_raw() as usize;
@@ -89,7 +94,6 @@ impl State {
             }
         }
         for stage in &p.stages {
-            let t = stage.translated();
             let plan = &stage.plan;
             // Diagnostics, with the fed heap's check: what the stage's roots
             // and tables ask of the fed heap is this program's.
@@ -112,7 +116,7 @@ impl State {
             if plan.memory && !plan.structures && !crate::rt::walks_unbuilt(&stage.shader.hash) {
                 return false;
             }
-            STORES.set(t.stores);
+            STORES.set(plan.stores);
             #[cfg(feature = "diagnostics")]
             crate::nullviews::begin();
             // A stage that reads a view descriptor through a table reads
@@ -120,7 +124,7 @@ impl State {
             let mut made = std::mem::take(&mut self.scratch.made);
             made.clear();
             let list_view = if plan.lists {
-                match self.table_lists(list, t, plan, compute, &mut made) {
+                match self.table_lists(list, plan, compute, &mut made) {
                     Some(view) => Some(view),
                     None => {
                         made.clear();
@@ -151,13 +155,13 @@ impl State {
             }
             // What the shader stores through root views and raw addresses is
             // copied back into title memory afterwards.
-            let writes = t.stores;
+            let writes = plan.stores;
             // Title memory by address: what the shader finds it by.
             let memory = if plan.memory {
                 // A shader that stores only through its views declares no copy of title memory
                 // by address written (every one was, each list: GBs a frame compared on the
                 // CPU).
-                let writes = writes && t.stores_by_address;
+                let writes = writes && plan.stores_by_address;
                 let Some(ready) = self.memory_ready(list, compute, writes) else {
                     once!(
                         "draw: dropped, its shader reads title memory by address and no view heap holds its views"
@@ -172,7 +176,7 @@ impl State {
                 let mut values = std::mem::take(&mut self.scratch.values);
                 values.clear();
                 values.resize(dwords as usize, 0);
-                for u in &t.host.user_data {
+                for u in &plan.user_data {
                     if u.root == RootType::Other(vectraseco_shader::emit::USER_VIEW_BIAS) {
                         let roots = if compute {
                             &self.compute
@@ -190,9 +194,9 @@ impl State {
                             self.host_word(compute, kind, u.slot, u.dword, memory.as_ref());
                         continue;
                     }
-                    let listed = made
-                        .iter()
-                        .find(|m| m.0 == u.slot && u.root == RootType::Table);
+                    let listed = (u.root == RootType::Table)
+                        .then(|| made.iter().find(|m| m.0 == u.slot))
+                        .flatten();
                     values[u.index as usize] = match listed {
                         Some(&(_, offset)) => offset,
                         None => self.user_value(compute, u.slot, u.root, u.dword),
@@ -387,10 +391,10 @@ impl State {
             crate::formatviews::both_ways(&p.name);
         }
         // What this draw's shaders store, a later read may see: copies made before are stale then.
-        if p.stages.iter().any(|s| {
-            let t = s.translated();
-            t.stores || t.stores_images
-        }) {
+        if p.stages
+            .iter()
+            .any(|s| s.plan.stores || s.plan.stores_images)
+        {
             list.note_card_write();
         }
         true

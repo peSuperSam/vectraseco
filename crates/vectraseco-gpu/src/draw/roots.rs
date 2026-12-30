@@ -174,15 +174,21 @@ fn ahead_of_build(table: u64, layout: u64) {
 #[derive(Default)]
 pub(super) struct Sent {
     had: [Vec<Had>; 2],
+    /// The parameters under 64 set since the root signature, a bit each: at
+    /// the others `had` holds what an earlier signature's was, so a new one
+    /// drops them all at once. (A root signature holds 64 at the most.)
+    since: [u64; 2],
 }
 
 impl Sent {
     /// A root signature was set at the bind point: none of its arguments is
     /// known.
     pub(super) fn begin(&mut self, compute: bool) {
-        self.had[usize::from(compute)]
-            .iter_mut()
-            .for_each(|h| h.kind = 0);
+        self.since[usize::from(compute)] = 0;
+        // (None there but for a parameter no root signature has.)
+        for h in self.had[usize::from(compute)].iter_mut().skip(64) {
+            h.kind = 0;
+        }
     }
 
     pub(super) fn forget(&mut self, compute: bool, param: u32) {
@@ -196,7 +202,15 @@ impl Sent {
         if had.len() <= param as usize {
             had.resize_with(param as usize + 1, Had::default);
         }
-        &mut had[param as usize]
+        let h = &mut had[param as usize];
+        if param < 64 {
+            let (since, bit) = (&mut self.since[usize::from(compute)], 1 << param);
+            if *since & bit == 0 {
+                *since |= bit;
+                h.kind = 0;
+            }
+        }
+        h
     }
 
     /// Sets the view at address `value`, or the table at handle `value`, at

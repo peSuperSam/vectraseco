@@ -415,6 +415,7 @@ pub(crate) fn host() -> Option<&'static Host> {
         }
         Err(e) => {
             tracing::error!(error = %e, "host device: no D3D12 device; command lists will not run");
+            caps::refuse_without_barriers();
             None
         }
     })
@@ -811,6 +812,7 @@ impl Host {
                     host: self.fences.clone(),
                     state: Mutex::new(ClockState {
                         sent: [0; 2],
+                        mark: Default::default(),
                         idle: [Some(now); 2],
                         none: None,
                         waits: Default::default(),
@@ -880,7 +882,7 @@ impl Host {
         // was sent to it so far has run, until the other reaches `value`.
         if let Some(clock) = self.card_clock() {
             let mut state = clock.state.lock().unwrap_or_else(|e| e.into_inner());
-            let before = state.sent[queue];
+            let before = state.mark[queue];
             state.waits[queue].push_back((before, value));
             drop(state);
             clock.waits[queue].notify_one();
@@ -1063,7 +1065,7 @@ impl Host {
 
     /// Whether host queue `of` still has work signalled above `floor` that
     /// the card has not completed, checked without taking the `waited` or line locks.
-    fn has_flights(&self, of: usize, floor: u64) -> bool {
+    pub(crate) fn has_flights(&self, of: usize, floor: u64) -> bool {
         let latest = self.signalled[of].load(Ordering::Acquire);
         if latest <= floor {
             return false;
@@ -1569,7 +1571,10 @@ impl Host {
                 &[list.list.cast().ok()],
             )
         });
-        self.card_sent(crate::queues::GRAPHICS);
+        match &fence {
+            Ok(value) => self.card_sent_behind(crate::queues::GRAPHICS, *value),
+            Err(_) => self.card_sent(crate::queues::GRAPHICS),
+        }
         let fence = match fence {
             Ok(fence) => fence,
             Err(e) => fail(format_args!(
@@ -1605,29 +1610,28 @@ impl Host {
         number
     }
 
-    /// Runs [`sweep`] outside `self.submitted.lock()` before a submission starts:
+    /// Has [`sweep`] run by a thread of its own ([`sweep_apart`]), outside
+    /// `self.submitted.lock()`, if one is due before a submission starts:
     /// immediately when no flights are in the air, or after [`SWEEP_SETTLE_MS`]
     /// while flights stay in the air.
     fn sweep(&self, late: bool) {
         release_early(self);
         tick();
         let behind = late && flying();
-        // Before this submission counts as started: what the sweep lets go
-        // of is named by no list, and nothing runs now (behind flights the
-        // sweep waits for a submission that finds none in the air: there is
-        // one at every present).
+        // The submission does not wait for it: what the sweep lets go of is
+        // named by no list and was not asked for in the last frames, and it
+        // goes through `retire_release`, behind every submission started.
         // When flights stay in the air beyond `SWEEP_SETTLE_MS`, run sweep
         // without draining the GPU pipeline: stage::sweep and shadow::let_go_idle
         // guard in-flight resources via IDLE_FRAMES, refcounts, and deferred
         // retirement (`retire_release`).
-        static SWEPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         static SWEEPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         let now = now_ms();
         if should_sweep_before_submit(behind, now, SWEPT.load(Ordering::Relaxed))
-            && let Some(_guard) = try_enter_sweep(&SWEEPING)
+            && sweep_due(now)
+            && let Some(guard) = try_enter_sweep(&SWEEPING)
         {
-            sweep();
-            SWEPT.store(now_ms(), Ordering::Relaxed);
+            sweep_apart(guard);
         }
     }
 
@@ -2163,7 +2167,10 @@ impl Host {
                 self.behind_copies(queue);
                 self.send_groups(submitted, queue, &lists, &ends)
             });
-            self.card_sent(queue);
+            match &signalled {
+                Ok((_, fence)) => self.card_sent_behind(queue, *fence),
+                Err(_) => self.card_sent(queue),
+            }
             crate::submitzones::to(crate::submitzones::Place::After);
             let (marks, fence) = match signalled {
                 Ok(sent) => sent,
@@ -2258,7 +2265,7 @@ impl Host {
                 let waited = self
                     .send_lists(submitted, crate::queues::GRAPHICS, group)
                     .and_then(|value| {
-                        self.card_sent(crate::queues::GRAPHICS);
+                        self.card_sent_behind(crate::queues::GRAPHICS, value);
                         self.fences[crate::queues::GRAPHICS].SetEventOnCompletion(value, self.event)
                     });
                 match waited {
@@ -2589,7 +2596,7 @@ use window::*;
 
 mod alloc;
 mod memio;
-pub(crate) use memio::{copy_mapped, on_wine, read_into, read_title, write_mapped};
+pub(crate) use memio::{copy_mapped, copy_title, on_wine, read_into, read_passed, read_title, write_mapped};
 mod diag;
 pub use diag::{on_every_report, on_failure, on_frame_thread, on_report};
 pub(crate) use diag::{
@@ -2640,6 +2647,7 @@ pub(crate) use retire::{
 };
 use retire::*;
 
+mod caps;
 mod device;
 pub(crate) use device::{mesh_shaders_supported, raytracing_tier, tier_text};
 #[cfg(test)]

@@ -316,8 +316,45 @@ unsafe impl Sync for FrameSet {}
 struct SetInner {
     slots: Vec<u32>,
     resources: Vec<ID3D12Resource>,
+    /// The one of `resources` last asked for, by address (0: none yet): the
+    /// next view mostly shows the same one.
+    last: usize,
     /// Its views, by their place in the set (what a record carries).
-    framed: Vec<Arc<Framed>>,
+    framed: Blocks<Framed>,
+}
+
+/// How many things a block of [`Blocks`] holds.
+const BLOCK_OF: usize = 64;
+
+/// Things given one after another and dropped together, in blocks that are
+/// never grown: each stays at its address until all go, moves of the
+/// `Blocks` itself included.
+struct Blocks<T>(Vec<Vec<T>>);
+
+impl<T> Default for Blocks<T> {
+    fn default() -> Self {
+        Blocks(Vec::new())
+    }
+}
+
+impl<T> Blocks<T> {
+    /// Takes `thing`: where it lies from now on.
+    fn push(&mut self, thing: T) -> *const T {
+        if self.0.last().is_none_or(|b| b.len() == BLOCK_OF) {
+            self.0.push(Vec::with_capacity(BLOCK_OF));
+        }
+        let last = self.0.len() - 1;
+        let block = &mut self.0[last];
+        let at = block.len();
+        // (Below the capacity it was made with: nothing moves.)
+        block.push(thing);
+        // SAFETY: `at` is the place just filled.
+        unsafe { block.as_ptr().add(at) }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &T> {
+        self.0.iter().flatten()
+    }
 }
 
 /// Sets not yet ended, now (the slots they hold are counted from
@@ -355,7 +392,7 @@ impl FrameSet {
         heap: &Heap,
         framed: Framed,
         resource: Option<ID3D12Resource>,
-    ) -> (Arc<Framed>, u32) {
+    ) -> (*const Framed, u32) {
         use windows::core::Interface;
         let slot = framed.slot;
         // Before it is among the set's views: a change that does not find
@@ -369,21 +406,24 @@ impl FrameSet {
         if framed.range.1 > FRAMED_TO.load(SeqCst) {
             FRAMED_TO.fetch_max(framed.range.1, SeqCst);
         }
-        let framed = Arc::new(framed);
-        heap.framed[slot as usize].store(Arc::as_ptr(&framed).cast_mut(), Release);
-        heap.owner[slot as usize].store(self.serial, Release);
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let framed = inner.framed.push(framed);
+        heap.framed[slot as usize].store(framed.cast_mut(), Release);
+        heap.owner[slot as usize].store(self.serial, Release);
         inner.slots.push(slot);
         if let Some(resource) = resource
-            && !inner
+            && inner.last != resource.as_raw() as usize
+        {
+            inner.last = resource.as_raw() as usize;
+            if !inner
                 .resources
                 .iter()
                 .any(|r| r.as_raw() == resource.as_raw())
-        {
-            inner.resources.push(resource);
+            {
+                inner.resources.push(resource);
+            }
         }
-        inner.framed.push(framed.clone());
-        (framed, inner.framed.len() as u32 - 1)
+        (framed, inner.slots.len() as u32 - 1)
     }
 
     /// The slots it has.
@@ -502,13 +542,14 @@ impl Drop for Ended {
             slots,
             resources,
             framed,
+            ..
         } = std::mem::take(inner);
         SETS[2].fetch_add(1, Relaxed);
         SETS[3].fetch_add(slots.len() as u64, Relaxed);
         if let Some(heap) = heap()
             && !slots.is_empty()
         {
-            for f in &framed {
+            for f in framed.iter() {
                 // Per-frame views describe placed memory inline. Their title object is never needed.
                 super::host::null_for(&f.view, cpu(heap, f.slot));
                 super::host::write_shift(heap.shifts.as_deref(), f.index, 0);
@@ -749,7 +790,7 @@ fn told(start: u64, end: u64, copies: bool) {
         .collect();
     for set in sets {
         let inner = set.inner.lock().unwrap_or_else(|e| e.into_inner());
-        count_n(N::LookedFramed, inner.framed.len() as u64);
+        count_n(N::LookedFramed, inner.slots.len() as u64);
         for f in inner
             .framed
             .iter()
@@ -949,21 +990,74 @@ const PAGE: usize = 1 << 12;
 const PAGES: usize = 1 << 10;
 
 /// Entries by index, in pages made at their first use.
-struct Table([OnceLock<Box<[Entry]>>; PAGES]);
+struct Table([OnceLock<Page>; PAGES]);
+
+struct Page {
+    entries: Box<[Entry]>,
+    /// A bit for each entry that holds a view, set and cleared under the
+    /// entry's lock ([`Entry::kept`]): few do, and [`sweep`] waited for the
+    /// memory of every one to find that out.
+    holds: Box<[AtomicU64]>,
+}
+
+impl Page {
+    fn new() -> Self {
+        Self {
+            entries: (0..PAGE).map(|_| Entry::default()).collect(),
+            holds: (0..PAGE / 64).map(|_| AtomicU64::new(0)).collect(),
+        }
+    }
+
+    /// Whether entry `n` holds a view, from here on. Called with its lock
+    /// held.
+    fn hold(&self, n: usize, holds: bool) {
+        let (word, bit) = (&self.holds[n / 64], 1 << (n % 64));
+        if holds {
+            word.fetch_or(bit, Relaxed);
+        } else {
+            word.fetch_and(!bit, Relaxed);
+        }
+    }
+
+    /// The entries that hold a view, those of the next word of bits asked of
+    /// memory ahead: one after the other, each was a wait.
+    fn holding(&self) -> impl Iterator<Item = (usize, &Entry)> {
+        self.holds.iter().enumerate().flat_map(|(at, word)| {
+            let mut left = word.load(Relaxed);
+            let mut next = self.holds.get(at + 1).map_or(0, |w| w.load(Relaxed));
+            while next != 0 {
+                let n = 64 * (at + 1) + next.trailing_zeros() as usize;
+                crate::ahead::line(&raw const self.entries[n].key);
+                next &= next - 1;
+            }
+            std::iter::from_fn(move || {
+                let k = (left != 0).then(|| left.trailing_zeros() as usize)?;
+                left &= left - 1;
+                Some(64 * at + k)
+            })
+            .map(|n| (n, &self.entries[n]))
+        })
+    }
+}
 
 impl Table {
     /// Entry `i`, its page made now if it is not yet; none past the table.
     fn entry(&self, i: u32) -> Option<&Entry> {
-        let page = self
-            .0
-            .get(i as usize / PAGE)?
-            .get_or_init(|| (0..PAGE).map(|_| Entry::default()).collect());
-        page.get(i as usize % PAGE)
+        let page = self.0.get(i as usize / PAGE)?.get_or_init(Page::new);
+        page.entries.get(i as usize % PAGE)
     }
 
     /// Entry `i`, if its page is made.
     fn made(&self, i: u32) -> Option<&Entry> {
-        self.0.get(i as usize / PAGE)?.get()?.get(i as usize % PAGE)
+        let page = self.0.get(i as usize / PAGE)?.get()?;
+        page.entries.get(i as usize % PAGE)
+    }
+
+    /// Entry `i` holds a view from here on ([`Page::hold`]).
+    fn hold(&self, i: u32) {
+        if let Some(page) = self.0.get(i as usize / PAGE).and_then(|p| p.get()) {
+            page.hold(i as usize % PAGE, true);
+        }
     }
 }
 
@@ -1833,6 +1927,7 @@ fn take_kept(i: u32, generation: u32) -> Got {
             Some((start, end)) => ranged.insert(i, generation, start, end),
             None => ranged.remove(i),
         };
+        TABLE.hold(i);
         put_kept(e, &mut held, &kept, new, now)
     };
     drop(held);
@@ -1923,6 +2018,7 @@ fn take_entry(r: &Record, make: bool) -> Got {
             Some((start, end)) => ranged.insert(i, generation, start, end),
             None => ranged.remove(i),
         };
+        PLACED_TABLE.hold(i);
         put_kept(e, &mut held, &kept, new, now)
     };
     drop(held);
@@ -1960,12 +2056,13 @@ fn take_placed(i: u32, generation: u32, make: bool) -> Got {
             return None;
         }
         let heap = heap()?;
-        if let Some(f) = m.fallback.get(&key)
-            && heap.owner[f.slot as usize].load(Acquire) == m.set.serial
+        if let Some(&slot) = m.fallback.get(&key)
+            && heap.owner[slot as usize].load(Acquire) == m.set.serial
         {
             count(N::FallbackFound);
+            // (The slot is the set's: so is the view there.)
             return Some(Got::Staged(Taken::framed(
-                Arc::as_ptr(f),
+                heap.framed[slot as usize].load(Acquire).cast_const(),
                 Found::Fallback,
                 false,
             )));
@@ -1981,11 +2078,10 @@ fn take_placed(i: u32, generation: u32, make: bool) -> Got {
             return None;
         }
         Some(match m.frame(heap, view, range) {
-            Ok((framed, _)) => {
+            Ok((framed, slot, _)) => {
                 count(N::FallbackMade);
-                let taken = Taken::framed(Arc::as_ptr(&framed), Found::Fallback, true);
-                m.fallback.insert(key, framed);
-                Got::Staged(taken)
+                m.fallback.insert(key, slot);
+                Got::Staged(Taken::framed(framed, Found::Fallback, true))
             }
             Err(got) => got,
         })
@@ -2251,7 +2347,7 @@ pub(crate) fn carry(view: &View, i: u32, generation: u32) -> [u32; 5] {
         if !within(&m.heap, range.0, range.1) {
             return [0; 5];
         }
-        let Ok((framed, position)) = m.frame(heap, view.clone(), range) else {
+        let Ok((_, slot, position)) = m.frame(heap, view.clone(), range) else {
             return [0; 5];
         };
         count(N::Carried);
@@ -2265,8 +2361,8 @@ pub(crate) fn carry(view: &View, i: u32, generation: u32) -> [u32; 5] {
         carried_words(
             &r,
             &Carried {
-                index: framed.index,
-                slot: framed.slot,
+                index: heap.base + slot,
+                slot,
                 serial: m.set.serial,
                 position,
             },
@@ -2282,8 +2378,8 @@ struct Mine {
     /// The frame it began `set` in.
     framed_in: u64,
     /// The views of per-frame memory it made at a bind since it began
-    /// `set`, by record words.
-    fallback: Map<Arc<Framed>>,
+    /// `set`, by record words: their slots.
+    fallback: Map<u32>,
     /// The views it made in `set`.
     made: usize,
     /// The graphics heap's runs (`crate::regions::graphics_heap`), as of
@@ -2347,14 +2443,14 @@ impl Mine {
     }
 
     /// Makes `view`, a placed buffer view of per-frame memory `range`, in a
-    /// slot of the thread's set: it and its place in the set; what the
-    /// list's entry is instead if it cannot.
+    /// slot of the thread's set: it, its slot and its place in the set; what
+    /// the list's entry is instead if it cannot.
     fn frame(
         &mut self,
         heap: &Heap,
         view: View,
         range: (u64, u64),
-    ) -> Result<(Arc<Framed>, u32), Got> {
+    ) -> Result<(*const Framed, u32, u32), Got> {
         let Some(slot) = self.slot(heap) else {
             count(N::Direct);
             return Err(Got::Direct(view));
@@ -2409,7 +2505,7 @@ impl Mine {
             }
             count(N::MetWhileMade);
         }
-        Ok((framed, position))
+        Ok((framed, slot, position))
     }
 
     /// A staging slot: one of the thread's, or of a block newly taken.
@@ -2503,7 +2599,7 @@ fn range(view: &View) -> Option<(u64, u64)> {
     }
 }
 
-/// Sweeps up to `ceil(allocated / 4)` allocated pages of `table` starting at
+/// Sweeps up to `ceil(allocated / 4)` allocated pages of `table` (`whole`: all) starting at
 /// `*cursor` (wrapping around `0..PAGES`), collecting expired `Ended::Kept`
 /// entries into `retired` outside `e.kept` locks while synchronizing
 /// `ranged.remove()` under `e.kept` only when `kept.range.is_some()`.
@@ -2513,13 +2609,18 @@ fn sweep_table_incremental(
     let_go: N,
     cursor: &AtomicUsize,
     now: u64,
+    whole: bool,
     retired: &mut Vec<Ended>,
 ) -> usize {
     let alloc_count = table.0.iter().filter(|p| p.get().is_some()).count();
     if alloc_count == 0 {
         return 0;
     }
-    let budget = alloc_count.div_ceil(4);
+    let budget = if whole {
+        alloc_count
+    } else {
+        alloc_count.div_ceil(4)
+    };
     let start = cursor.load(Relaxed) % PAGES;
     let mut swept = 0usize;
     let mut next_cursor = start;
@@ -2529,7 +2630,7 @@ fn sweep_table_incremental(
         let Some(page) = table.0[p].get() else {
             continue;
         };
-        for (n, e) in page.iter().enumerate() {
+        for (n, e) in page.holding() {
             let used = e.used.load(Relaxed);
             if used == 0 {
                 continue;
@@ -2552,6 +2653,7 @@ fn sweep_table_incremental(
                 continue;
             }
             e.used.store(0, Relaxed);
+            page.hold(n, false);
             // Its key cleared, then its place: it answers no more, and
             // ends.
             e.view.store(std::ptr::null_mut(), Release);
@@ -2574,23 +2676,52 @@ fn sweep_table_incremental(
     swept
 }
 
+/// The frame until which [`sweep`] looks at every page at each frame.
+static HURRIED: AtomicU64 = AtomicU64::new(0);
+/// How many frames that is: the views of what the title lets go are idle
+/// after [`IDLE_FRAMES`], and its reset takes a few.
+const HURRY: u64 = 16;
+
+/// The title makes its targets anew (its frame reset): for some frames the
+/// views no list uses any more go as soon as they may, and with them the old
+/// targets. A page is otherwise looked at every sixteen frames, which are many
+/// seconds where the card's memory is full.
+pub(crate) fn hurry() {
+    HURRIED.store(crate::frame::current() + HURRY, Relaxed);
+}
+
+/// The frame of the last [`sweep`].
+static SWEPT: AtomicU64 = AtomicU64::new(0);
+
+/// Whether a [`sweep`] now would look at anything.
+pub(crate) fn sweep_due() -> bool {
+    let frame = crate::frame::current();
+    let every = if frame < HURRIED.load(Relaxed) {
+        1
+    } else {
+        SWEEP_FRAMES
+    };
+    frame >= SWEPT.load(Relaxed) + every
+}
+
 /// Every [`SWEEP_FRAMES`] frames: lets go of the kept views no list used
 /// for [`IDLE_FRAMES`] frames and of those that answer no more, and ends
-/// the sets of threads that make views no more. Called before a submission
-/// starts, by the thread that submits.
+/// the sets of threads that make views no more. Asked for before a submission
+/// starts, run by a thread of its own (`crate::host`).
 pub(crate) fn sweep() {
-    static SWEPT: AtomicU64 = AtomicU64::new(0);
     static TABLE_CURSOR: AtomicUsize = AtomicUsize::new(0);
     static PLACED_CURSOR: AtomicUsize = AtomicUsize::new(0);
     let frame = crate::frame::current();
     let last = SWEPT.load(Relaxed);
-    if frame < last + SWEEP_FRAMES
+    let whole = frame < HURRIED.load(Relaxed);
+    if !sweep_due()
         || SWEPT
             .compare_exchange(last, frame, Relaxed, Relaxed)
             .is_err()
     {
         return;
     }
+    crate::poolheap::look();
     let now = frame + 1;
     let mut retired: Vec<Ended> = Vec::new();
     for (table, ranged, let_go, cursor) in [
@@ -2602,7 +2733,7 @@ pub(crate) fn sweep() {
             &PLACED_CURSOR,
         ),
     ] {
-        sweep_table_incremental(table, ranged, let_go, cursor, now, &mut retired);
+        sweep_table_incremental(table, ranged, let_go, cursor, now, whole, &mut retired);
     }
     for shared in &SHARED {
         // (Retired and let go after the locks, batched with table sweeps.)
@@ -2861,11 +2992,19 @@ pub(crate) fn line(frames: f64) {
     let changes = changes - SEEN.swap(changes, Relaxed);
     let mut kept = 0;
     for page in TABLE.0.iter().filter_map(OnceLock::get) {
-        kept += page.iter().filter(|e| e.key.load(Relaxed) != 0).count();
+        kept += page
+            .entries
+            .iter()
+            .filter(|e| e.key.load(Relaxed) != 0)
+            .count();
     }
     let mut kept_named = 0;
     for page in PLACED_TABLE.0.iter().filter_map(OnceLock::get) {
-        kept_named += page.iter().filter(|e| e.key.load(Relaxed) != 0).count();
+        kept_named += page
+            .entries
+            .iter()
+            .filter(|e| e.key.load(Relaxed) != 0)
+            .count();
     }
     let named = NAMED
         .lock()
@@ -3184,8 +3323,82 @@ mod tests {
         );
     }
 
+    #[test]
+    fn blocks_keep_every_address_and_drop_each_thing_once() {
+        struct Told<'a>(usize, &'a [AtomicU64]);
+        impl Drop for Told<'_> {
+            fn drop(&mut self) {
+                self.1[self.0].fetch_add(1, Relaxed);
+            }
+        }
+        for n in [0, 1, BLOCK_OF - 1, BLOCK_OF, BLOCK_OF + 1, 5 * BLOCK_OF + 7] {
+            let drops: Vec<AtomicU64> = (0..n).map(|_| AtomicU64::new(0)).collect();
+            let mut blocks = Blocks::default();
+            let at: Vec<*const Told> = (0..n).map(|i| blocks.push(Told(i, &drops))).collect();
+            let moved = std::mem::take(&mut blocks);
+            assert_eq!(blocks.iter().count(), 0);
+            drop(blocks);
+            assert!(drops.iter().all(|d| d.load(Relaxed) == 0));
+            assert!(moved.iter().map(std::ptr::from_ref).eq(at.iter().copied()));
+            assert!(moved.iter().map(|t| t.0).eq(0..n));
+            drop(moved);
+            assert!(drops.iter().all(|d| d.load(Relaxed) == 1));
+        }
+    }
+
+    /// `cargo test --release -p vectraseco-gpu blocks_bench -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn blocks_bench() {
+        type Thing = [u64; 26];
+        let mut best = [f64::MAX; 2];
+        for _ in 0..400 {
+            let from = std::time::Instant::now();
+            let mut one: Vec<Arc<Thing>> = Vec::new();
+            for i in 0..500 {
+                one.push(std::hint::black_box(Arc::new([i; 26])).clone());
+            }
+            drop(std::hint::black_box(one));
+            best[0] = best[0].min(from.elapsed().as_nanos() as f64 / 500.0);
+            let from = std::time::Instant::now();
+            let mut all: Blocks<Thing> = Blocks::default();
+            for i in 0..500 {
+                std::hint::black_box(all.push([i; 26]));
+            }
+            drop(std::hint::black_box(all));
+            best[1] = best[1].min(from.elapsed().as_nanos() as f64 / 500.0);
+        }
+        println!(
+            "each view: one by one {:.1} ns, in blocks {:.1} ns",
+            best[0], best[1]
+        );
+        // The search the last one asked for saves, by resources in the set.
+        for n in [1u64, 4, 16, 64] {
+            let all: Vec<u64> = (0..n).collect();
+            let mut took = [f64::MAX; 2];
+            for _ in 0..200 {
+                let from = std::time::Instant::now();
+                for _ in 0..500 {
+                    let want = std::hint::black_box(n - 1);
+                    std::hint::black_box(all.iter().any(|&r| r == want));
+                }
+                took[0] = took[0].min(from.elapsed().as_nanos() as f64 / 500.0);
+                let last = std::hint::black_box(n - 1);
+                let from = std::time::Instant::now();
+                for _ in 0..500 {
+                    std::hint::black_box(last == std::hint::black_box(n - 1));
+                }
+                took[1] = took[1].min(from.elapsed().as_nanos() as f64 / 500.0);
+            }
+            println!(
+                "{n} resources: search {:.2} ns, last {:.2} ns",
+                took[0], took[1]
+            );
+        }
+    }
+
     fn init_page(table: &Table, page_idx: usize) {
-        let _ = table.0[page_idx].get_or_init(|| (0..PAGE).map(|_| Entry::default()).collect());
+        let _ = table.0[page_idx].get_or_init(Page::new);
     }
 
     fn put_entry(
@@ -3206,7 +3419,9 @@ mod tests {
                 .get_or_insert_with(Ranged::default)
                 .insert(idx, 1, a, b);
         }
-        *e.kept.lock().unwrap() = Some(fake_kept(key_val, range));
+        let mut held = e.kept.lock().unwrap();
+        table.hold(idx);
+        *held = Some(fake_kept(key_val, range));
     }
 
     #[test]
@@ -3218,7 +3433,7 @@ mod tests {
         // Empty table returns 0 and leaves cursor unchanged.
         let mut retired = Vec::new();
         assert_eq!(
-            sweep_table_incremental(&table, &ranged, N::LetGo, &cursor, 100, &mut retired),
+            sweep_table_incremental(&table, &ranged, N::LetGo, &cursor, 100, false, &mut retired),
             0
         );
         assert!(retired.is_empty());
@@ -3243,8 +3458,15 @@ mod tests {
         let expected_batches = [[0, 3], [7, 15], [31, 64], [512, PAGES - 1]];
         for (step, expected) in expected_batches.iter().enumerate() {
             retired.clear();
-            let swept =
-                sweep_table_incremental(&table, &ranged, N::LetGo, &cursor, 100, &mut retired);
+            let swept = sweep_table_incremental(
+                &table,
+                &ranged,
+                N::LetGo,
+                &cursor,
+                100,
+                false,
+                &mut retired,
+            );
             assert_eq!(swept, 2, "step {step} swept wrong page count");
             assert_eq!(retired.len(), 2, "step {step} retired wrong entries");
             for &p in expected {
@@ -3267,11 +3489,126 @@ mod tests {
         put_entry(&table, &ranged, (3 * PAGE) as u32, 10, 2, None);
         retired.clear();
         assert_eq!(
-            sweep_table_incremental(&table, &ranged, N::LetGo, &cursor, 100, &mut retired),
+            sweep_table_incremental(&table, &ranged, N::LetGo, &cursor, 100, false, &mut retired),
             2
         );
         assert_eq!(retired.len(), 2);
         assert_eq!(cursor.load(Relaxed), 4);
+
+        // Whole (the title's frame reset): every page at one call.
+        for &p in &pages {
+            put_entry(&table, &ranged, (p * PAGE) as u32, 10, 3, None);
+        }
+        retired.clear();
+        assert_eq!(
+            sweep_table_incremental(&table, &ranged, N::LetGo, &cursor, 100, true, &mut retired),
+            pages.len()
+        );
+        assert_eq!(retired.len(), pages.len());
+    }
+
+    #[test]
+    fn a_sweep_looks_at_every_entry_that_holds_a_view_and_forgets_those_let_go() {
+        let table = Table([const { OnceLock::new() }; PAGES]);
+        let ranged = Mutex::new(None);
+        let cursor = AtomicUsize::new(0);
+        let sweep = |now| {
+            let mut retired = Vec::new();
+            sweep_table_incremental(&table, &ranged, N::LetGo, &cursor, now, true, &mut retired);
+            retired.len()
+        };
+        let holding = || {
+            let page = table.0[1].get().unwrap();
+            page.holding().map(|(n, _)| n).collect::<Vec<_>>()
+        };
+        // The ends of a word of bits and of the page among them.
+        let places = [0, 1, 63, 64, 127, 2000, PAGE - 1];
+        for (k, n) in places.into_iter().enumerate() {
+            // Every other one used too lately to be let go.
+            let used = if k % 2 == 0 { 10 } else { 100 };
+            put_entry(&table, &ranged, (PAGE + n) as u32, used, 1, None);
+        }
+        assert_eq!(holding(), places);
+        assert_eq!(sweep(100), 4);
+        assert_eq!(holding(), [1, 64, 2000]);
+        // One whose lock another holds stays, and goes at the next sweep; one
+        // that ended (its key cleared) goes however late its use.
+        let busy = table.made((PAGE + 1) as u32).unwrap();
+        let making = busy.kept.lock().unwrap();
+        table
+            .made((PAGE + 64) as u32)
+            .unwrap()
+            .key
+            .store(0, Release);
+        assert_eq!(sweep(100), 1);
+        drop(making);
+        assert_eq!(holding(), [1, 2000]);
+        assert_eq!(sweep(200), 2);
+        assert_eq!(holding(), []);
+        // Held again, it is seen again.
+        put_entry(&table, &ranged, PAGE as u32, 10, 2, None);
+        assert_eq!(sweep(200), 1);
+    }
+
+    /// What a sweep of the tables costs with the processor's memory full of
+    /// other things, as before a submission.
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn what_a_sweep_costs() {
+        for held in [2_000usize, 12_000, 30_000, 80_000] {
+            let table = Table([const { OnceLock::new() }; PAGES]);
+            let ranged = Mutex::new(None);
+            let cursor = AtomicUsize::new(0);
+            let pages = 32;
+            for p in 0..pages {
+                init_page(&table, p);
+            }
+            for k in 0..held {
+                let at = (k * 7919) % (pages * PAGE);
+                put_entry(&table, &ranged, at as u32, 100, 1, None);
+            }
+            let mut other = vec![1u64; 128 << 17];
+            let mut cold = || other.iter_mut().for_each(|x| *x = x.wrapping_mul(3));
+            let (mut before, mut after) = (0, 0);
+            for round in 0..40 {
+                cold();
+                let went = std::time::Instant::now();
+                let mut live = 0u64;
+                for p in 0..pages / 4 {
+                    for e in &table.0[(round * pages / 4 + p) % pages]
+                        .get()
+                        .unwrap()
+                        .entries
+                    {
+                        let used = e.used.load(Relaxed);
+                        if used != 0 && e.key.load(Acquire) != 0 && used + IDLE_FRAMES >= 100 {
+                            live += 1;
+                        }
+                    }
+                }
+                std::hint::black_box(live);
+                before += went.elapsed().as_nanos();
+                cold();
+                let went = std::time::Instant::now();
+                let mut retired = Vec::new();
+                sweep_table_incremental(
+                    &table,
+                    &ranged,
+                    N::LetGo,
+                    &cursor,
+                    100,
+                    false,
+                    &mut retired,
+                );
+                after += went.elapsed().as_nanos();
+                assert!(retired.is_empty());
+            }
+            println!(
+                "a sweep of 8 of {pages} pages, {held} views: {:.1} us before, {:.1} us after",
+                before as f64 / 4e4,
+                after as f64 / 4e4
+            );
+        }
     }
 
     #[test]
@@ -3294,7 +3631,15 @@ mod tests {
         let _ranged_guard = ranged_a.lock().unwrap();
         let mut retired = Vec::new();
         assert_eq!(
-            sweep_table_incremental(&table_a, &ranged_a, N::LetGo, &cursor_a, 100, &mut retired),
+            sweep_table_incremental(
+                &table_a,
+                &ranged_a,
+                N::LetGo,
+                &cursor_a,
+                100,
+                false,
+                &mut retired
+            ),
             1
         );
         assert_eq!(
@@ -3304,6 +3649,7 @@ mod tests {
                 N::LetGoPlaced,
                 &cursor_b,
                 100,
+                false,
                 &mut retired
             ),
             1
@@ -3381,7 +3727,7 @@ mod tests {
             for (p, page) in old_table.0.iter().enumerate() {
                 let Some(page) = page.get() else { continue };
                 swept_pages += 1;
-                for (n, e) in page.iter().enumerate() {
+                for (n, e) in page.entries.iter().enumerate() {
                     let used = e.used.load(Relaxed);
                     if used == 0 {
                         continue;
@@ -3455,6 +3801,7 @@ mod tests {
                 N::LetGo,
                 &cursor,
                 100,
+                false,
                 &mut retired,
             );
             let retired_n = retired.len();

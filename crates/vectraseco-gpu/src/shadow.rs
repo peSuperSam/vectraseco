@@ -166,6 +166,11 @@ pub(crate) struct Shadow {
     /// but its truth is title memory, whose bytes go up to it at its first
     /// use and at each close of a write lock on it.
     uploaded: Option<Arc<crate::bufobj::Object>>,
+    /// Of a buffer object's copy: the write-watch asking whose writes, and all
+    /// before them, went up to it ([`uploads::part_to_send`]); 0 until an
+    /// upload of the whole buffer was asked about. Changed under
+    /// `uploads::OWNED_SENDS`.
+    went: AtomicU64,
     /// Of a taken buffer's copy: a readback object (`crate::copyback`),
     /// whose ranges the lists declare written are copied back into title
     /// memory behind their submission.
@@ -1338,6 +1343,7 @@ impl Shadow {
             fed: false,
             lines: None,
             uploaded: None,
+            went: AtomicU64::new(0),
             readback: None,
             held: Default::default(),
             slab: None,
@@ -2731,7 +2737,16 @@ impl Shadow {
         }
         // SAFETY: inside the mapping (`from` and `to` are within the buffer).
         let at = unsafe { self.data.add(from - start) };
-        crate::host::copy_mapped(at, from as *const u8, to - from, false);
+        if self.window && crate::regions::touches_taken(from, to - from) {
+            // Views kept from before ask for nothing anew: noted here too, so
+            // that the buffers' bytes go over these at the next submission.
+            let mut noted = REFRESHED.lock().unwrap_or_else(|e| e.into_inner());
+            note_refreshed(&mut noted, (self.start, self.len), from as u64, to as u64);
+            drop(noted);
+            crate::host::copy_title(at, from as *const u8, to - from, false);
+        } else {
+            crate::host::copy_mapped(at, from as *const u8, to - from, false);
+        }
         self.bytes_changed();
         self.card_changed(from - start, to - start);
         to - from
@@ -3580,7 +3595,9 @@ fn lookup(address: u64, len: u64, end: u64) -> Option<Arc<Shadow>> {
             entry.shadow = Some(copy.clone());
             drop(map);
             match sends {
-                Some((sends, piece)) => owned_upload_held(sends, piece, &copy, Upload::First),
+                Some((sends, piece)) => {
+                    owned_upload_held(sends, piece, &copy, Upload::First, (0, copy.len))
+                }
                 None if first => no_upload(&copy),
                 None => {}
             }
@@ -3846,6 +3863,36 @@ fn reaching(window: &Arc<Shadow>, at: u64, bytes: u64) {
     REACHED.store(true, Ordering::Release);
 }
 
+/// Windows whose copies took title memory's bytes over a taken buffer since
+/// the last submission looked ([`Shadow::copy`]): the window's (start,
+/// bytes), and from where to where, all such copies of it joined.
+static REFRESHED: Mutex<Vec<Refreshed>> = Mutex::new(Vec::new());
+
+type Refreshed = ((u64, u64), u64, u64);
+
+fn note_refreshed(noted: &mut Vec<Refreshed>, window: (u64, u64), from: u64, to: u64) {
+    match noted.iter_mut().find(|r| r.0 == window) {
+        Some(r) => (r.1, r.2) = (r.1.min(from), r.2.max(to)),
+        None => noted.push((window, from, to)),
+    }
+}
+
+/// [`REFRESHED`] taken as asks that reach a taken buffer ([`reaching`]).
+/// A window let go since is left out.
+fn refreshed_reach() {
+    let noted = std::mem::take(&mut *REFRESHED.lock().unwrap_or_else(|e| e.into_inner()));
+    for (window, from, to) in noted {
+        let shadow = LOOSE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&window)
+            .cloned();
+        if let Some(shadow) = shadow {
+            reaching(&shadow, from, to - from);
+        }
+    }
+}
+
 /// Whether [`REACHING`] holds any window.
 static REACHED: AtomicBool = AtomicBool::new(false);
 
@@ -3889,6 +3936,7 @@ pub(crate) struct Overlay {
 /// have written, since the last. A taken buffer with no host copy yet has
 /// nothing of the GPU's to show.
 pub(crate) fn taken_overlays() -> Vec<Overlay> {
+    refreshed_reach();
     let now = crate::frame::current();
     let asked: Vec<(Arc<Shadow>, u64, u64, bool)> = {
         let mut all = REACHING.lock().unwrap_or_else(|e| e.into_inner());

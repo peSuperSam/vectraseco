@@ -77,7 +77,7 @@ mod texheap;
 /// The diagnostics build's counting allocator, for the binary to wrap its
 /// own in.
 #[cfg(feature = "diagnostics")]
-pub use copystat::Counting;
+pub use copystat::{Counting, allocator_holds, title_block};
 pub mod descriptor;
 pub mod device;
 mod draw;
@@ -126,6 +126,8 @@ pub mod rootsize;
 mod rt;
 mod safecopy;
 mod sampler;
+#[cfg(feature = "diagnostics")]
+mod sendstat;
 mod sessionwatch;
 pub mod shader_cache;
 pub mod shader_replace;
@@ -144,6 +146,8 @@ pub mod texevents;
 #[cfg(feature = "diagnostics")]
 mod texlevels;
 mod texture;
+#[cfg(feature = "diagnostics")]
+mod tilestat;
 mod titleviews;
 mod vmcalls;
 mod watch;

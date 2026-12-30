@@ -195,12 +195,6 @@ pub(super) fn set_menu_open(open: bool) {
     MENU_OPEN.store(open, Ordering::Relaxed);
 }
 
-/// Opens the menu at the benchmark's tab with `note` shown: a recording or a run has ended
-/// (`crate::modules::gameinput::bench`).
-pub(crate) fn show_benchmark(note: String) {
-    menu::show_benchmark(note);
-}
-
 /// F9 changed the performance panel's size: kept for the next start, as the
 /// menu's row keeps it.
 pub(crate) fn panel_sized(size: usize) {

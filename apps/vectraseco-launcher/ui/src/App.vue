@@ -9,6 +9,7 @@ import CacheConfirmModal from "./components/CacheConfirmModal.vue";
 import Icon from "./components/Icon.vue";
 import NoticeBell from "./components/NoticeBell.vue";
 import NoticeToasts from "./components/NoticeToasts.vue";
+import NvProfileModal from "./components/NvProfileModal.vue";
 import Onboarding from "./components/Onboarding.vue";
 import ReportDialog from "./components/ReportDialog.vue";
 import SplashScreen from "./components/SplashScreen.vue";
@@ -27,7 +28,7 @@ provide(launcherKey, launcher);
 const {
   state, splash, playing, prewarming, confirmCache, tour, section, crash, updateCode, updateLabel,
   splashLines, sections, notices, crashHint, cardLost, reporting, afterSplash, finishTour, clearCache, openPath,
-  openLink, play, canPlay, newRelease, startError, start,
+  openLink, play, canPlay, newRelease, startError, start, nvAsk, nvApplying, answerNvAsk,
 } = launcher;
 
 const bellOpen = ref(false);
@@ -46,7 +47,7 @@ function openFromSplash(target: "folder" | "log") {
 }
 let stopGamepad = () => {};
 function onKeydown(event: KeyboardEvent) {
-  if (playing.value || confirmCache.value || reporting.value !== null || tour.value) return;
+  if (playing.value || confirmCache.value || nvAsk.value || reporting.value !== null || tour.value) return;
   const target = event.target as HTMLElement | null;
   if (target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
   if (event.ctrlKey && event.key === "Enter" && canPlay.value) {
@@ -201,6 +202,13 @@ const linkButton =
       :bytes="state.cache_bytes"
       @cancel="confirmCache = false"
       @confirm="clearCache"
+    />
+    <NvProfileModal
+      v-if="nvAsk && state"
+      :applying="nvApplying"
+      @apply="answerNvAsk(true)"
+      @skip="answerNvAsk(false)"
+      @cancel="nvAsk = null"
     />
     <ReportDialog v-if="reporting !== null && state" @close="reporting = null" />
     <NoticeToasts v-if="!splash && !tour && !bellOpen && reporting === null" />

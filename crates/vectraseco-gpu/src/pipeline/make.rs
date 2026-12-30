@@ -1360,9 +1360,11 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
     // the queue hand back the one already queued or made, so a variant is
     // never queued twice. Those draws are known to ask for
     // (`super::created::quad_known`) are queued so without the switch.
-    if !PHASES_DONE.load(Ordering::Relaxed)
-        && let Some(g) = p.graphics.as_deref()
-        && (super::created::quad_known(p.key()) || (quad_prewarm() && g.takes_quad_mask()))
+    // (Known ones after the world was entered too: there the first draw would
+    // find none just the same.)
+    if let Some(g) = p.graphics.as_deref()
+        && (super::created::quad_known(p.key())
+            || (!PHASES_DONE.load(Ordering::Relaxed) && quad_prewarm() && g.takes_quad_mask()))
     {
         let q = shared(Pending::quad_of(&p));
         if q.made.get().is_none() {

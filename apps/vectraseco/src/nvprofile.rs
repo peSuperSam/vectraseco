@@ -503,6 +503,17 @@ pub fn status(extra: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// This executable's effective heap in MiB and nothing else, for the launcher.
+pub fn print_mb() -> Result<()> {
+    let drs = Drs::open()?;
+    let bytes = match drs.application(&own_path()?)? {
+        Some(app) => drs.heap(app.profile)?,
+        None => None,
+    };
+    println!("{}", bytes.map_or(0, |bytes| bytes >> 20));
+    Ok(())
+}
+
 /// Effective heap in MiB (unset means driver default), and whether a basename write targets it.
 /// An unavailable driver or failed lookup is unknown, not the 512 MiB default.
 pub fn startup_heap(exe: Result<String>) -> Option<(Option<u32>, bool)> {

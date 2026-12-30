@@ -15,8 +15,8 @@
 //! check is dropped and inflated from the title's file as before. A size read
 //! from the disk is checked against the request and the file before it is used.
 //!
-//! **Size.** At most [`MOST`] bytes of data, or `VSECO_DSTORAGE_CACHE_GB`
-//! where that is less (0: no store), and never the drive's last 10 GB
+//! **Size.** At most [`MOST`] bytes of data on a drive without seeks, and
+//! [`MOST_SEEKING`] on any other, or `VSECO_DSTORAGE_CACHE_GB` where that is less (0: no store), and never the drive's last 10 GB
 //! ([`Room`]). When it is full nothing more is kept. Where a file of the title
 //! is found changed since its pieces were kept (an update), the store is
 //! emptied at the next start.
@@ -33,13 +33,16 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Condvar, Mutex, OnceLock, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::lz4::{self, Packer};
 use super::store::{FileId, Key, KeyHasher, Room, read_all_at, write_all_at};
 use super::{BCPACK, MEMORY_SOURCE, Request, ZLIB};
 
-const MOST: u64 = 4 << 30;
+const MOST: u64 = 16 << 30;
+/// On a spinning disk, or where Windows cannot tell: there each piece read
+/// from here is one more seek.
+const MOST_SEEKING: u64 = 8 << 30;
 /// Pieces of more than this many bytes, and up to that many, are kept.
 const LEAST: usize = 16 << 10;
 const LARGEST: usize = 16 << 20;
@@ -47,6 +50,8 @@ const LARGEST: usize = 16 << 20;
 const SIGHT: u32 = 3;
 /// Packed bytes a thread keeps room for from one read to the next.
 const READ_KEPT: usize = 2 << 20;
+/// Between two lines of what the store served.
+const SAY_EVERY: Duration = Duration::from_secs(60);
 /// Inflated bytes waiting to be packed.
 const WAITING: u64 = 64 << 20;
 /// The files' first bytes: what they are, and the version of all that
@@ -183,6 +188,18 @@ struct Files {
     index: std::fs::File,
     data_end: u64,
     index_end: u64,
+    /// The size the data stops at, on this drive.
+    most: u64,
+}
+
+/// The size the store stops at, of the `most` asked for: less where the
+/// drive pays for seeks, or may (`seeks`, as [`super::seek_penalty`] says).
+fn most_on(most: u64, seeks: Option<bool>) -> u64 {
+    if seeks == Some(false) {
+        most
+    } else {
+        most.min(MOST_SEEKING)
+    }
 }
 
 fn record(key: &Key, loc: Loc) -> [u8; RECORD] {
@@ -229,6 +246,7 @@ fn load(store: &Store, dir: &Path) -> std::io::Result<Files> {
             .open(dir.join(name))
     };
     let (data, index) = (open("data.bin")?, open("index.bin")?);
+    let most = most_on(store.most, super::seek_penalty(&data));
     let start = HEADER.len() as u64;
     let ours = |file: &std::fs::File| {
         let mut found = [0; HEADER.len()];
@@ -245,6 +263,7 @@ fn load(store: &Store, dir: &Path) -> std::io::Result<Files> {
             index,
             data_end: start,
             index_end: start,
+            most,
         });
     }
     let data_len = data.metadata()?.len();
@@ -270,7 +289,7 @@ fn load(store: &Store, dir: &Path) -> std::io::Result<Files> {
         dir = %dir.display(),
         pieces = map.len(),
         mb = data_end >> 20,
-        cap_mb = store.most >> 20,
+        cap_mb = most >> 20,
         bad,
         "inflated pieces: the store is read"
     );
@@ -281,7 +300,26 @@ fn load(store: &Store, dir: &Path) -> std::io::Result<Files> {
         index,
         data_end,
         index_end,
+        most,
     })
+}
+
+/// When the writer said last how much the store served, and the count then.
+#[derive(Default)]
+struct Said {
+    served: u64,
+    at: Option<Instant>,
+}
+
+impl Said {
+    /// Whether it is to say so `now`: once in [`SAY_EVERY`], if more was served.
+    fn due(&mut self, served: u64, now: Instant) -> bool {
+        let due = served != self.served && self.at.is_none_or(|at| now.duration_since(at) >= SAY_EVERY);
+        if due {
+            *self = Said { served, at: Some(now) };
+        }
+        due
+    }
 }
 
 /// The writer: packs each piece handed over and puts it in the files, then
@@ -290,13 +328,13 @@ fn write(store: &Store, mut files: Files, dir: &Path) {
     let mut room = Room::new();
     let mut packer = Packer::new();
     let mut packed = Vec::new();
-    let mut said = 0;
+    let mut said = Said::default();
     loop {
         let piece = {
             let mut queue = store.queue.lock().unwrap_or_else(|e| e.into_inner());
             let piece = queue.pop_front();
             if piece.is_none() {
-                let waited = store.wake.wait_timeout(queue, Duration::from_secs(60));
+                let waited = store.wake.wait_timeout(queue, SAY_EVERY);
                 drop(waited);
             }
             piece
@@ -309,10 +347,10 @@ fn write(store: &Store, mut files: Files, dir: &Path) {
             tracing::info!("inflated pieces: the title's files have changed; the store is emptied at the next start");
             return;
         }
-        let served = store.served[0].load(Relaxed);
         let Some(Piece { key, bytes }) = piece else {
-            if served != said {
-                said = served;
+            let served = store.served[0].load(Relaxed);
+            // (Also woken for each piece handed over, whose turn is the next.)
+            if said.due(served, Instant::now()) {
                 tracing::info!(
                     served,
                     served_mb = store.served[1].load(Relaxed) >> 20,
@@ -322,7 +360,7 @@ fn write(store: &Store, mut files: Files, dir: &Path) {
             }
             if !store.taking.load(Relaxed) {
                 // Nothing more comes, but the line above.
-                std::thread::sleep(Duration::from_secs(60));
+                std::thread::sleep(SAY_EVERY);
             }
             continue;
         };
@@ -369,7 +407,7 @@ fn put(
         return Ok(true);
     }
     let len = packed.len() as u64;
-    if files.data_end + len > store.most || !room.allows(files.data_end, len, free) {
+    if files.data_end + len > files.most || !room.allows(files.data_end, len, free) {
         return Ok(false);
     }
     let loc = Loc {
@@ -383,7 +421,11 @@ fn put(
     files.data_end += len;
     files.index_end += RECORD as u64;
     let (path, size, time) = key.file();
-    store.files.write().unwrap_or_else(|e| e.into_inner()).insert(path, (size, time));
+    // (Only this thread writes it; nearly every piece is of a file it has.)
+    let has = store.files.read().unwrap_or_else(|e| e.into_inner()).get(&path) == Some(&(size, time));
+    if !has {
+        store.files.write().unwrap_or_else(|e| e.into_inner()).insert(path, (size, time));
+    }
     store.index.write().unwrap_or_else(|e| e.into_inner()).insert(key, loc);
     Ok(true)
 }
@@ -465,6 +507,8 @@ impl Wanted {
         if served {
             store.served[0].fetch_add(1, Relaxed);
             store.served[1].fetch_add(u64::from(loc.len), Relaxed);
+            #[cfg(feature = "diagnostics")]
+            super::again::served(self.key.mixed(), loc.packed, loc.len);
         } else if let Ok(mut index) = store.index.try_write() {
             index.remove(&self.key);
         }
@@ -569,6 +613,16 @@ mod tests {
     const FREE: Option<u64> = Some(1 << 40);
 
     #[test]
+    fn what_was_served_is_said_once_a_minute_and_only_if_more_was() {
+        let (mut said, start) = (Said::default(), Instant::now());
+        let steps = [(0, 0), (1, 5), (2, 9), (60, 64), (61, 65), (62, 65), (200, 65), (201, 66)];
+        let due = steps.map(|(s, served)| said.due(served, start + Duration::from_secs(s)));
+        assert_eq!(due, [false, true, false, false, true, false, false, true]);
+        assert!(!said.due(67, start + Duration::from_secs(260)));
+        assert!(said.due(67, start + Duration::from_secs(261)));
+    }
+
+    #[test]
     fn pieces_are_served_again_after_a_restart() {
         let folder = Folder::new("restart");
         let mut dice = Dice(3);
@@ -613,6 +667,33 @@ mod tests {
         let (store, _files) = opened(&folder.0, MOST);
         assert_eq!(store.index.read().unwrap().len(), 2);
         assert!(served(store, key(1, 5, 2), 60_000) == Some(bytes));
+    }
+
+    #[test]
+    fn only_a_drive_without_seeks_gets_the_larger_store() {
+        assert_eq!(most_on(MOST, Some(false)), MOST);
+        assert_eq!(most_on(MOST, Some(true)), MOST_SEEKING);
+        assert_eq!(most_on(MOST, None), MOST_SEEKING);
+        // What the user asked for stays the most, on any drive.
+        assert_eq!(most_on(1 << 30, None), 1 << 30);
+    }
+
+    #[test]
+    fn a_store_that_was_full_takes_more_under_a_larger_cap() {
+        let folder = Folder::new("larger");
+        let bytes = sample(&mut Dice(5), 100_000);
+        let (store, mut files) = opened(&folder.0, 90_000);
+        let mut kept = 0;
+        while put_one(store, &mut files, key(1, 1, kept), &bytes, FREE) {
+            kept += 1;
+            assert!(kept < 100);
+        }
+        drop(files);
+        let (store, mut files) = opened(&folder.0, 900_000);
+        assert!(put_one(store, &mut files, key(1, 1, kept), &bytes, FREE));
+        for i in 0..=kept {
+            assert_eq!(served(store, key(1, 1, i), bytes.len()).as_deref(), Some(&bytes[..]));
+        }
     }
 
     #[test]

@@ -6,7 +6,9 @@
 //! one list in no order, so the look goes through memory in a row, and most
 //! are told off by a mark for the block of memory they lie in, from a table
 //! small enough to stay beside the processor. (In ordered maps, as they were,
-//! each step was a wait for memory: a millisecond a frame.)
+//! each step was a wait for memory: a millisecond a frame.) The look reads
+//! only the numbers of a range's marks, four bytes in a list of their own; the
+//! ranges themselves are two megabytes, read where a mark is set.
 
 use super::meets;
 
@@ -14,8 +16,9 @@ use super::meets;
 const BLOCK: u32 = 16;
 /// The marks, a bit each (8 KiB in all); blocks this many apart share one.
 const MARKS: usize = 1 << 16;
-/// A range over more blocks than this is compared with the changes at once.
-const MOST_BLOCKS: u64 = 4;
+/// In place of its blocks' number, for a range over more than 64: it is
+/// compared with the changes at once.
+const LONG: u16 = 0;
 
 struct Watch {
     start: u64,
@@ -25,18 +28,26 @@ struct Watch {
 
 pub(in crate::draw) struct Watches {
     all: Vec<Watch>,
+    /// For each of `all`, its first block's mark and the number of its
+    /// blocks ([`span`]).
+    near: Vec<[u16; 2]>,
     /// By slot, its place in `all`.
     at: crate::host::FastMap<u32, u32>,
-    /// All clear between looks.
+    /// All clear between looks. In a look the first word stands again past
+    /// the last, for the ranges whose marks go round.
     marks: Box<[u64]>,
+    /// A look's own: a bit for each of `all` whose marks are set.
+    near_set: Vec<u64>,
 }
 
 impl Default for Watches {
     fn default() -> Watches {
         Watches {
             all: Vec::new(),
+            near: Vec::new(),
             at: Default::default(),
-            marks: vec![0; MARKS / 64].into(),
+            marks: vec![0; MARKS / 64 + 1].into(),
+            near_set: Vec::new(),
         }
     }
 }
@@ -54,12 +65,23 @@ fn mark(block: u64) -> (usize, u64) {
     (at / 64, 1 << (at % 64))
 }
 
+/// What [`Watches::near`] has for `[start, end)`.
+fn span(start: u64, end: u64) -> [u16; 2] {
+    let (first, last) = blocks(start, end);
+    let of = match last - first {
+        more @ 0..64 => more as u16 + 1,
+        _ => LONG,
+    };
+    [(first as usize % MARKS) as u16, of]
+}
+
 impl Watches {
     /// `slot`, which watches nothing yet, watches `[start, end)`.
     pub(super) fn insert(&mut self, (start, end): (u64, u64), slot: u32) {
         let was = self.at.insert(slot, self.all.len() as u32);
         debug_assert!(was.is_none(), "slot {slot} watches two ranges");
         self.all.push(Watch { start, end, slot });
+        self.near.push(span(start, end));
     }
 
     /// `slot` watches nothing any more.
@@ -68,6 +90,7 @@ impl Watches {
             return;
         };
         self.all.swap_remove(at as usize);
+        self.near.swap_remove(at as usize);
         if let Some(moved) = self.all.get(at as usize) {
             self.at.insert(moved.slot, at);
         }
@@ -92,20 +115,34 @@ impl Watches {
                 self.marks[word] |= bit;
             }
         }
-        for watch in &self.all {
-            let (first, last) = blocks(watch.start, watch.end);
-            let marked = |block| {
-                let (word, bit) = mark(block);
-                self.marks[word] & bit != 0
-            };
-            // Both ends always: most ranges lie in one block or two, and
-            // which it is the processor cannot guess.
-            let near = marked(first)
-                | marked(last)
-                | (last - first > 1
-                    && (last - first >= MOST_BLOCKS || (first + 1..last).any(marked)));
-            if near && meets(changes, (watch.start, watch.end)) {
-                out.push(watch.slot);
+        self.marks[MARKS / 64] = self.marks[0];
+        let marks = &self.marks[..];
+        // The marks of 64 ranges at a time, with no branch: which of them are
+        // set the processor cannot guess. Those are asked of memory here and
+        // read after: they lie far apart.
+        self.near_set.clear();
+        for (all, near) in self.all.chunks(64).zip(self.near.chunks(64)) {
+            let mut left = 0;
+            for (k, &[at, span]) in near.iter().enumerate() {
+                let (word, bit) = (usize::from(at) / 64, at % 64);
+                let from = marks[word] >> bit | marks[word + 1] << 1 << (63 - bit);
+                let its = u64::MAX >> (span.wrapping_neg() % 64);
+                left |= u64::from((from & its != 0) | (span == LONG)) << k;
+            }
+            self.near_set.push(left);
+            while left != 0 {
+                crate::ahead::line(&raw const all[left.trailing_zeros() as usize]);
+                left &= left - 1;
+            }
+        }
+        for (all, &near) in self.all.chunks(64).zip(&self.near_set) {
+            let mut left = near;
+            while left != 0 {
+                let watch = &all[left.trailing_zeros() as usize];
+                left &= left - 1;
+                if meets(changes, (watch.start, watch.end)) {
+                    out.push(watch.slot);
+                }
             }
         }
         self.marks.fill(0);
@@ -202,6 +239,27 @@ mod tests {
         assert_eq!(met(&[]), []);
     }
 
+    #[test]
+    fn finds_ranges_whose_marks_go_round_and_ones_of_as_many_blocks_as_a_word() {
+        const ONE: u64 = 1 << BLOCK;
+        let round = ONE * MARKS as u64;
+        for first in [0, 1, 63, 64, MARKS as u64 - 64, MARKS as u64 - 1] {
+            for long in [1, 2, 3, 63, 64, 65, 200] {
+                let mut watches = Watches::default();
+                let start = 5 * round + first * ONE;
+                watches.insert((start, start + long * ONE), 9);
+                for block in 0..long + 2 {
+                    // The block before it, each of its own, the one after it.
+                    let at = start - ONE + block * ONE;
+                    let mut out = Vec::new();
+                    watches.meeting(&[(at, at + 4)], &mut out);
+                    let its = block > 0 && block <= long;
+                    assert_eq!(!out.is_empty(), its, "{first} {long} {block}");
+                }
+            }
+        }
+    }
+
     #[ignore = "microbenchmark"]
     #[test]
     fn bench_the_look_against_ordered_maps() {
@@ -219,6 +277,31 @@ mod tests {
         // processor keeps.
         let mut other = vec![1u64; 128 << 17];
         let (mut a, mut b) = (Vec::new(), Vec::new());
+        // As it was after them: a look at the marks by the ranges themselves.
+        let over_ranges = |watches: &mut Watches, changes: &[(u64, u64)], out: &mut Vec<u32>| {
+            for &(from, to) in changes {
+                let (first, last) = blocks(from, to);
+                for block in first..=last {
+                    let (word, bit) = mark(block);
+                    watches.marks[word] |= bit;
+                }
+            }
+            for watch in &watches.all {
+                let (first, last) = blocks(watch.start, watch.end);
+                let marked = |block| {
+                    let (word, bit) = mark(block);
+                    watches.marks[word] & bit != 0
+                };
+                let near = marked(first)
+                    | marked(last)
+                    | (last - first > 1 && (last - first >= 4 || (first + 1..last).any(marked)));
+                if near && meets(changes, (watch.start, watch.end)) {
+                    out.push(watch.slot);
+                }
+            }
+            watches.marks.fill(0);
+        };
+        let mut c = Vec::new();
         for count in [1, 10, 100, 300, 1_000, 5_000] {
             let changes = joined(
                 (0..count)
@@ -227,6 +310,7 @@ mod tests {
                     .collect(),
             );
             let (mut walk, mut look) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
+            let mut ranges = std::time::Duration::ZERO;
             for _ in 0..20 {
                 a.clear();
                 b.clear();
@@ -251,12 +335,19 @@ mod tests {
                 let start = std::time::Instant::now();
                 watches.meeting(&changes, &mut b);
                 look += start.elapsed();
+                c.clear();
+                other.iter_mut().for_each(|x| *x = x.wrapping_mul(3));
+                let start = std::time::Instant::now();
+                over_ranges(&mut watches, &changes, &mut c);
+                ranges += start.elapsed();
+                assert_eq!(b, c);
             }
             assert_eq!(a.len(), b.len());
             println!(
-                "{count} changes, {} slots: ordered {:?}, the look {:?}",
+                "{count} changes, {} slots: ordered {:?}, over the ranges {:?}, the look {:?}",
                 a.len(),
                 walk / 20,
+                ranges / 20,
                 look / 20
             );
         }

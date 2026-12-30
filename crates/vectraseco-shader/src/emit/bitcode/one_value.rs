@@ -256,6 +256,24 @@ mod tests {
         );
     }
 
+    /// A call that left its block keeps the number of a function dropped with it, which lies
+    /// past the functions left when they are looked through again.
+    #[test]
+    fn functions_are_dropped_twice_past_a_call_that_left() {
+        let mut c = Code::new();
+        let k = c.m.i32(3);
+        let x = c.loads(k);
+        let read = c.first(x);
+        for name in ["gone.i32", "last.i32"] {
+            c.call(name, Attr::ReadNone, &[k]);
+            c.m.blocks[c.at].body.pop();
+        }
+        c.m.terminate(c.at, Term::Ret);
+        c.m.drop_unused_functions();
+        assert_eq!(c.m.reduce_equal_first_lanes(), 1);
+        assert_eq!(c.name(read), REDUCE);
+    }
+
     #[test]
     fn a_long_chain_is_walked_off_the_stack() {
         let mut c = Code::new();

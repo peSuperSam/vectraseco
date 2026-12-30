@@ -644,6 +644,63 @@ mod meter_tests {
         );
     }
 
+    /// Lists opened ahead by another thread are recorded, sent and used again
+    /// by this one, as the presents move on; and what taking one costs. (Run
+    /// with `VSECO_D3D12_DEBUG=1` for the debug layer's word.)
+    #[test]
+    #[ignore = "requires a D3D12 adapter"]
+    fn small_lists_opened_ahead_are_sent_and_come_back() {
+        let _serial = serial();
+        let host = host().expect("a D3D12 device");
+        // SAFETY: plain object creation.
+        let fence: ID3D12Fence =
+            unsafe { host.device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.unwrap();
+        let mut sent = 0u64;
+        let mut took = [Vec::new(), Vec::new()];
+        for round in 0..400u64 {
+            let ahead = round % 2 == 1;
+            if ahead {
+                std::thread::scope(|s| s.spawn(|| host.small_ahead()).join().unwrap());
+            }
+            let small: Vec<_> = (0..6)
+                .map(|_| {
+                    let went = std::time::Instant::now();
+                    let small = host.small_list().expect("a list");
+                    took[usize::from(ahead)].push(went.elapsed().as_nanos() as f64 / 1e3);
+                    small
+                })
+                .collect();
+            for (lease, list) in small {
+                // SAFETY: an open list of ours, closed and sent; the card is waited
+                // for before the list is kept as one whose submission has finished.
+                unsafe {
+                    crate::barriers::sync_on(&list).unwrap();
+                    list.Close().unwrap();
+                    let queue = &host.queues[crate::queues::GRAPHICS];
+                    queue.ExecuteCommandLists(&[Some(list.cast().unwrap())]);
+                    sent += 1;
+                    queue.Signal(&fence, sent).unwrap();
+                    fence.SetEventOnCompletion(sent, HANDLE::default()).unwrap();
+                }
+                keep_small(0, (lease, list), Vec::new());
+            }
+            // SAFETY: a live device.
+            unsafe { host.device.GetDeviceRemovedReason() }.unwrap();
+        }
+        // SAFETY: a live fence.
+        assert_eq!(unsafe { fence.GetCompletedValue() }, 2400);
+        assert_eq!(host.log_messages(), None, "the debug layer's first error");
+        println!("debug layer: {}", host.says_messages());
+        for (what, took) in ["opened here", "4 of 6 opened ahead"].iter().zip(&mut took) {
+            let mean = took.iter().sum::<f64>() / took.len() as f64;
+            took.sort_by(f64::total_cmp);
+            println!(
+                "{what}: {:.2} us in the middle, {mean:.2} on average",
+                took[took.len() / 2]
+            );
+        }
+    }
+
     #[test]
     fn counters_taken_by_logged_lines_are_per_frame_since_the_last_line() {
         alone(

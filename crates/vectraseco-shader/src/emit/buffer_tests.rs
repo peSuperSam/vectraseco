@@ -2190,6 +2190,40 @@ mod gpu {
         }
     }
 
+    /// `v_cmp_class_f32` by a mask known when translating (one compare where it may be) and by
+    /// one read at run time (the general form) agree on the card and on WARP.
+    #[test]
+    fn a_known_class_mask_answers_as_one_read_at_run_time() {
+        // v_cmp_class_f32 s[20:21], v1, <mask>; v_cndmask_b32 v0, 0, 1, s[20:21]
+        let body = |mask: &[u32], src: u32| {
+            let mut words = vec![0xD488_0014, src << 9 | 257];
+            words.extend_from_slice(mask);
+            words.extend([0xD501_0000, 20 << 18 | 129 << 9 | 128]);
+            words
+        };
+        let mut cases = Vec::new();
+        for x in [0, 1, 0x7F_FFFF, 0x80_0000, 0x3F80_0000, 0x7F7F_FFFF, 0x7F80_0000, 0x7FC0_0000, 0x7FFF_FFFF] {
+            cases.extend([[x, 0, 0, 0], [x | 0x8000_0000, 0, 0, 0]]);
+        }
+        for amd in [false, true] {
+            let _host = AsHost::set(amd);
+            let general = build_valu_cs(&body(&[], 258));
+            for mask in [0, 0x204, 0x003, 0x1F8, 0x207, 0x060, 0x0F0, 0x108, 0x3FF, 0x200] {
+                let known = build_valu_cs(&body(&[mask], 255));
+                if mask != 0x200 {
+                    assert!(known.dxil.len() < general.dxil.len(), "{mask:#x}");
+                }
+                let mut want = Vec::new();
+                let asked: Vec<[u32; 4]> = cases.iter().map(|c| [c[0], mask, 0, 0]).collect();
+                run_cases(&general, &asked, |backend, c, got| want.push((backend.to_owned(), c[0], got)));
+                let mut want = want.into_iter();
+                run_cases(&known, &cases, |backend, c, got| {
+                    assert_eq!(Some((backend.to_owned(), c[0], got)), want.next(), "{mask:#x} (as AMD: {amd})");
+                });
+            }
+        }
+    }
+
     fn hardware_is_amd() -> bool {
         // SAFETY: plain DXGI calls.
         unsafe {

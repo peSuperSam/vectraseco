@@ -11,7 +11,7 @@ fn read<T: Copy + Default>(at: u64) -> Option<T> {
     // SAFETY: `v` is plain data of that many bytes.
     let bytes =
         unsafe { std::slice::from_raw_parts_mut((&raw mut v).cast::<u8>(), size_of::<T>()) };
-    crate::host::read_into(at as *const u8, bytes).then_some(v)
+    crate::host::read_passed(at as *const u8, bytes).then_some(v)
 }
 
 /// The two dwords of a qword of title memory, the one at the lower address first.
@@ -27,6 +27,9 @@ pub(super) struct Job {
     pub(super) count: u32,
     /// Bottom level: the geometry descriptions (host addresses).
     pub(super) geometries: Vec<D3D12_RAYTRACING_GEOMETRY_DESC>,
+    /// [`geom_signature`] of the above, worked out once by [`record_jobs`]: what is changed after
+    /// (index and vertex addresses) is no part of it.
+    pub(super) geom_sig: u64,
     /// Bottom level: packed index buffers to decode (geometry, source, triangles, corner swap).
     pub(super) decodes: Vec<(usize, (u64, u64), u32, bool)>,
     /// Bottom level: its decoded indices kept for its updates ([`Kept`]): an update's taken from
@@ -54,6 +57,9 @@ pub(super) struct Job {
     /// A build's in a reserved block: the span of its destination's bytes, and the bytes it was
     /// taken for ([`placed`]).
     pub(super) span: Option<(Arc<Span>, u64)>,
+    /// A build's: the size of the range the title gave its destination, as [`placed`] found it.
+    /// Kept so that the title's arena is asked once a build. `None` for a rehydrate's.
+    pub(super) given: Option<u64>,
     /// A build's: its range of the title's scratch buffer, the host address and the bytes
     /// ([`title_scratch`]). `None` for a rehydrate's: the title gives a rehydrate no scratch,
     /// and the layer's own is used.
@@ -121,7 +127,7 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
                 ),
                 None => (job.info.ResultDataMaxSizeInBytes, "a build"),
             };
-            let Some((block, span)) = placed(dest, need, what) else {
+            let Some((block, span, given)) = placed(dest, need, what) else {
                 continue;
             };
             let Some(scratch) = title_scratch(dest, scratches[i], &scratches) else {
@@ -129,6 +135,7 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
             };
             job.block = Some(block);
             job.span = span.map(|s| (s, need));
+            job.given = Some(given);
             job.scratch = Some(scratch);
             jobs.push(job);
         }
@@ -300,7 +307,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
         return;
     };
     // At the destination, in its block, when it fits the range the title gave it.
-    let Some((block, span)) = placed(
+    let Some((block, span, _)) = placed(
         dest,
         size,
         if compact.is_some() {
@@ -499,6 +506,7 @@ fn job(dest: u64, inputs: Option<[u64; 3]>) -> Option<Job> {
         flags,
         count,
         geometries: Vec::new(),
+        geom_sig: 0,
         decodes: Vec::new(),
         kept: None,
         positions: Vec::new(),
@@ -508,6 +516,7 @@ fn job(dest: u64, inputs: Option<[u64; 3]>) -> Option<Job> {
         info: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default(),
         block: None,
         span: None,
+        given: None,
         scratch: None,
         posts: Vec::new(),
         #[cfg(feature = "diagnostics")]

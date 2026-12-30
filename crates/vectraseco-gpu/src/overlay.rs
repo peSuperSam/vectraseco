@@ -308,9 +308,12 @@ pub(crate) fn hide_top() {
 
 /// Shows a notice of two lines in the middle of the top, where the pipelines' progress
 /// shows, from the next present on: `title` and under it `detail` (the benchmark's,
-/// `vectraseco-hle`'s `gameinput::bench`).
+/// `vectraseco-hle`'s `gameinput::bench`), on as many lines as it needs: a panel wider than
+/// the picture is not drawn.
 pub fn show_notice(title: &str, detail: &str) {
-    let columns = (title.chars().count().max(detail.chars().count()) as u16 + 2).max(24);
+    let detail = in_lines(detail, NOTICE_MOST);
+    let longest = detail.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+    let columns = (title.chars().count().max(longest) as u16 + 2).max(24);
     let line = |text: &str, tone| Row {
         band: Band::Plain,
         spans: vec![Span {
@@ -321,8 +324,37 @@ pub fn show_notice(title: &str, detail: &str) {
     };
     show_at_top(Panel {
         columns,
-        rows: vec![line(title, Tone::Heading), line(detail, Tone::Dim)],
+        rows: std::iter::once(line(title, Tone::Heading))
+            .chain(detail.iter().map(|l| line(l, Tone::Dim)))
+            .collect(),
     });
+}
+
+/// The longest line of a notice's second text.
+const NOTICE_MOST: usize = 70;
+
+/// `text` in lines of at most `most` characters, broken at spaces, and
+/// inside a word (a path) only where it is longer than a line.
+fn in_lines(text: &str, most: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let (mut line, mut used) = (String::new(), 0);
+    for word in text.split_whitespace() {
+        let letters: Vec<char> = word.chars().collect();
+        for (k, part) in letters.chunks(most).enumerate() {
+            let space = usize::from(k == 0 && used > 0);
+            if used + space + part.len() > most {
+                lines.push(std::mem::take(&mut line));
+                used = 0;
+            } else if space == 1 {
+                line.push(' ');
+                used += 1;
+            }
+            line.extend(part);
+            used += part.len();
+        }
+    }
+    lines.push(line);
+    lines
 }
 
 /// Takes the notice of [`show_notice`] away.
@@ -1535,6 +1567,20 @@ mod copy {
 #[cfg(test)]
 mod tests {
     use super::{Band, Panel, Row, Span, Tone};
+
+    #[test]
+    fn a_notice_goes_on_in_a_new_line_and_loses_no_letter() {
+        let lines = |text| super::in_lines(text, 8);
+        assert_eq!(lines(""), [""]);
+        assert_eq!(lines("one two"), ["one two"]);
+        assert_eq!(lines("four four"), ["four", "four"]);
+        assert_eq!(
+            lines("in C:\\a\\long\\path.txt now"),
+            ["in", "C:\\a\\lon", "g\\path.t", "xt now"]
+        );
+        assert_eq!(lines("12345678 9"), ["12345678", "9"]);
+        assert_eq!(lines("média é ã"), ["média é", "ã"]);
+    }
 
     fn row(spans: &[(u16, &str)]) -> Row {
         Row {

@@ -1,5 +1,21 @@
 use super::*;
 
+/// The bottom levels alive now ([`live`]), their table and offsets copied into upload memory `l`
+/// holds: the host addresses of both. `None` with no room.
+fn give_live(l: &HostList) -> Option<(Arc<Live>, u64, u64)> {
+    let live = live();
+    let (table, offsets) = (&live.table, &live.offsets);
+    let (table_gpu, data) = l.scratch((table.len() as u64 * 8).max(16))?;
+    // SAFETY: that many bytes of upload memory the list holds; the table fits.
+    unsafe { std::ptr::copy_nonoverlapping(table.as_ptr().cast::<u8>(), data, table.len() * 8) };
+    let (offsets_gpu, data) = l.scratch((offsets.len() as u64 * 4).max(16))?;
+    // SAFETY: as above; the offsets fit.
+    unsafe {
+        std::ptr::copy_nonoverlapping(offsets.as_ptr().cast::<u8>(), data, offsets.len() * 4)
+    };
+    Some((live, table_gpu, offsets_gpu))
+}
+
 /// [`record`] on the host list `l`; whether a pass of ours ran.
 pub(super) fn record_jobs(
     ready: &Ready,
@@ -14,6 +30,9 @@ pub(super) fn record_jobs(
     place_transforms(l, &mut jobs);
     if jobs.is_empty() {
         return false;
+    }
+    for job in &mut jobs {
+        job.geom_sig = geom_signature(job.top, job.count, &job.geometries);
     }
     // An update in place of a bottom level whose full build kept its decoded indices takes them
     // ([`Kept`]) and decodes none.
@@ -170,6 +189,9 @@ pub(super) fn record_jobs(
     // level's instance array. Entries stay in job-index order for the cursor below.
     type InstanceTable = (ID3D12Resource, Arc<Holds>, Arc<Copied>);
     let mut tables: Vec<(usize, InstanceTable)> = Vec::new();
+    // The bottom levels' table in the list's upload memory, once for the call's top levels: none
+    // of its bottom levels is in the map before the loop below them.
+    let mut given: Option<(Arc<Live>, u64, u64)> = None;
     for (k, job) in jobs.iter_mut().enumerate() {
         // (an empty top level has its array too: a list recorded while it was empty binds it, and
         // may run after a build with instances)
@@ -190,29 +212,17 @@ pub(super) fn record_jobs(
         ) else {
             continue;
         };
-        let live = live();
-        let (table, offsets, holds) = (&live.table, &live.offsets, live.holds.clone());
-        let ranges = live.ranges.clone();
-        let bytes = (table.len() as u64 * 8).max(16);
-        let Some((table_gpu, data)) = l.scratch(bytes) else {
+        if given.is_none() {
+            given = give_live(l);
+        }
+        let Some((live, table_gpu, offsets_gpu)) = &given else {
             continue;
         };
-        // SAFETY: `bytes` of upload memory the list holds; the table fits.
-        unsafe {
-            std::ptr::copy_nonoverlapping(table.as_ptr().cast::<u8>(), data, table.len() * 8)
-        };
-        let bytes = (offsets.len() as u64 * 4).max(16);
-        let Some((offsets_gpu, data)) = l.scratch(bytes) else {
-            continue;
-        };
-        // SAFETY: `bytes` of upload memory the list holds; the offsets fit.
-        unsafe {
-            std::ptr::copy_nonoverlapping(offsets.as_ptr().cast::<u8>(), data, offsets.len() * 4)
-        };
+        let (table, holds, ranges) = (&live.table, live.holds.clone(), live.ranges.clone());
         ready.copies.instances.bind(l);
         l.hold(Box::new(array.clone()));
         #[cfg(feature = "diagnostics")]
-        count_instances(&job.described, table, offsets);
+        count_instances(&job.described, table, &live.offsets);
         let array_gpu = ready.copies.gpu + array.at;
         // SAFETY: an open list, live buffers.
         unsafe {
@@ -221,8 +231,8 @@ pub(super) fn record_jobs(
                 .SetComputeRoot32BitConstants(0, 4, constants.as_ptr().cast(), 0);
             l.list
                 .SetComputeRootShaderResourceView(1, source - u64::from(bias));
-            l.list.SetComputeRootShaderResourceView(2, table_gpu);
-            l.list.SetComputeRootShaderResourceView(3, offsets_gpu);
+            l.list.SetComputeRootShaderResourceView(2, *table_gpu);
+            l.list.SetComputeRootShaderResourceView(3, *offsets_gpu);
             l.list
                 .SetComputeRootUnorderedAccessView(4, out.GetGPUVirtualAddress());
             l.list.SetComputeRootUnorderedAccessView(
@@ -316,30 +326,29 @@ pub(super) fn record_jobs(
             // buffer and address, its range of a slab, and the flags + geometry signature it was
             // built with): the map is not locked over the host's calls below.
             // The range the title gave the structure at its address (its arena entry, or its block),
-            // taken before the map is locked (the arena's entries take a lock of the title's).
-            let title_range = job
-                .block
-                .as_ref()
-                .map(|_| range_at(job.dest).map_or(0, |r| r.1));
+            // as found when the build was placed.
+            let title_range = job.given;
             let mapped = map_read().as_ref().and_then(|m| m.get(&job.dest)).map(|s| {
                 (
                     s.top,
                     s.updatable,
                     s.size,
-                    s.resource.clone(),
+                    // (asked for only where the build is in no block of the title's)
+                    job.block
+                        .is_none()
+                        .then(|| (s.resource.clone(), s.lease.clone())),
                     s.gpu,
-                    s.lease.clone(),
                     s.build_flags,
                     s.geom_sig,
                     s.compactable,
                 )
             });
             let mut flags = job.flags;
-            let geom_sig = geom_signature(job.top, job.count, &job.geometries);
+            let geom_sig = job.geom_sig;
             let update = flags & 0x20 != 0;
             if update
                 && !mapped.as_ref().is_some_and(|s| {
-                    update_compatible((s.0, s.1, s.6, s.7), job.top, flags, geom_sig)
+                    update_compatible((s.0, s.1, s.5, s.6), job.top, flags, geom_sig)
                 })
             {
                 C[C_UPDATE_WITHOUT].fetch_add(1, Ordering::Relaxed);
@@ -352,7 +361,7 @@ pub(super) fn record_jobs(
             let updating = flags & 0x20 != 0;
             // An update leaves its structure as compactable as it was: a compacted one is not
             // compacted again ([`copied`]).
-            let standing = mapped.as_ref().filter(|_| updating).map(|s| s.8);
+            let standing = mapped.as_ref().filter(|_| updating).map(|s| s.7);
             let compactable = flags & ALLOW_COMPACTION != 0 && standing.unwrap_or(true);
             let sizes = takes_size(flags, standing, !job.posts.is_empty()) && slots < sized;
             if updating && !sizes && flags & ALLOW_COMPACTION != 0 {
@@ -366,12 +375,14 @@ pub(super) fn record_jobs(
             // a new range, and the mapped one's goes back when the new one replaces it.
             let placed = match &job.block {
                 Some(block) => Some((block.clone(), job.dest, None)),
-                None => match mapped.filter(|s| {
-                    s.0 == job.top && s.2 >= info.ResultDataMaxSizeInBytes && s.5.is_some()
-                }) {
-                    Some(s) => {
+                None => match mapped
+                    .filter(|s| s.0 == job.top && s.2 >= info.ResultDataMaxSizeInBytes)
+                    .and_then(|s| s.3.map(|(resource, lease)| (resource, s.4, lease)))
+                    .filter(|s| s.2.is_some())
+                {
+                    Some(place) => {
                         C[C_IN_PLACE].fetch_add(1, Ordering::Relaxed);
-                        Some((s.3, s.4, s.5))
+                        Some(place)
                     }
                     None => Lease::take(info.ResultDataMaxSizeInBytes)
                         .map(|l| (l.resource.clone(), l.gpu, Some(Arc::new(l)))),
@@ -383,6 +394,8 @@ pub(super) fn record_jobs(
                 gone(m, job.dest);
                 continue;
             };
+            // The structure there until this one takes its place below.
+            let there = m.get(&job.dest);
             // The bytes the build writes (an update: the standing structure's; else the full
             // build's) must fit the range the title gave it, and in a reserved block the span taken
             // at the call ([`built`]). An update the structure there no longer takes is a full build
@@ -394,7 +407,7 @@ pub(super) fn record_jobs(
             {
                 let full = info.ResultDataMaxSizeInBytes;
                 let writes = if updating {
-                    m.get(&job.dest).map_or(full, |s| s.size)
+                    there.map_or(full, |s| s.size)
                 } else {
                     full
                 };
@@ -446,9 +459,7 @@ pub(super) fn record_jobs(
             // (a range of a slab keeps its size; an update keeps the structure's)
             let size = match &lease {
                 Some(l) => l.len,
-                None if updating => m
-                    .get(&job.dest)
-                    .map_or(info.ResultDataMaxSizeInBytes, |s| s.size),
+                None if updating => there.map_or(info.ResultDataMaxSizeInBytes, |s| s.size),
                 None => info.ResultDataMaxSizeInBytes,
             };
             scratch_at.push((scratch_pos, need.max(1), size.max(1)));
@@ -477,8 +488,7 @@ pub(super) fn record_jobs(
                 job.array.clone()
             } else {
                 let (len, triangles) = copy_len(&job.geometries);
-                let own = m
-                    .get(&job.dest)
+                let own = there
                     .filter(|s| s.gpu == gpu)
                     .and_then(|s| s.range.clone())
                     .filter(|r| r.len >= len);
@@ -503,7 +513,7 @@ pub(super) fn record_jobs(
             let at = slot.as_ref().map(|s| s.1);
             let build_gen = BUILD_GEN.fetch_add(1, Ordering::Relaxed);
             let (prev_holds, prev_span) = if job.top {
-                m.get(&job.dest)
+                there
                     .filter(|s| s.top && s.gpu == gpu)
                     .map_or((None, None), |s| (s.holds.clone(), s.span.clone()))
             } else {
@@ -521,11 +531,11 @@ pub(super) fn record_jobs(
             }
             // (an update keeps the full build's qword of the structure it updates, and its own
             // is its newest update's, [`Structure::compacted_size`])
-            if updating && m.get(&job.dest).is_some_and(Structure::resized) {
+            if updating && there.is_some_and(Structure::resized) {
                 C[C_UPDATE_RESIZED].fetch_add(1, Ordering::Relaxed);
             }
             let (compacted, updated) = if updating {
-                (m.get(&job.dest).and_then(|s| s.compacted.clone()), slot)
+                (there.and_then(|s| s.compacted.clone()), slot)
             } else {
                 (slot, None)
             };
@@ -902,7 +912,9 @@ fn instance_array(job: &Job) -> Option<Arc<Range>> {
         return Some(r.clone());
     }
     // (the title's arena entries take a lock of its own: with none of ours held)
-    let given = range_at(job.dest).map_or(0, |r| r.1);
+    let given = job
+        .given
+        .unwrap_or_else(|| range_at(job.dest).map_or(0, |r| r.1));
     let most = top_asks()
         .range(..=given)
         .map(|(_, &count)| count)
@@ -1104,12 +1116,11 @@ fn standing<'a>(
         return None;
     }
     let s = m?.get(&j.dest)?;
-    let sig = geom_signature(j.top, j.count, &j.geometries);
     update_compatible(
         (s.top, s.updatable, s.build_flags, s.geom_sig),
         j.top,
         j.flags,
-        sig,
+        j.geom_sig,
     )
     .then_some(s)
 }

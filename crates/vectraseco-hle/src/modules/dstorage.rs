@@ -34,6 +34,8 @@ use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 use vectraseco_formats::bcpack::{self, Tables};
 use vectraseco_gpu::mips::Destination;
 
+#[cfg(feature = "diagnostics")]
+mod again;
 mod destinations;
 mod inflated;
 mod lz4;
@@ -1305,9 +1307,7 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
         // Opening title pages before file I/O leaves them exposed throughout
         // the disk wait, and reports a write even if no bytes could be read.
         let bytes = if options & MEMORY_SOURCE == 0 {
-            let mut data = vec![0; size];
-            read_into(request, &mut data).map_err(|hr| fail(hr, "reading the plain source"))?;
-            Some(data)
+            Some(read_source(request).map_err(|hr| fail(hr, "reading the plain source"))?)
         } else { None };
         return stats::timed(Phase::Write, || {
             into_destination(request, into, size, |out| {

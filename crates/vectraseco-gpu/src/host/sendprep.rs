@@ -295,6 +295,11 @@ fn plan_bounds(sums: &[Summary]) -> Vec<usize> {
     bounds
 }
 
+/// Whether preparing `hosts` is little work: less than a call that is split.
+pub(crate) fn light(hosts: Vec<&super::HostList>) -> bool {
+    !reaches_min_weight(&[hosts])
+}
+
 /// Cheap zero-allocation weight pre-check: returns `true` only if `hosts`
 /// reaches [`min_weight`], stopping as soon as the threshold is crossed so small
 /// submissions skip cloning `line` and allocating per-list `Summary` vectors.

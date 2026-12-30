@@ -7,6 +7,7 @@ use crate::structure::Structured;
 /// [`set_host_max_wave`].
 static HOST_MAX_WAVE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static HOST_IS_AMD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static HOST_IS_INTEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Tells the translator whether the host GPU is AMD (`VendorId == 0x1002`),
 /// enabling AMD-only workarounds (such as BVH builder atomic UAV fences)
@@ -29,6 +30,17 @@ pub fn host_is_amd() -> bool {
         return amd;
     }
     HOST_IS_AMD.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Tells the translator whether the host GPU is Intel's (`VendorId == 0x8086`). It turns on
+/// what an Arc card needs and nothing of AMD's: each AMD workaround asks [`host_is_amd`].
+pub fn set_host_intel(on: bool) {
+    HOST_IS_INTEL.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether [`set_host_intel`] said the host GPU is Intel's.
+pub fn host_is_intel() -> bool {
+    HOST_IS_INTEL.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// `VSECO_COHERENT_VIEWS` (#1119): `1` on, `0` off; unset, on for an AMD

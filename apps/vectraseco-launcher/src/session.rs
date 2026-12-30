@@ -84,38 +84,6 @@ pub fn last(root: &Path, running: bool) -> Option<Session> {
     Some(session)
 }
 
-/// Whether one of the newest five session logs ends with the card lost. The next
-/// sessions then record where it stops (`VSECO_D3D12_DRED`): the first loss alone
-/// does not say, and the record costs little.
-pub fn card_lost_lately(root: &Path) -> bool {
-    const SESSIONS: usize = 5;
-    let Ok(entries) = std::fs::read_dir(root.join("logs")) else {
-        return false;
-    };
-    let mut logs: Vec<_> = entries
-        .flatten()
-        .filter(|e| crate::cache::is_play_log_name(&e.file_name()))
-        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
-        .collect();
-    logs.sort();
-    logs.iter().rev().take(SESSIONS).any(|(_, log)| ends_with_card_lost(log))
-}
-
-/// The loss is the last thing a session says.
-fn ends_with_card_lost(log: &Path) -> bool {
-    use std::io::{Read, Seek, SeekFrom};
-    const END: u64 = 64 << 10;
-    let read = || -> std::io::Result<Vec<u8>> {
-        let mut file = std::fs::File::open(log)?;
-        let length = file.metadata()?.len();
-        file.seek(SeekFrom::Start(length.saturating_sub(END)))?;
-        let mut end = Vec::new();
-        file.take(END).read_to_end(&mut end)?;
-        Ok(end)
-    };
-    read().is_ok_and(|end| String::from_utf8_lossy(&end).contains("host GPU device removed"))
-}
-
 fn pipeline_cache_warm(root: &Path) -> bool {
     let dir = root.join("cache");
     let mut stack = vec![dir];
@@ -186,31 +154,6 @@ fn fill_log_summary(path: &Path, session: &mut Session) {
     session.worst_hitch_ms = (worst_hitch > 0.0).then_some(worst_hitch);
     session.peak_commit_mb = (peak_commit > 0).then_some(peak_commit);
     session.commit_limit_mb = (commit_limit > 0).then_some(commit_limit);
-}
-
-#[cfg(test)]
-#[test]
-fn a_lost_card_is_remembered_for_five_sessions() {
-    let root = std::env::temp_dir().join(format!("vectraseco-lost-{}", std::process::id()));
-    assert!(!card_lost_lately(&root));
-    std::fs::create_dir_all(root.join("logs")).unwrap();
-    let play = |n: u64, text: &str| {
-        let path = root.join(format!("logs/vectraseco-play-{n}.log"));
-        std::fs::write(&path, text).unwrap();
-        let at = UNIX_EPOCH + std::time::Duration::from_secs(1_000_000 + n);
-        std::fs::File::options().write(true).open(&path).unwrap().set_modified(at).unwrap();
-    };
-    play(1, "a session that ended well");
-    assert!(!card_lost_lately(&root));
-    let long = "a line of the session\n".repeat(5000);
-    play(2, &format!("{long}host GPU failure: host GPU device removed after 16 submissions"));
-    for n in 3..=6 {
-        play(n, &long);
-    }
-    assert!(card_lost_lately(&root));
-    play(7, &long);
-    assert!(!card_lost_lately(&root));
-    std::fs::remove_dir_all(&root).unwrap();
 }
 
 #[cfg(test)]

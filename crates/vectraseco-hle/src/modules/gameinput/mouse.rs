@@ -2486,14 +2486,22 @@ struct MapRoute {
 /// [`MapRoute`] of `message` while the map is open. With
 /// `VSECO_MAP_MOUSE=wheel` (`wheel_only`) the mouse is never let go and the
 /// map gets the wheel alone: moves, raw input and the buttons stay on the
-/// captured path, as in play.
+/// captured path, as in play. With a pad in the player's hands and the mouse
+/// still captured (`pad_holds`) nothing changes either until the mouse is
+/// used: letting it go shows the pointer.
 #[cfg(windows)]
-fn map_route(wheel_only: bool, message: u32) -> MapRoute {
+fn map_route(wheel_only: bool, pad_holds: bool, message: u32) -> MapRoute {
     use windows_sys::Win32::UI::WindowsAndMessaging as wm;
     if wheel_only {
         return MapRoute {
             let_go: false,
             to_map: message == wm::WM_MOUSEWHEEL,
+        };
+    }
+    if pad_holds && !map_mouse_used(message) {
+        return MapRoute {
+            let_go: false,
+            to_map: false,
         };
     }
     let to_map = matches!(
@@ -2509,6 +2517,41 @@ fn map_route(wheel_only: bool, message: u32) -> MapRoute {
             | wm::WM_MOUSEWHEEL
     );
     MapRoute { let_go: true, to_map }
+}
+
+/// Whether `message` alone says the player uses the mouse on the map: a
+/// button or the wheel. Not a move, which Windows also sends by itself; a real
+/// one is seen in the raw input ([`deliberate_motion`]).
+#[cfg(windows)]
+fn map_mouse_used(message: u32) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging as wm;
+    matches!(
+        message,
+        wm::WM_LBUTTONDOWN
+            | wm::WM_RBUTTONDOWN
+            | wm::WM_MBUTTONDOWN
+            | wm::WM_XBUTTONDOWN
+            | wm::WM_MOUSEWHEEL
+    )
+}
+
+/// Whether the device used last is a pad.
+#[cfg(windows)]
+fn pad_in_use(last: Option<super::LastInput>) -> bool {
+    matches!(
+        last,
+        Some(super::LastInput::Pad | super::LastInput::PlayStationPad)
+    )
+}
+
+/// The map has just closed with the mouse let go for it: wakes the window's
+/// thread, which takes the mouse back (and hides the pointer) without waiting
+/// for the mouse to move.
+#[cfg(windows)]
+fn map_poll_saw(was_open: bool, open: bool) {
+    if was_open && !open && MAP_RELEASED.load(Ordering::Relaxed) {
+        os_post_cursor_sync(raw_input_hwnd());
+    }
 }
 
 #[cfg(windows)]
@@ -2599,8 +2642,12 @@ pub fn handle_window_message(
         return true;
     }
     if on_map {
-        let route = map_route(crate::mapmouse::wheel_only(), message);
+        let pad_holds = owns_capture(target) && pad_in_use(super::last_input());
+        let route = map_route(crate::mapmouse::wheel_only(), pad_holds, message);
         if route.let_go && owns_capture(target) {
+            if map_mouse_used(message) {
+                super::note_input(super::LastInput::KeyboardMouse);
+            }
             set_capture(hwnd, false);
             MAP_RELEASED.store(true, Ordering::Relaxed);
         }
@@ -2610,7 +2657,8 @@ pub fn handle_window_message(
         }
     } else if (MAP_RELEASED.load(Ordering::Relaxed)
         || MENU_CAPTURE.load(Ordering::Relaxed) == MENU_CAP_OPEN)
-        && matches!(message, wm::WM_MOUSEMOVE | wm::WM_INPUT)
+        && (matches!(message, wm::WM_MOUSEMOVE | wm::WM_INPUT)
+            || (message == wm::WM_NULL && MAP_RELEASED.load(Ordering::Relaxed)))
         && !menu_open
         && owns_window_focus(capture_hwnd(), raw_input_hwnd(), target)
         && set_capture(hwnd, true)
@@ -3373,7 +3421,9 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     let direct_active = crate::mousehook::active();
     let captured = CAPTURED.load(Ordering::Relaxed);
     let map_open = crate::mapmouse::is_map_active();
-    MAP_OPEN_HINT.store(map_open, Ordering::Relaxed);
+    let _was_open = MAP_OPEN_HINT.swap(map_open, Ordering::Relaxed);
+    #[cfg(windows)]
+    map_poll_saw(_was_open, map_open);
     LAST_MAP_POLL_US.store(super::now(), Ordering::Release);
     let wheel_open = crate::mousehook::refresh_radial_wheel_cache();
 

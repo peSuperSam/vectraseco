@@ -864,6 +864,8 @@ pub fn unlocking(lock: Lock) {
     // first use nothing does.
     if let Some(object) = lock_object(&lock) {
         crate::bufobj::lock_closing(&object);
+        #[cfg(feature = "diagnostics")]
+        let _closing = crate::sendstat::closing(lock.ptr, lock.size);
         let how = crate::shadow::object_written(&object);
         crate::bufobj::closed(&object, how);
         return;
@@ -891,6 +893,8 @@ pub fn unlocking(lock: Lock) {
     // A taken buffer: no final range; the whole buffer goes up from title
     // memory to its copy ahead of the next submission.
     if seen.is_some() && is_taken(&resource) {
+        #[cfg(feature = "diagnostics")]
+        let _closing = crate::sendstat::closing(lock.ptr, lock.size);
         let now = crate::shadow::taken_written(resource.memory as u64);
         if registry_on()
             && let Some(b) = registry().get_mut(&resource.memory)
@@ -1496,6 +1500,7 @@ pub(crate) fn report(frames: f64) {
     }
     report_taken(frames, &w);
     crate::bufobj::report(frames);
+    crate::sendstat::report(frames);
 }
 
 /// The lines of the buffers the GPU writes.

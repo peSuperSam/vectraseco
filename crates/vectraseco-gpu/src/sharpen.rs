@@ -114,11 +114,14 @@ fn asked_mode() -> Mode {
 
 /// Whether [`record`] should run FidelityFX CAS (and FSR should skip RCAS).
 pub(crate) fn uses_cas() -> bool {
-    match asked_mode() {
+    let cas = match asked_mode() {
         Mode::Cas => true,
         Mode::Nis => false,
         Mode::Auto => crate::host::host().is_some_and(|h| h.is_amd()),
-    }
+    };
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| tracing::info!(filter = if cas { "CAS" } else { "NIS" }, "sharpen: in use"));
+    cas
 }
 
 const NIS_MAIN: &str = include_str!("nis/NIS_Main.hlsl");

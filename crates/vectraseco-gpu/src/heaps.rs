@@ -44,6 +44,13 @@
 //! buffer, and a [`Tiles`] only once no tile is mapped to it and no
 //! submission may use it.
 //!
+//! **Small cards.** On a card with under 10 GB ([`crate::cardmem::small_card`])
+//! the card's pieces lie in two pools, by their length: those under
+//! [`SMALL_MOST`] apart from the others, both in heaps of
+//! [`SMALL_CARD_HEAP`]. Together, one 64 KiB tile of ray tracing's holds a
+//! whole heap of 128 MiB among streamed geometry's chunks of 4 MiB: 190 to
+//! 940 MB lay free so on a card of 8 GB while it was past its budget.
+//!
 //! **The lock.** `POOLS` protects the table of heaps and their free pieces.
 //! The driver call that makes a heap is made with no lock held; the heap is
 //! installed under the lock afterwards, its number looked for again there
@@ -58,10 +65,21 @@ use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
 use windows::core::{GUID, HRESULT, IUnknown, Interface};
 
-/// A heap's size, and the largest buffer cut from one (larger ones are
-/// committed, as before).
-const HEAP: u64 = 128 << 20;
+/// A heap's size on the card and in the PC's memory, and the largest buffer
+/// cut from one (larger ones are committed, as before). Each kind keeps an
+/// empty heap (module comment), and the PC's memory has three kinds: at
+/// 128 MiB each, 432 of their 577 MB lay free in one session, on a PC with
+/// 16 GB.
+const CARD_HEAP: u64 = 128 << 20;
+const PC_HEAP: u64 = 64 << 20;
 const MOST: u64 = 32 << 20;
+/// The card's heaps on a small card (module comment), and the length from
+/// which a piece is one of the large. Heaps of 4 MiB for the small ones left
+/// less free, but `UpdateTileMappings` is a call for each heap
+/// (`crate::sparse`), each holding the graphics queue: a frame's tiles would
+/// lie in 4 to 16 of them, in place of 1 to 4.
+const SMALL_CARD_HEAP: u64 = 32 << 20;
+const SMALL_MOST: u64 = 1 << 20;
 
 /// The piece a buffer of `size` bytes takes (whole 64 KiB steps); `None`
 /// where it is larger than [`MOST`] (the caller commits it).
@@ -96,16 +114,32 @@ impl Kind {
             crate::hostmem::Place::Pc
         }
     }
+
+    /// The pool a piece of `len` bytes is cut from, by its place in
+    /// [`POOLS`], and the size of that pool's heaps; on a `small` card the
+    /// card's pieces are in two (module comment).
+    fn pool_of(self, len: u64, small: bool) -> (usize, u64) {
+        match self {
+            Kind::Card if small && len < SMALL_MOST => (CARD_SMALL, SMALL_CARD_HEAP),
+            Kind::Card if small => (Kind::Card as usize, SMALL_CARD_HEAP),
+            Kind::Card => (Kind::Card as usize, CARD_HEAP),
+            _ => (self as usize, PC_HEAP),
+        }
+    }
 }
+
+/// The place in [`POOLS`] of a small card's small pieces, behind the kinds'.
+const CARD_SMALL: usize = 4;
 
 struct Heap {
     heap: ID3D12Heap,
+    size: u64,
     free: Free,
 }
 
 impl Heap {
     fn empty(&self) -> bool {
-        self.free.empty(HEAP)
+        self.free.empty(self.size)
     }
 }
 
@@ -180,7 +214,11 @@ struct Pool {
 // SAFETY: D3D12 heaps are free-threaded.
 unsafe impl Send for Pool {}
 
-static POOLS: Mutex<[Pool; 4]> = Mutex::new([
+static POOLS: Mutex<[Pool; 5]> = Mutex::new([
+    Pool {
+        heaps: Vec::new(),
+        refused: false,
+    },
     Pool {
         heaps: Vec::new(),
         refused: false,
@@ -203,17 +241,25 @@ static POOLS: Mutex<[Pool; 4]> = Mutex::new([
 /// private data), heaps released.
 static COUNT: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
-fn pools() -> std::sync::MutexGuard<'static, [Pool; 4]> {
+fn pools() -> std::sync::MutexGuard<'static, [Pool; 5]> {
     POOLS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// A piece of `len` bytes of a heap of `kind`: the heap, its number and the
-/// offset. Taken from the fullest heap with a free piece that long (module
+/// Where a piece lies: its pool's place in [`POOLS`], the heap's number there
+/// and the offset. Kept with the piece, so that it goes back where it came from.
+#[derive(Clone, Copy)]
+struct Spot {
+    pool: usize,
+    number: usize,
+    at: u64,
+}
+
+/// A piece of `len` bytes of a heap of `kind`: the heap and the piece's spot. Taken from the fullest heap with a free piece that long (module
 /// comment, "Heaps go back"), first fit within it; a heap is made when none
 /// has room.
 ///
 /// `POOLS` protects the table only: the heap is made with no lock held, so
-/// that a creation (a driver call of 128 MiB) never holds up the buffers the
+/// that a creation (a driver call of up to 128 MiB) never holds up the buffers the
 /// host gives back ([`put_back`]) or another take that finds room. The made
 /// heap is then installed under the lock, in a free number looked for again
 /// (one may have been released meanwhile), with its first piece cut from it.
@@ -221,10 +267,13 @@ fn pools() -> std::sync::MutexGuard<'static, [Pool; 4]> {
 /// releases it before. Two takes short of room at once make a heap each; one
 /// that empties goes by the rule for empty heaps, as any other.
 #[track_caller]
-fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usize, u64)> {
+fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, Spot)> {
+    // Asked before the lock: it may look at the system.
+    let small = kind == Kind::Card && crate::cardmem::small_card();
+    let (place, size) = kind.pool_of(len, small);
     {
         let mut pools = pools();
-        let pool = &mut pools[kind as usize];
+        let pool = &mut pools[place];
         let fullest = pool
             .heaps
             .iter()
@@ -239,14 +288,19 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
             && let Some(h) = pool.heaps[i].as_mut()
         {
             h.free.take(at, n, len);
-            return Some((h.heap.clone(), i, at));
+            let spot = Spot {
+                pool: place,
+                number: i,
+                at,
+            };
+            return Some((h.heap.clone(), spot));
         }
         if pool.refused {
             return None;
         }
     }
     let desc = D3D12_HEAP_DESC {
-        SizeInBytes: HEAP,
+        SizeInBytes: size,
         Properties: match kind {
             Kind::Card => D3D12_HEAP_PROPERTIES {
                 Type: D3D12_HEAP_TYPE_DEFAULT,
@@ -275,7 +329,7 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
     let made = unsafe { device.CreateHeap(&desc, &mut heap) };
     let Some(heap) = made.ok().and(heap) else {
         let mut pools = pools();
-        let pool = &mut pools[kind as usize];
+        let pool = &mut pools[place];
         if !pool.refused {
             pool.refused = true;
             tracing::warn!(
@@ -285,8 +339,8 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
         }
         return None;
     };
-    crate::made::at("heap of placed buffers", HEAP);
-    crate::hostmem::heap_of_pieces(kind.place(), HEAP);
+    crate::made::at("heap of placed buffers", size);
+    crate::hostmem::heap_of_pieces(kind.place(), size);
     crate::residency::set_heap(
         device,
         &heap,
@@ -299,10 +353,11 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
     crate::host::name(&heap, || "a heap of placed buffers".into());
     let made = Heap {
         heap: heap.clone(),
-        free: Free::first_taken(HEAP, len),
+        size,
+        free: Free::first_taken(size, len),
     };
     let mut pools = pools();
-    let pool = &mut pools[kind as usize];
+    let pool = &mut pools[place];
     let number = match pool.heaps.iter().position(Option::is_none) {
         Some(i) => {
             pool.heaps[i] = Some(made);
@@ -313,22 +368,32 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
             pool.heaps.len() - 1
         }
     };
-    Some((heap, number, 0))
+    let spot = Spot {
+        pool: place,
+        number,
+        at: 0,
+    };
+    Some((heap, spot))
 }
 
 /// Gives a placed buffer's piece back ([`put_back`]), counted.
-fn give(kind: usize, heap: usize, at: u64, len: u64) {
-    put_back(kind, heap, at, len);
+fn give(spot: Spot, len: u64) {
+    put_back(spot, len);
     COUNT[1].fetch_add(1, Ordering::Relaxed);
 }
 
 /// A piece free again: joined with the free pieces beside it. A heap it
-/// leaves empty is released unless it is its kind's spare (module comment,
+/// leaves empty is released unless it is its pool's spare (module comment,
 /// "Heaps go back").
-fn put_back(kind: usize, heap: usize, at: u64, len: u64) {
+fn put_back(spot: Spot, len: u64) {
+    let Spot {
+        pool: place,
+        number: heap,
+        at,
+    } = spot;
     let released = {
         let mut pools = pools();
-        let pool = &mut pools[kind];
+        let pool = &mut pools[place];
         let Some(Some(h)) = pool.heaps.get_mut(heap) else {
             return;
         };
@@ -347,12 +412,12 @@ fn put_back(kind: usize, heap: usize, at: u64, len: u64) {
     };
     // Dropped outside the lock: the host's release of the heap.
     if let Some(h) = released {
-        let place = if kind == Kind::Card as usize {
+        let place = if place == Kind::Card as usize || place == CARD_SMALL {
             crate::hostmem::Place::Card
         } else {
             crate::hostmem::Place::Pc
         };
-        crate::hostmem::heap_of_pieces_gone(place, HEAP);
+        crate::hostmem::heap_of_pieces_gone(place, h.size);
         COUNT[3].fetch_add(1, Ordering::Relaxed);
         drop(h);
     }
@@ -368,8 +433,7 @@ struct Piece {
     refs: AtomicU32,
     pool: crate::hostmem::Pool,
     kind: Kind,
-    heap: usize,
-    at: u64,
+    spot: Spot,
     len: u64,
 }
 
@@ -428,7 +492,7 @@ impl Piece {
             // SAFETY: the last reference: made by `Box::into_raw` in `buffer`.
             let piece = unsafe { Box::from_raw(this.cast::<Piece>()) };
             crate::hostmem::piece_back(piece.pool, piece.kind.place(), piece.len);
-            give(piece.kind as usize, piece.heap, piece.at, piece.len);
+            give(piece.spot, piece.len);
         }
         left
     }
@@ -448,7 +512,7 @@ pub(crate) fn buffer(
     flags: D3D12_RESOURCE_FLAGS,
 ) -> Option<ID3D12Resource> {
     let len = piece_len(size)?;
-    let (heap, number, at) = take(device, kind, len)?;
+    let (heap, spot) = take(device, kind, len)?;
     let desc = D3D12_RESOURCE_DESC {
         Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
         Width: size.max(1),
@@ -465,9 +529,10 @@ pub(crate) fn buffer(
     };
     let mut made: Option<ID3D12Resource> = None;
     // SAFETY: a heap of ours and a piece of it nothing else lies in.
-    let placed = unsafe { device.CreatePlacedResource(&heap, at, &desc, state, None, &mut made) };
+    let placed =
+        unsafe { device.CreatePlacedResource(&heap, spot.at, &desc, state, None, &mut made) };
     let Some(buffer) = placed.as_ref().ok().and(made) else {
-        give(kind as usize, number, at, len);
+        give(spot, len);
         static SAID: std::sync::Once = std::sync::Once::new();
         SAID.call_once(|| {
             tracing::warn!(
@@ -484,8 +549,7 @@ pub(crate) fn buffer(
         refs: AtomicU32::new(1),
         pool,
         kind,
-        heap: number,
-        at,
+        spot,
         len,
     }));
     // SAFETY: a COM object of ours, its first field its method table; the
@@ -516,8 +580,7 @@ pub(crate) fn buffer(
 /// to an aliasing barrier", `CreatePlacedResource`), and a buffer needs no initialization.
 pub(crate) struct Tiles {
     heap: ID3D12Heap,
-    number: usize,
-    at: u64,
+    spot: Spot,
     len: u64,
     kind: Kind,
     pool: crate::hostmem::Pool,
@@ -536,14 +599,14 @@ impl Tiles {
 
     /// Its offset in the heap, in bytes (on 64 KiB, a tile's size).
     pub(crate) fn at(&self) -> u64 {
-        self.at
+        self.spot.at
     }
 }
 
 impl Drop for Tiles {
     fn drop(&mut self) {
         crate::hostmem::piece_back(self.pool, self.kind.place(), self.len);
-        put_back(self.kind as usize, self.number, self.at, self.len);
+        put_back(self.spot, self.len);
     }
 }
 
@@ -559,12 +622,11 @@ pub(crate) fn tiles(
     if len == 0 || !len.is_multiple_of(STEP) || len > MOST {
         return None;
     }
-    let (heap, number, at) = take(device, kind, len)?;
+    let (heap, spot) = take(device, kind, len)?;
     crate::hostmem::piece(pool, kind.place(), len);
     Some(Tiles {
         heap,
-        number,
-        at,
+        spot,
         len,
         kind,
         pool,
@@ -601,6 +663,46 @@ mod tests {
         assert_eq!(piece_len(MOST + 1), None);
     }
 
+    /// The largest piece fits twice in a heap of any kind, so that one large
+    /// buffer does not take a heap to itself; on a small card it fills one,
+    /// which goes back with it.
+    #[test]
+    fn a_heap_of_any_kind_holds_two_of_the_largest_piece() {
+        let holds_two = |size: u64, most: u64| {
+            let mut free = Free::first_taken(size, most);
+            let (at, n) = free.fit(most).expect("room for a second one");
+            free.take(at, n, most);
+            free.give_back(0, most);
+            assert!(!free.empty(size));
+            free.give_back(at, most);
+            assert!(free.empty(size));
+        };
+        for kind in [Kind::Card, Kind::Upload, Kind::ReadBack, Kind::Shared] {
+            holds_two(kind.pool_of(MOST, false).1, MOST);
+        }
+        const { assert!(SMALL_CARD_HEAP >= MOST) };
+        holds_two(SMALL_CARD_HEAP, SMALL_MOST);
+    }
+
+    /// Only a small card's pieces on the card are parted by their length;
+    /// everything else is as on any card.
+    #[test]
+    fn only_a_small_cards_pieces_are_parted_by_length() {
+        for len in [STEP, SMALL_MOST - STEP, SMALL_MOST, 4 << 20, MOST] {
+            assert_eq!(Kind::Card.pool_of(len, false), (0, CARD_HEAP));
+            for kind in [Kind::Upload, Kind::ReadBack, Kind::Shared] {
+                assert_eq!(kind.pool_of(len, true), (kind as usize, PC_HEAP));
+                assert_eq!(kind.pool_of(len, false), (kind as usize, PC_HEAP));
+            }
+        }
+        let small = (CARD_SMALL, SMALL_CARD_HEAP);
+        assert_eq!(Kind::Card.pool_of(STEP, true), small);
+        assert_eq!(Kind::Card.pool_of(SMALL_MOST - STEP, true), small);
+        for len in [SMALL_MOST, 4 << 20, MOST] {
+            assert_eq!(Kind::Card.pool_of(len, true), (0, SMALL_CARD_HEAP));
+        }
+    }
+
     /// A heap as large as its largest piece: that piece fills it and
     /// leaves no free piece behind.
     #[test]
@@ -616,7 +718,7 @@ mod tests {
 
     #[test]
     fn a_heap_is_empty_only_after_its_last_piece_is_back() {
-        let mut free = Free::first_taken(HEAP, STEP);
+        let mut free = Free::first_taken(PC_HEAP, STEP);
         let mut taken = vec![(0, STEP)];
         for len in [3 * STEP, 8 * STEP, 100 * STEP] {
             let (at, n) = free.fit(len).expect("room");
@@ -632,12 +734,164 @@ mod tests {
         for &i in &[0, 2, 4, 1] {
             let (at, len) = taken[i];
             free.give_back(at, len);
-            assert!(!free.empty(HEAP));
+            assert!(!free.empty(PC_HEAP));
         }
         let (at, len) = taken[3];
         free.give_back(at, len);
-        assert!(free.empty(HEAP));
-        assert_eq!(free.pieces.iter().collect::<Vec<_>>(), [(&0, &HEAP)]);
+        assert!(free.empty(PC_HEAP));
+        assert_eq!(free.pieces.iter().collect::<Vec<_>>(), [(&0, &PC_HEAP)]);
+    }
+
+    /// What making and releasing an empty heap costs, on this PC, by its
+    /// size.
+    #[test]
+    #[ignore = "microbenchmark"]
+    fn bench_making_heaps() {
+        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
+        let mut device: Option<ID3D12Device> = None;
+        // SAFETY: plain creation.
+        unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device) }.unwrap();
+        let device = device.unwrap();
+        for (name, kind) in [
+            ("card", D3D12_HEAP_TYPE_DEFAULT),
+            ("upload", D3D12_HEAP_TYPE_UPLOAD),
+            ("read-back", D3D12_HEAP_TYPE_READBACK),
+        ] {
+            for size in [CARD_HEAP, PC_HEAP, SMALL_CARD_HEAP] {
+                let desc = D3D12_HEAP_DESC {
+                    SizeInBytes: size,
+                    Properties: D3D12_HEAP_PROPERTIES {
+                        Type: kind,
+                        ..Default::default()
+                    },
+                    Alignment: 0,
+                    Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
+                };
+                let mut took = [Vec::new(), Vec::new()];
+                for _ in 0..21 {
+                    let started = std::time::Instant::now();
+                    let mut heap: Option<ID3D12Heap> = None;
+                    // SAFETY: plain creation.
+                    unsafe { device.CreateHeap(&desc, &mut heap) }.unwrap();
+                    took[0].push(started.elapsed().as_secs_f64() * 1e3);
+                    let started = std::time::Instant::now();
+                    drop(heap);
+                    took[1].push(started.elapsed().as_secs_f64() * 1e3);
+                }
+                for t in &mut took {
+                    t.sort_by(f64::total_cmp);
+                }
+                println!(
+                    "{name}, {} MB: made in {:.2} ms (worst {:.2}), released in {:.2} (worst {:.2})",
+                    size >> 20,
+                    took[0][10],
+                    took[0][20],
+                    took[1][10],
+                    took[1][20]
+                );
+            }
+        }
+    }
+
+    /// Ray tracing's 64 KiB tiles and streamed geometry's 4 MiB chunks come
+    /// and go on this PC's card, as in a log of a card of 8 GB: what stays
+    /// free in the heaps, and what the takes cost. `small`: as on a small
+    /// card. One of the two a process ([`crate::cardmem::small_card`] is
+    /// said once).
+    fn pieces_come_and_go(small: bool) {
+        if small {
+            crate::cardmem::ask(Some(7 << 30));
+        }
+        let host = crate::host::host().expect("a device");
+        assert_eq!(crate::cardmem::small_card(), small);
+        let (tile, chunk) = (STEP, 4 << 20);
+        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut random = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed as usize
+        };
+        let mut live: [Vec<(Tiles, bool)>; 2] = [Vec::new(), Vec::new()];
+        let (mut free, mut took) = (Vec::new(), Vec::new());
+        // A step is a second: turnover, long stayers and pace are those that
+        // gave the free space of the log minute by minute.
+        for step in 0..1_800 {
+            // MB in use: ray tracing 390 to 930, geometry 810 to 1,040.
+            let wave = (f64::from(step) * 0.0087).sin();
+            for (i, (len, mb)) in [(tile, 660.0 + 270.0 * wave), (chunk, 925.0 - 115.0 * wave)]
+                .into_iter()
+                .enumerate()
+            {
+                let want = (mb * 1048576.0 / len as f64) as usize;
+                // A hundredth goes each step, and what is over; one piece in
+                // fifty stays for as long as it can.
+                let going = (live[i].len() / 100).max(live[i].len().saturating_sub(want));
+                for _ in 0..going {
+                    let mut at = random() % live[i].len();
+                    for _ in 0..20 {
+                        if !live[i][at].1 {
+                            break;
+                        }
+                        at = random() % live[i].len();
+                    }
+                    live[i].swap_remove(at);
+                }
+                while live[i].len() < want {
+                    let started = std::time::Instant::now();
+                    let piece = tiles(
+                        &host.device,
+                        Kind::Card,
+                        crate::hostmem::Pool::RayTracing,
+                        len,
+                    );
+                    if step >= 100 {
+                        took.push(started.elapsed().as_secs_f64() * 1e3);
+                    }
+                    live[i].push((piece.expect("room on the card"), random() % 50 == 0));
+                }
+            }
+            if step >= 100 {
+                free.push(crate::hostmem::now().free[crate::hostmem::Place::Card as usize] >> 20);
+            }
+        }
+        // Pieces of a kind lie only among their own on a small card.
+        let place = |i: usize| live[i].iter().map(|(t, _)| t.spot.pool).collect::<Vec<_>>();
+        let of_tiles = if small { CARD_SMALL } else { 0 };
+        assert!(place(0).iter().all(|&p| p == of_tiles) && place(1).iter().all(|&p| p == 0));
+        let made = COUNT[3].load(Ordering::Relaxed)
+            + pools()
+                .iter()
+                .map(|p| p.heaps.iter().flatten().count() as u64)
+                .sum::<u64>();
+        took.sort_by(f64::total_cmp);
+        println!(
+            "small {small}: free {} MB on average, {} at most; {made} heaps made; {} takes, {:.0} ms in all, median \
+             {:.4} ms, worst {:.2}, {} over 1 ms",
+            free.iter().sum::<u64>() / free.len() as u64,
+            free.iter().max().unwrap(),
+            took.len(),
+            took.iter().sum::<f64>(),
+            took[took.len() / 2],
+            took[took.len() - 1],
+            took.iter().filter(|&&ms| ms > 1.0).count()
+        );
+        // All back: a spare heap a pool is what is left.
+        drop(live);
+        let left = |i: usize| pools()[i].heaps.iter().flatten().count();
+        assert!(left(0) <= 1 && left(CARD_SMALL) <= 1);
+    }
+
+    #[test]
+    #[ignore = "a run of its own on a real card"]
+    fn bench_pieces_on_a_small_card() {
+        pieces_come_and_go(true);
+    }
+
+    #[test]
+    #[ignore = "a run of its own on a real card"]
+    fn bench_pieces_on_a_large_card() {
+        pieces_come_and_go(false);
     }
 
     /// What bursts of small buffers cost the thread that makes them, on this

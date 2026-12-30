@@ -151,3 +151,44 @@ fn a_walk_over_an_entry_clears_what_it_was_put_off_with() {
         flags.iter().fold(0, |a, f| a | f).count_ones()
     );
 }
+
+/// What a build saves by not reading the layout again and by counting what
+/// is owed as it goes:
+/// `cargo test --release -p vectraseco-gpu layout_bench -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn layout_bench() {
+    use crate::tablefill::{Described, entries};
+    const N: u32 = 24;
+    let mut layout = vec![0u32; 6 + N as usize];
+    let at = layout.as_mut_ptr().cast::<u8>();
+    // SAFETY: inside the layout.
+    unsafe {
+        at.add(8).cast::<u16>().write_unaligned(N as u16);
+        at.add(11).write(N as u8);
+    }
+    for k in 0..N {
+        layout[6 + k as usize] = k << 16;
+    }
+    let described = || Described::Transient(std::hint::black_box(layout.as_ptr() as u64));
+    let mut built = all_put_off(N as usize, &(0..N).collect::<Vec<_>>());
+    let (mut read, mut best) = (Vec::new(), [f64::MAX; 2]);
+    for _ in 0..200 {
+        let from = std::time::Instant::now();
+        for _ in 0..1000 {
+            read.clear();
+            assert_eq!(entries(described(), &mut read), Some(N));
+            std::hint::black_box(names_the_same(&read, &built.entries, N as usize));
+        }
+        best[0] = best[0].min(from.elapsed().as_nanos() as f64 / 1000.0);
+        let from = std::time::Instant::now();
+        for _ in 0..1000 {
+            std::hint::black_box(&mut built).owe();
+        }
+        best[1] = best[1].min(from.elapsed().as_nanos() as f64 / 1000.0);
+    }
+    println!(
+        "{N} entries: layout read and compared {:.0} ns, a pass for what is owed {:.0} ns",
+        best[0], best[1]
+    );
+}

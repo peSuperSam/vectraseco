@@ -111,9 +111,13 @@ pub(super) mod resolved_check {
 
 /// Diagnostics: the hash of the program of `pipeline` translated as `t`.
 #[cfg(feature = "diagnostics")]
-pub(super) fn program_of(pipeline: usize, t: &crate::pipeline::Translated) -> String {
+pub(super) fn program_of(pipeline: usize, plan: &crate::pipeline::host::Plan) -> String {
     crate::pipeline::host_pipeline(pipeline as This)
-        .and_then(|p| p.stages.iter().find(|s| std::ptr::eq(s.translated(), t)))
+        .and_then(|p| {
+            p.stages
+                .iter()
+                .find(|s| std::ptr::eq(&raw const s.plan, plan))
+        })
         .map_or_else(|| "?".to_owned(), |s| s.shader.hash.to_string())
 }
 

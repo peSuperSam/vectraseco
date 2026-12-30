@@ -120,8 +120,12 @@ struct List {
     /// written through a shared `List` (the recording thread's calls, and
     /// [`tables_done`] after a submission, under `tables`).
     uploads: Vec<Vec<u8>>,
-    host: Option<crate::host::HostList>,
-    state: std::cell::UnsafeCell<crate::draw::State>,
+    ///
+    /// Both are boxed: a submission takes them from the list and puts others
+    /// in ([`detach`]), on the thread the frame waits for, and moved whole
+    /// they were most of its cost.
+    host: Option<Box<crate::host::HostList>>,
+    state: std::cell::UnsafeCell<Box<crate::draw::State>>,
     /// Held while a submission gives the list's descriptor tables back
     /// ([`tables_done`]): D3D12 lets a closed list be submitted on two
     /// queues at once, and with `VSECO_GPU_TIMING` (not [`crate::host::late`])
@@ -174,7 +178,7 @@ impl Drop for List {
 /// at, then the host list that runs once they are met.
 struct Part {
     waits: Vec<ValueWait>,
-    host: crate::host::HostList,
+    host: Box<crate::host::HostList>,
 }
 const _: () = assert!(offset_of!(List, put) == 0x18);
 const _: () = assert!(offset_of!(List, pipeline_shadow) + 32 == 0x560);
@@ -194,7 +198,7 @@ fn with_state_raw(
     }
     let ptr = this.cast_mut().cast::<List>();
     // SAFETY: the title passes one of our lists.
-    let Some(list) = (unsafe { (*ptr).host.as_ref() }) else {
+    let Some(list) = (unsafe { (*ptr).host.as_deref() }) else {
         return;
     };
     #[cfg(feature = "diagnostics")]
@@ -255,8 +259,8 @@ pub(crate) fn host_parts(this: This) -> Vec<usize> {
     (list
         .earlier
         .iter()
-        .map(|p| &p.host)
-        .chain(list.host.as_ref()))
+        .map(|p| &*p.host)
+        .chain(list.host.as_deref()))
     .map(|h| h.list.as_raw() as usize)
     .collect()
 }
@@ -274,7 +278,7 @@ pub(crate) fn host_list<'a>(this: This) -> Option<&'a crate::host::HostList> {
         return None;
     }
     // SAFETY: the title passes one of our lists.
-    unsafe { (*this.cast::<List>()).host.as_ref() }
+    unsafe { (*this.cast::<List>()).host.as_deref() }
 }
 
 /// All the host lists a closed title list was recorded into, in order: its
@@ -290,8 +294,8 @@ pub(crate) fn host_lists_of<'a>(this: This) -> Vec<&'a crate::host::HostList> {
     let list = unsafe { &*this.cast::<List>() };
     list.earlier
         .iter()
-        .map(|p| &p.host)
-        .chain(list.host.as_ref())
+        .map(|p| &*p.host)
+        .chain(list.host.as_deref())
         .collect()
 }
 
@@ -322,7 +326,7 @@ pub(crate) fn with_recording<R>(
     let ptr = this.cast_mut().cast::<List>();
     // SAFETY: one of our lists, by its table; recorded by one thread at a
     // time, this one.
-    let host = unsafe { (*ptr).host.as_ref() }?;
+    let host = unsafe { (*ptr).host.as_deref() }?;
     // SAFETY: as in [`with_state_raw`].
     let state = unsafe { &mut *(*ptr).state.get() };
     state.mark_used();
@@ -334,11 +338,11 @@ pub(crate) fn with_recording<R>(
 /// With it go the upload memory and the dynamic descriptor slots its
 /// commands name, kept until it has run.
 pub(crate) struct Detached {
-    host: crate::host::HostList,
+    host: Box<crate::host::HostList>,
     _uploads: Vec<Vec<u8>>,
     /// The recording's draw state; none with an earlier part of a list cut
     /// at waits (the state goes with the list's last part).
-    _state: Option<crate::draw::State>,
+    _state: Option<Box<crate::draw::State>>,
 }
 
 impl Detached {
@@ -349,7 +353,7 @@ impl Detached {
 
 /// A host list that has run and waits to be used again, and the bytes of
 /// upload memory it keeps.
-struct Idle(crate::host::HostList, u64);
+struct Idle(Box<crate::host::HostList>, u64);
 
 // SAFETY: D3D12 objects are free-threaded, and an idle list is touched by
 // nobody until it is taken out again.
@@ -381,10 +385,11 @@ const IDLE_MOST: (usize, u64) = (1024, 256 << 20);
 /// title's lists whose state goes with their submission ([`detach`]): a
 /// state taken new there grew its vectors and maps again in every
 /// recording. At most [`IDLE_MOST`]'s count of them.
-static SPARE_STATES: std::sync::Mutex<Vec<crate::draw::State>> = std::sync::Mutex::new(Vec::new());
+static SPARE_STATES: std::sync::Mutex<Vec<Box<crate::draw::State>>> =
+    std::sync::Mutex::new(Vec::new());
 
 /// A cleared draw state ([`SPARE_STATES`]), or a new one.
-fn spare_state() -> crate::draw::State {
+fn spare_state() -> Box<crate::draw::State> {
     SPARE_STATES
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -393,7 +398,7 @@ fn spare_state() -> crate::draw::State {
 }
 
 /// A host list that has run and was given back ([`IDLE`]), if one is kept.
-fn idle_list() -> Option<crate::host::HostList> {
+fn idle_list() -> Option<Box<crate::host::HostList>> {
     let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
     let Idle(list, bytes) = idle.0.pop()?;
     idle.1 -= bytes;
@@ -402,7 +407,7 @@ fn idle_list() -> Option<crate::host::HostList> {
 
 /// A host list open for recording on one of this thread's allocators (for
 /// the part after a cut): one that has run, or a new one.
-fn fresh_list() -> Option<crate::host::HostList> {
+fn fresh_list() -> Option<Box<crate::host::HostList>> {
     match idle_list() {
         Some(list) => {
             list.open();
@@ -411,7 +416,7 @@ fn fresh_list() -> Option<crate::host::HostList> {
         None => crate::host::host().and_then(|h| {
             let mut list = h.new_list().ok()?;
             list.mark_title();
-            Some(list)
+            Some(Box::new(list))
         }),
     }
 }
@@ -420,12 +425,12 @@ fn fresh_list() -> Option<crate::host::HostList> {
 /// submission takes: the title's next call on its list is a reset, which
 /// opens it on the thread that records ([`reset`]). One that has run, or a
 /// new one.
-fn spare_list() -> Option<crate::host::HostList> {
+fn spare_list() -> Option<Box<crate::host::HostList>> {
     idle_list().or_else(|| {
         crate::host::host().and_then(|h| {
             let mut list = h.new_closed_list().ok()?;
             list.mark_title();
-            Some(list)
+            Some(Box::new(list))
         })
     })
 }
@@ -568,7 +573,7 @@ fn cut_with(
     this: This,
     wait: ValueWait,
     forward_pix: bool,
-    make_fresh: impl FnOnce() -> Option<crate::host::HostList>,
+    make_fresh: impl FnOnce() -> Option<Box<crate::host::HostList>>,
 ) {
     waited_at(&wait);
     if this.is_null() {
@@ -697,7 +702,7 @@ fn end_at_write_with(
     what: Written,
     bytes: usize,
     forward_pix: bool,
-    make_fresh: impl FnOnce() -> Option<crate::host::HostList>,
+    make_fresh: impl FnOnce() -> Option<Box<crate::host::HostList>>,
 ) {
     use crate::queues::{WRITE_ENDED, WRITE_JOINED, WRITE_NO_LIST, write};
     // SAFETY: the title passes one of our lists; a list is recorded by one
@@ -1058,7 +1063,7 @@ fn boxed(kind: u32, pipeline: This, made: Made) -> Box<List> {
             Made::Title => crate::host::host().and_then(|h| match h.new_list_for(kind == 2) {
                 Ok(mut list) => {
                     list.mark_title();
-                    Some(list)
+                    Some(Box::new(list))
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, "command lists: no host command list");
@@ -1069,7 +1074,7 @@ fn boxed(kind: u32, pipeline: This, made: Made) -> Box<List> {
             Made::Back => spare_list(),
         },
         state: std::cell::UnsafeCell::new({
-            let mut state = crate::draw::State::default();
+            let mut state = Box::<crate::draw::State>::default();
             state.set_pipeline(pipeline);
             state
         }),
@@ -2861,6 +2866,17 @@ pub(crate) struct ValueWait {
 }
 
 impl ValueWait {
+    /// A wait until the eight bytes at `address` are `reference`.
+    #[cfg(test)]
+    pub(crate) fn equal_for_test(address: u64, reference: u64) -> Self {
+        ValueWait {
+            address,
+            comparison: 3,
+            reference,
+            mask: None,
+        }
+    }
+
     /// Whether the memory holds what is waited for now.
     /// shortcut: the comparison codes are taken to be the comparison
     /// functions' (1 never .. 8 always, value against reference); one not
@@ -3431,7 +3447,7 @@ mod pix_table_tests {
             pipeline_shadow: [0; 8],
             newer: [0; 256],
             uploads: Default::default(),
-            host: Some(host),
+            host: Some(Box::new(host)),
             state: Default::default(),
             tables: std::sync::Mutex::new(()),
             earlier: Vec::new(),
@@ -3517,7 +3533,7 @@ mod pix_table_tests {
             reference: 0,
             mask: None,
         };
-        cut_with(this, zero_wait, true, || Some(part1));
+        cut_with(this, zero_wait, true, || Some(Box::new(part1)));
 
         // Part 0 closed with 2 balanced EndEvents; Part 1 immediately replayed
         // both open BeginEvent scopes in stack order.
@@ -3548,7 +3564,7 @@ mod pix_table_tests {
         apply_pix_marker_if(this, marker(EventKind::BeginEvent, "Lighting"), true);
         let (part2, log2) = mock_host_list();
         end_at_write_with(this, scratch_addr, Written::Value(2), 4, true, || {
-            Some(part2)
+            Some(Box::new(part2))
         });
 
         log1.assert_no_failures();

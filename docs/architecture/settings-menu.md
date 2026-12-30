@@ -5,7 +5,7 @@ The layer's settings open from the title's own pause menu, as a page of the titl
 There are two screens over the same rows (`settings/rows.rs`):
 
 - **The page** (`settings/pause/page.rs`) is what the row opens.
-- **The drawn menu** (`settings/look.rs`), painted over the game, opens where the page cannot be used, for the first start's question, for a benchmark's result and with View + Menu on a pad.
+- **The drawn menu** (`settings/look.rs`), painted over the game, opens where the page cannot be used, for the first start's question and with View + Menu on a pad.
 
 | File (`crates/vectraseco-hle/src/`) | What it has |
 |---|---|
@@ -53,3 +53,5 @@ There are two screens over the same rows (`settings/rows.rs`):
 ## Benchmark from the pause menu
 
 The benchmark needs the title running. After **Start**, the layer closes its screen and presses the pause button for the player (at 0.3 s, and once more at 3 s if the scripts still stand). The page first tells the title to close the pause menu, and the button follows 1.5 s later only if it did not; after 10 s it gives up and says so.
+
+The end of a run or a recording opens no menu: a notice at the top says the result for 15 s (`bench.box.done`, or what went wrong) and the game goes on, as the player, the camera and the weather are put back by the title's scripts, which stand still in its pause menu. The page's Benchmark tab keeps the last result. The Esc that stops a run is kept from the title until it is let go.

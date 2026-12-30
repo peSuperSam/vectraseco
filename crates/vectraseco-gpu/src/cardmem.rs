@@ -298,8 +298,49 @@ pub(crate) fn share_pool() -> bool {
     static BY_BUDGET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     ASKED.unwrap_or_else(|| match BY_BUDGET.get() {
         Some(&share) => share,
-        None => figures().is_some_and(|f| *BY_BUDGET.get_or_init(|| f.budget < SHARE_UNDER)),
+        None => figures().is_some_and(|f| {
+            *BY_BUDGET.get_or_init(|| {
+                let share = f.budget < SHARE_UNDER;
+                tracing::info!(
+                    share,
+                    budget_mb = f.budget >> 20,
+                    "alias pool: its host copies share memory on a card with under 10 GB (VSECO_ALIAS_SHARE)"
+                );
+                share
+            })
+        }),
     })
+}
+
+/// Whether the card has little memory of its own: under [`SHARE_UNDER`], by
+/// its size and not by what other programs leave of it, or by the budget
+/// the launch named. `crate::heaps` ("Small cards") then cuts small and large pieces
+/// from heaps of their own; a card with room keeps its larger, fewer heaps.
+pub(crate) fn small_card() -> bool {
+    static SMALL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if let Some(&small) = SMALL.get() {
+        return small;
+    }
+    // Before there is a host nothing is held: a later caller has it.
+    let Some(host) = crate::host::host_if_initialized() else {
+        return false;
+    };
+    *SMALL.get_or_init(|| {
+        let (own, asked) = (host.adapter_memory(), ASKED.load(Relaxed));
+        let small = is_small(own, asked);
+        tracing::info!(
+            small,
+            own_mb = own >> 20,
+            "placed buffers: small and large pieces in heaps of their own on a card with under 10 GB"
+        );
+        small
+    })
+}
+
+/// [`small_card`]'s rule: the card's `own` memory and the budget `asked` for
+/// at launch, 0 where not known or not asked.
+fn is_small(own: u64, asked: u64) -> bool {
+    [own, asked].iter().any(|&n| n != 0 && n < SHARE_UNDER)
 }
 
 /// Whether the small host copies are packed into heaps they share
@@ -323,11 +364,17 @@ pub(crate) fn pack_copies() -> bool {
         Some(&pack) => pack,
         None => figures().is_some_and(|f| {
             *BY_CARD.get_or_init(|| {
-                packs_on(
+                let pack = packs_on(
                     crate::host::host().is_some_and(|h| h.is_amd()),
                     crate::host::on_wine(),
                     f.budget,
-                )
+                );
+                tracing::info!(
+                    pack,
+                    budget_mb = f.budget >> 20,
+                    "small host copies: packed into shared heaps on an AMD card with under 10 GB (VSECO_PACK_COPIES)"
+                );
+                pack
             })
         }),
     })
@@ -436,7 +483,22 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::packs_on;
+    use super::{is_small, packs_on};
+
+    #[test]
+    fn a_card_is_small_by_its_size_or_by_the_budget_asked_for() {
+        let gb = |n: u64| n << 30;
+        for (own, asked, small) in [
+            (gb(8), 0, true),
+            (gb(16), 0, false),
+            (gb(10), 0, false),
+            (0, 0, false),
+            (gb(16), gb(7), true),
+            (gb(16), gb(12), false),
+        ] {
+            assert_eq!(is_small(own, asked), small, "{own} {asked}");
+        }
+    }
 
     #[test]
     fn copies_are_packed_only_on_an_amd_card_short_of_memory() {

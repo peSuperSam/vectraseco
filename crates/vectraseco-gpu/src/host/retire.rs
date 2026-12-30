@@ -404,13 +404,65 @@ pub(super) fn should_sweep_before_submit(behind: bool, now: u64, last_swept: u64
     !behind || now > last_swept + SWEEP_SETTLE_MS
 }
 
+/// When the last [`sweep`] ended, and when its part of once a second last ran.
+pub(super) static SWEPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether [`sweep`] has something to do at `now`: a look at two numbers, so
+/// that a submission wakes no thread for nothing.
+pub(super) fn sweep_due(now: u64) -> bool {
+    now >= LAST.load(Ordering::Relaxed) + 1000 || crate::descriptor::stage::sweep_due()
+}
+
+/// [`sweep`] on a thread of its own, `guard` held until it ends: the thread
+/// that submits does not wait for it. It runs at the priority of the title's
+/// own threads, since it takes locks they take. Here if there is no thread.
+pub(super) fn sweep_apart(guard: SweepGuard<'static>) {
+    type Asked = std::sync::mpsc::SyncSender<SweepGuard<'static>>;
+    static ASK: OnceLock<Option<Asked>> = OnceLock::new();
+    fn run(guard: SweepGuard<'static>) {
+        sweep();
+        SWEPT.store(now_ms(), Ordering::Relaxed);
+        drop(guard);
+    }
+    let ask = ASK.get_or_init(|| {
+        let (ask, asked) = std::sync::mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("larp-sweep".into())
+            .spawn(move || {
+                #[cfg(windows)]
+                // SAFETY: this thread's own priority.
+                unsafe {
+                    use windows::Win32::System::Threading::{
+                        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+                    };
+                    let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+                }
+                while let Ok(guard) = asked.recv() {
+                    run(guard);
+                }
+            })
+            .ok()
+            .map(|_| ask)
+    });
+    let left = match ask {
+        Some(ask) => ask.try_send(guard).err().map(|e| match e {
+            std::sync::mpsc::TrySendError::Full(g)
+            | std::sync::mpsc::TrySendError::Disconnected(g) => g,
+        }),
+        None => Some(guard),
+    };
+    if let Some(guard) = left {
+        run(guard);
+    }
+}
+
 /// Once a second, before a submission starts: lets go of what nothing
 /// names any more (copies of windows of title memory).
 pub(super) fn sweep() {
     tick();
     // Staged views, every few frames (`crate::descriptor::stage`).
     crate::descriptor::stage::sweep();
-    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let now = now_ms();
     let last = LAST.load(Ordering::Relaxed);
     if now < last + 1000
@@ -695,4 +747,31 @@ pub(crate) fn retired_waiting() -> usize {
         .unwrap_or_else(|e| e.into_inner())
         .len();
     retired + release + pending
+}
+
+#[cfg(test)]
+mod sweep_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "sweeps the process's own tables: alone"]
+    fn a_sweep_apart_frees_its_flag_and_waits_for_the_next_due() {
+        static FLAG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        // (The clock counts from the first look at it.)
+        now_ms();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        for _ in 0..3 {
+            assert!(sweep_due(now_ms()));
+            let from = std::time::Instant::now();
+            sweep_apart(try_enter_sweep(&FLAG).expect("the last sweep has ended"));
+            println!("asked for in {:?}", from.elapsed());
+            while FLAG.load(Ordering::Acquire) {
+                assert!(from.elapsed().as_secs() < 5, "the sweep never ended");
+                std::thread::yield_now();
+            }
+            assert!(SWEPT.load(Ordering::Relaxed) > 0);
+            assert!(!(now_ms() >= LAST.load(Ordering::Relaxed) + 1000));
+            std::thread::sleep(std::time::Duration::from_millis(1100));
+        }
+    }
 }

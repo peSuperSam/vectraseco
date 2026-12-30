@@ -987,6 +987,8 @@ pub struct Hub {
     /// thread has not set yet: [`RUMBLE_SET`], the low motor's level << 16,
     /// the high's.
     rumble: [AtomicU64; PADS],
+    /// The rumble thread, which sleeps until levels are asked for.
+    rumbles: std::sync::OnceLock<std::thread::Thread>,
     state: Mutex<State>,
     /// A device callback returned.
     returned: Condvar,
@@ -1019,6 +1021,7 @@ impl Hub {
             devices: std::array::from_fn(Device::new),
             rumbler: Mutex::new(source.rumbler()),
             rumble: [const { AtomicU64::new(0) }; PADS],
+            rumbles: std::sync::OnceLock::new(),
             source: Mutex::new(source),
             state: Mutex::new(State {
                 mapped: true,
@@ -1054,21 +1057,39 @@ impl Hub {
                 hub.poll();
             }
         });
-        std::thread::spawn(move || {
+        hub.start_rumble();
+        hub
+    }
+
+    /// Starts the thread that sets motor levels: asleep until some are asked
+    /// for ([`Hub::ask_rumble`]), and at most once every [`POLL`].
+    fn start_rumble(&'static self) {
+        let thread = std::thread::spawn(move || {
             vectraseco_tracy::thread_name("gameinput: rumble");
             loop {
+                std::thread::park();
+                self.rumble();
                 std::thread::sleep(POLL);
-                hub.rumble();
             }
         });
-        hub
+        // (Levels asked for before the thread was known are taken now.)
+        let _ = self.rumbles.set(thread.thread().clone());
+        thread.thread().unpark();
+    }
+
+    /// Leaves `wanted` for pad `index` to the rumble thread.
+    fn ask_rumble(&self, index: usize, wanted: u64) {
+        self.rumble[index].store(wanted, Ordering::Release);
+        if let Some(thread) = self.rumbles.get() {
+            thread.unpark();
+        }
     }
 
     /// Sets on the host the motor levels the title asked for since the last
     /// time, the newest per pad.
     fn rumble(&self) {
         for (slot, wanted) in self.rumble.iter().enumerate() {
-            let wanted = wanted.swap(0, Ordering::Relaxed);
+            let wanted = wanted.swap(0, Ordering::Acquire);
             if wanted & RUMBLE_SET != 0 {
                 (lock(&self.rumbler))(slot, (wanted >> 16) as u16, wanted as u16);
             }
@@ -1700,7 +1721,7 @@ extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
     // source's lock it held up the readings as well.
     let asked = Instant::now();
     let wanted = RUMBLE_SET | u64::from(speed(low)) << 16 | u64::from(speed(high));
-    device.hub().rumble[device.index].store(wanted, Ordering::Relaxed);
+    device.hub().ask_rumble(device.index, wanted);
     stats::rumble(asked.elapsed());
 }
 
@@ -2162,5 +2183,46 @@ mod menu_share {
             return 0;
         }
         MENU_BUTTONS
+    }
+}
+
+#[cfg(test)]
+mod rumble_tests {
+    use super::*;
+
+    struct Silent(std::sync::mpsc::Sender<(usize, u16, u16)>);
+    impl Source for Silent {
+        fn pad(&mut self, _: usize) -> Option<PadState> {
+            None
+        }
+        fn keys(&mut self) -> Vec<KeyState> {
+            Vec::new()
+        }
+        fn rumbler(&self) -> Rumbler {
+            let told = self.0.clone();
+            Box::new(move |slot, low, high| told.send((slot, low, high)).unwrap())
+        }
+    }
+
+    #[test]
+    fn levels_asked_for_wake_the_rumble_thread_and_the_newest_is_set() {
+        let (tell, told) = std::sync::mpsc::channel();
+        let hub = Hub::new(Box::new(Silent(tell)));
+        let wait = Duration::from_secs(5);
+        // Asked for before there is a thread: set once there is.
+        hub.ask_rumble(1, RUMBLE_SET | 7 << 16 | 8);
+        hub.start_rumble();
+        assert_eq!(told.recv_timeout(wait), Ok((1, 7, 8)));
+        for i in 0..200u16 {
+            hub.ask_rumble(0, RUMBLE_SET | u64::from(i) << 16 | 1);
+        }
+        // Some may be passed over, never the last.
+        let last = std::iter::from_fn(|| told.recv_timeout(wait).ok()).find(|t| t.1 == 199);
+        assert_eq!(last, Some((0, 199, 1)));
+        // Nothing asked for: nothing set.
+        assert!(told.recv_timeout(Duration::from_millis(50)).is_err());
+        // Off is a level too.
+        hub.ask_rumble(0, RUMBLE_SET);
+        assert_eq!(told.recv_timeout(wait), Ok((0, 0, 0)));
     }
 }

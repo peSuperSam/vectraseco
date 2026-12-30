@@ -10,7 +10,7 @@ import TroubleGuide from "../TroubleGuide.vue";
 
 const {
   state, support, busy, clearing, canPrewarm, prewarming, prewarmDone, prewarmTotal, confirmCache,
-  installingDlss, installDlss, notices, reportFailure, fixNvHeap, openLink,
+  installingDlss, installDlss, notices, reportFailure, fixNvHeap, nvApplying, openLink,
   cleanOldVersions, zipLogs, prewarm, stopPrewarm, openPath, playing,
 } = injectLauncher();
 
@@ -198,7 +198,7 @@ const progress = computed(() =>
         </div>
         <p v-if="dlssMsg" class="mt-2 text-[13px] text-secondary">{{ dlssMsg }}</p>
         <div v-if="isNvidia" class="mt-3 border-t border-line/60 pt-2.5">
-          <button class="oly-btn !px-2.5 !py-1 !text-[13px]" @click="fixNvHeap">
+          <button class="oly-btn !px-2.5 !py-1 !text-[13px]" :disabled="nvApplying" @click="fixNvHeap">
             <Icon name="gpu" :size="13" />
             {{ t("support.applyNvProfile") }}
           </button>

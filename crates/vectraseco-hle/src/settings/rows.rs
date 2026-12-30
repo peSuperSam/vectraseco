@@ -474,6 +474,17 @@ fn about(id: Id) -> String {
     }
 }
 
+/// What a start option's row says beside the list: the Streaming budget also
+/// warns while it is `mb` and a card of `card_mb` has no room for that.
+fn start_about(id: Id, key: &str, mb: u64, card_mb: u64) -> String {
+    let about = about(id);
+    if key == "stream_budget" && vectraseco_gpu::pager::past_card(mb << 20, card_mb << 20) {
+        format!("{about}\n{}", t("vectra.note.stream_budget"))
+    } else {
+        about
+    }
+}
+
 /// The options whose values are numbers from low to high, shown on a bar.
 fn on_bar(key: &str) -> bool {
     matches!(
@@ -738,6 +749,8 @@ fn start_row(s: &State, id: Id, key: &'static str) -> Option<Row> {
     let restarts = extra::needs_restart(key);
     let find = |values: &[Value], pick: usize| values.iter().position(|v| v.pick == pick);
     let locked = extra::fixed(i);
+    // (Fixed from outside: what the launch asked for, not what the file has.)
+    let mb = if locked { vectraseco_gpu::pager::asked_budget() >> 20 } else { o.values[now].0.parse().unwrap_or(0) };
     Some(Row {
         id,
         kind: if switch {
@@ -748,7 +761,7 @@ fn start_row(s: &State, id: Id, key: &'static str) -> Option<Row> {
             Kind::List
         },
         name: name(id),
-        about: about(id),
+        about: start_about(id, key, mb, recommend::hardware().vram_mb),
         at: find(&values, now),
         default: find(&values, default),
         picks: values.iter().map(|v| v.pick).collect(),
@@ -1264,6 +1277,17 @@ pub(super) mod tests {
             let of = |here: &Here| of_tab(&s, here, tab).iter().map(|r| (r.id, r.values.len())).collect::<Vec<_>>();
             assert_eq!(of(&least), of(&ALL));
         }
+    }
+
+    #[test]
+    fn a_streaming_budget_past_the_card_is_warned_of() {
+        let (id, warning) = (Id::Start("stream_budget"), t("vectra.note.stream_budget"));
+        assert!(start_about(id, "stream_budget", 3000, 8133).ends_with(warning));
+        for (mb, card) in [(0, 8133), (2000, 8133), (3000, 16_304), (3000, 0)] {
+            assert_eq!(start_about(id, "stream_budget", mb, card), about(id), "{mb} on {card}");
+        }
+        let card = Id::Start("card_budget");
+        assert_eq!(start_about(card, "card_budget", 8192, 8133), about(card));
     }
 
     #[test]

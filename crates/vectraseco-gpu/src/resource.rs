@@ -414,6 +414,16 @@ impl Drop for Resource {
         // A running submission may still read the host copy (and a depth
         // texture's colour twin).
         if let Some((host, twin)) = made {
+            if let Backing::Address(at) = self.backing
+                && std::sync::Arc::strong_count(&host) > 1
+            {
+                crate::poolheap::still_held(&host, at as usize, || {
+                    format!(
+                        "{}x{} format {}",
+                        self.desc.width, self.desc.height, self.desc.format
+                    )
+                });
+            }
             crate::host::retire(host);
             if let Some(twin) = twin {
                 crate::host::retire(twin);

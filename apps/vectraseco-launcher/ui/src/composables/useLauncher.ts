@@ -34,6 +34,10 @@ const SEEN_VERSION = "vectraseco.seen-version";
 const PLAYED_VERSION = "vectraseco.playedVersion";
 /** The session whose log asked for the NVIDIA profile when it was applied. */
 const NV_FIXED = "vectraseco.nvFixed";
+/** The player said no to the NVIDIA profile: Play does not ask again until it was seen in place. */
+const NV_REFUSED = "vectraseco.nvRefused";
+
+type PlayOptions = { safe?: boolean; detailed?: boolean };
 
 export function useLauncher() {
   const state = ref<InitState | null>(null);
@@ -43,6 +47,9 @@ export function useLauncher() {
   const playing = ref(false);
   const launching = ref(false);
   const confirmCache = ref(false);
+  /** The Play that waits for an answer about the NVIDIA profile. */
+  const nvAsk = ref<PlayOptions | null>(null);
+  const nvApplying = ref(false);
   const busy = ref(false);
   const clearing = ref(false);
   const tour = ref(false);
@@ -445,7 +452,44 @@ export function useLauncher() {
   }
 
   /** `safe`: without the extras. `detailed`: with DRED, to look into a crash. Both for this time only. */
-  async function play({ safe = false, detailed = false } = {}) {
+  async function play(options: PlayOptions = {}) {
+    if (!canPlay.value || !state.value || nvAsk.value) return;
+    let warning = "";
+    if (state.value.host.is_nvidia) {
+      launching.value = true;
+      const heap = await invoke<"enough" | "low" | "unknown">("check_nv_profile").catch(() => "unknown");
+      launching.value = false;
+      if (heap === "enough") localStorage.removeItem(NV_REFUSED);
+      else if (localStorage.getItem(NV_REFUSED) == null) {
+        if (heap === "low") {
+          nvAsk.value = options;
+          return;
+        }
+        warning = "nv_profile_unknown";
+      }
+    }
+    await launch(options, warning);
+  }
+
+  /** The answer to `nvAsk`; whatever comes of it, the game opens. */
+  async function answerNvAsk(apply: boolean) {
+    const options = nvAsk.value;
+    if (!options || nvApplying.value) return;
+    let warning = "";
+    if (apply) {
+      nvApplying.value = true;
+      const applied = await applyNvProfile();
+      nvApplying.value = false;
+      if (!applied) warning = "nv_profile_skipped";
+    } else {
+      localStorage.setItem(NV_REFUSED, "1");
+      warning = "nv_profile_skipped";
+    }
+    nvAsk.value = null;
+    await launch(options, warning);
+  }
+
+  async function launch({ safe = false, detailed = false }: PlayOptions, warning = "") {
     if (!canPlay.value || !state.value) return;
     launching.value = true;
     crash.value = null;
@@ -454,6 +498,7 @@ export function useLauncher() {
       justPlayed.value = false;
       playing.value = true;
       localStorage.setItem(PLAYED_VERSION, state.value.version);
+      if (warning) notices.post(warning, "", { id: "nv_profile" });
       if (outcome.warning) notices.post(outcome.warning);
       const window = getCurrentWindow();
       if (outcome.post_launch === "Minimize") await window.minimize();
@@ -622,17 +667,29 @@ export function useLauncher() {
     }
   }
 
-  async function fixNvHeap() {
+  /** Resolves once the driver's value was read back; says what happened in a notice. */
+  async function applyNvProfile() {
     try {
       await invoke("apply_nv_profile");
       nvFixed.value = session.value?.started ?? 0;
       localStorage.setItem(NV_FIXED, String(nvFixed.value));
-      notices.post("nv_profile_sent");
+      localStorage.removeItem(NV_REFUSED);
+      notices.post("nv_profile_applied", "", { id: "nv_profile" });
+      return true;
     } catch (error) {
-      // `nv_profile_failed:<ShellExecute code>`: most often the Windows prompt was refused.
-      if (String(error).startsWith("nv_profile_failed")) notices.post("nv_profile_failed");
+      const code = String(error);
+      localStorage.setItem(NV_REFUSED, "1");
+      if (code.startsWith("nv_profile_")) notices.post(code, "", { id: "nv_profile" });
       else reportFailure(error);
+      return false;
     }
+  }
+
+  async function fixNvHeap() {
+    if (nvApplying.value) return;
+    nvApplying.value = true;
+    await applyNvProfile();
+    nvApplying.value = false;
   }
 
   async function disableDiagnostics() {
@@ -708,6 +765,9 @@ export function useLauncher() {
     session,
     notices,
     fixNvHeap,
+    nvAsk,
+    nvApplying,
+    answerNvAsk,
     disableDiagnostics,
     updateLabel,
     splashLines,

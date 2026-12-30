@@ -1394,7 +1394,7 @@ pub fn cards_own(ranges: &[(usize, usize)]) {
     }
     let mut feed = feed();
     if let Some(direct) = direct::direct() {
-        direct.cards_own(joined.clone());
+        direct.cards_own(&joined);
     }
     feed.cards_own = joined;
 }
