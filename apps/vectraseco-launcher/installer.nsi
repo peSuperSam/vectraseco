@@ -79,6 +79,12 @@ Var Old ; where this run puts what it takes out of an existing folder
   ${EndIf}
 !macroend
 
+; NSIS writes the directory box back over $INSTDIR after OwnFolder, so a typed folder
+; gets its name again here, before any section uses it.
+Section "-OwnName"
+  Call AddOwnName
+SectionEnd
+
 ; Optional: downloads nvngx_dlss.dll directly from NVIDIA's repository and verifies SHA-256.
 ; The installer never redistributes NVIDIA's proprietary binary itself.
 Section /o "$(InstallDlss)" SecDlss
@@ -188,13 +194,17 @@ Function .onInit
 FunctionEnd
 
 ; The uninstaller removes bin\ and cache\, so never install straight into a shared folder.
-Function OwnFolder
+Function AddOwnName
   ${GetFileName} "$INSTDIR" $0
   ${IfNot} ${FileExists} "$INSTDIR\bin\vectraseco.exe"
   ${AndIfNot} ${FileExists} "$INSTDIR\bin\olyport.exe"
   ${AndIf} $0 != "VectraSeco"
     StrCpy $INSTDIR "$INSTDIR\VectraSeco"
   ${EndIf}
+FunctionEnd
+
+Function OwnFolder
+  Call AddOwnName
   ; Try a write before anything is moved.
   CreateDirectory "$INSTDIR"
   ClearErrors
